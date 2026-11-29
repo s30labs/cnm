@@ -51,6 +51,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /FROM devices WHERE LOWER\(CONCAT/)           { my %i=map{$_=>1}@b; @r = grep { $i{lc "$_->{name}.$_->{domain}"} } @{$t->{devices}}; }
 	elsif ($q =~ /FROM metrics WHERE id_dev IN \(([?,]+)\) AND name IN/) { my $n=($1=~tr/?//); my %d=map{$_=>1} _take(\@b,$n); my %m=map{$_=>1}@b;
 		@r = grep { $d{$_->{id_dev}} && $m{$_->{name}} } @{$t->{metrics}}; }
+	elsif ($q =~ /^SELECT DISTINCT id_dev FROM cfg_app2device WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [$_] } grep { $i{$_} && $t->{apps}{$_} } keys %{$t->{apps}||{}}; }
 	elsif ($q =~ /FROM prov_default_metrics2device WHERE id_dev IN/) { my %i=map{$_=>1}@b;
 		foreach my $d (grep { $i{$_} } keys %{$t->{assist}||{}}) { push @r, [ $d, $_, 1 ] foreach (keys %{$t->{assist}{$d}}); } }
 	elsif ($q =~ /FROM cfg_views2metrics WHERE id_metric IN/)  { my %m=map{$_=>1}@b;
@@ -180,7 +181,7 @@ my ($s,$in)=@_; my $t=$s->{t}; push @{$s->{calls}}, { %$in };
 			$t->{custom}{$d[2]}{uc $hd[$_]} = ($d[$_] eq '' ? '-' : $d[$_]) for (15..$#hd);
 			$t->{csv_orgp}{$d[2]} = $d[12];
 			# init=10: the assistant too (what the device offers: ping, and SNMP if it has it)
-			if ($in->{init}==10) { my $ip=$d[2]; $t->{assist}{$t->{seq_dev}} = { ($t->{responds}{$ip} ? (disp_icmp=>1, mon_icmp=>1) : ()),
+			if ($in->{init}==10) { my $ip=$d[2]; $t->{apps}{$t->{seq_dev}}=6; $t->{assist}{$t->{seq_dev}} = { ($t->{responds}{$ip} ? (disp_icmp=>1, mon_icmp=>1) : ()),
 				(($d[11] ne '0') ? (map { $_=>1 } @{$t->{snmp_offers}{$ip}||[]}) : ()) }; } }
 	}
 	elsif ($in->{init}==1) {
@@ -922,6 +923,19 @@ my ($plk5,$ck5) = splan($tk5, {}, $m->('tda-00.local','mib2_uptime', watch=>'s_u
 is(join(' | ', map { $_->{op} } @{$plk5->{actions}}), 'provision | watch', 'metrica nueva con monitor: provision y despues watch');
 is(scalar(@{apply_plan($ck5,$plk5)}), 0, '... aplicado');
 is((grep { $_->{name} eq 'mib2_uptime' } @{$tk5->{metrics}})[0]{watch}, 's_uptime-1', '... la metrica recien creada con su monitor');
+
+#=== 0023: empty assistant vs not computed ===================================================
+my $te = sbase(); $te->{assist}={}; $te->{apps}={ 12=>6 };
+like(join(' ',@{(splan($te, {}, $m->('tda-00.local','mib2_uptime')))[0]{errors}}), qr/el asistente del dispositivo esta vacio: no ofrece ninguna metrica \(responde en su IP\?\)/,
+	'asistente calculado pero vacio (hay aplicaciones): lo dice, sin pedir que se calcule');
+my ($ple) = splan($te, {}, $m->('tda-00.local','mon_icmp'));
+like(join(' ',@{$ple->{warnings}}), qr/el asistente del dispositivo esta vacio \(no responde\?\); mon_icmp se creara igualmente/, '... y para latencia, el aviso');
+my $tz = sbase(); $tz->{snmp_offers}={};
+my ($plz,$cz) = splan($tz, {}, $nd, $m->('snmp-01.local','mib2_uptime'));
+like(join(' ',@{apply_plan($cz,$plz)}), qr/no esta en el asistente que se acaba de calcular \(el dispositivo no la ofrece; el asistente ha salido vacio: responde en su IP\?\)/,
+	'alta: asistente recien calculado y vacio: el error lo dice');
+($plz) = splan($tz, {}, $nd, $m->('snmp-01.local','mib2_uptime'));
+like(join(' ',@{$plz->{errors}}), qr/el asistente del dispositivo esta vacio/, '... y el plan repetido ya no dice que no esta calculado');
 
 #=== 0017: the c_label of the profile does not replace an existing title =====================
 my $tlb = base(); push @{$tlb->{metrics}}, { id_metric=>501, id_dev=>12, name=>'mon_icmp', status=>'0', c_label=>'' };

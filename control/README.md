@@ -7,7 +7,7 @@ calcula la diferencia con la base de datos `onm`, la enseña (`plan`) y la aplic
 `REF-CNM-Estilo-Scripts`: nombres y comentarios en inglés; ayuda y mensajes en
 español, sin tildes.
 
-**Estado:** clases `view` (alta, padre, usuarios), `device` (alta y modificación) y
+**Estado:** tipos de recurso (`kind`) `view` (alta, padre, usuarios), `device` (alta y modificación) y
 `metric` (latencia y SNMP sin instancias: provisión, monitor, `c_label` y asociación a
 vistas estáticas). Auditoría en `qactions`. Sin plan guardado, cola ni borrados.
 
@@ -16,21 +16,24 @@ vistas estáticas). Auditoría en `qactions`. Sin plan guardado, cola ni borrado
 ```
 /opt/cnm/control/
   bin/cnm-control                   orden de línea de órdenes
-  lib/CNMControl/Core.pm            registro de clases, validación, plan y aplicación
+  lib/CNMControl/Core.pm            registro de tipos de recurso, validación, plan y aplicación
   lib/CNMControl/Profile.pm         perfil + inventario  =>  estado deseado
-  lib/CNMControl/Kind/*.pm          una clase por tipo de objeto de CNM (View, Device, Metric)
+  lib/CNMControl/Kind/*.pm          un módulo por tipo de recurso (View, Device, Metric)
   profiles/                         perfiles del producto (los de la instalación van en
                                     /cfg/cnm-control/profiles; con el mismo nombre, manda ese)
   profiles/examples/                ejemplos para copiar a /cfg/cnm-control/profiles y adaptar
   t/CTL_*.t                         pruebas sin base de datos
 ```
 
-Cada clase implementa `order`, `validate`, `key`, `read`, `diff` y `apply` (ver la
-cabecera de `Core.pm`). Añadir una clase es un módulo y una línea en `%KINDS`.
+Cada tipo de recurso implementa `order`, `validate`, `key`, `read`, `diff` y `apply` (ver la
+cabecera de `Core.pm`). Añadir un tipo de recurso es un módulo y una línea en `%KINDS`.
+En el estado, cada recurso dice su tipo en `kind` (no `class`: en CNM «clase» ya
+significa otras cosas, como `alert_type.class`, y `class` es palabra reservada en PHP,
+JavaScript y Python).
 
 ## Formato
 
-Las claves de los ficheros y los nombres de clase van en inglés, como en
+Las claves de los ficheros y los tipos de recurso van en inglés, como en
 `CNM-METRICS`:
 
 ```json

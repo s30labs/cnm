@@ -21,7 +21,7 @@ use CNMControl::Profile qw(check_profile parse_inventory expand read_file);
 use CNMControl::Kind::Metric;
 use CNMControl::Audit qw(audit_row audit_write);
 
-my $VERSION     = '0.10';
+my $VERSION     = '0.11';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -41,7 +41,8 @@ $fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
 $fpth[$#fpth] -h  : Ayuda
 
-  ENTRADA:  -f FICHERO.json                     lista de recursos
+  ENTRADA:  -f FICHERO.json                     estado: un objeto {"version": 1, "resources": [...]}
+                                                (una lista suelta no vale)
             --profile P --inventory F.csv       perfil + CSV con ';'. Un nombre de perfil se busca en
                                                 $DIR_PROFILE (instalacion) y despues en los
                                                 del producto (cnm-control list profiles); o una ruta.

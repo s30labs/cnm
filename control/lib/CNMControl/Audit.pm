@@ -4,7 +4,7 @@
 #
 #	The row is written as the console writes an action that is already done
 #	(info_qactions, custom_pro onm/inc/Store.php:3093): status 3 (STAT_END), so the queue of
-#	the engine, which only takes status 0 (crawler/bin/Crawler/Actions.pm:149, :1227), does
+#	the engine, which only takes status 0 (crawler/bin/Crawler/Actions.pm:148, :1227), does
 #	not run it. The console shows every row of qactions in its audit screen
 #	(onm/custom/mod_auditoria_layout.php, query all_qactions): date, descr, auser, rc and
 #	rcstr. Decision of 28-nov-2026: atype 24 (ATYPE_CNM_CONTROL), one row per apply.

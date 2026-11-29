@@ -52,7 +52,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.40';
+$VERSION='0.41';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -142,6 +142,19 @@ my ($dbh,$ids)=@_;
 	return \%a;
 }
 
+# _computed: the devices whose assistant has been computed. An assistant can come out with
+# no metric (the device does not answer), but it always leaves applications in
+# cfg_app2device (measured on three devices of cnm-11-8-test, 28 and 29-nov-2026)
+sub _computed {
+my ($dbh,$ids)=@_;
+	return {} if (! @$ids);
+	my $in = join(',',('?') x @$ids);
+	my %c=();
+	$c{$_->[0]}=1 foreach (@{ $dbh->selectall_arrayref("SELECT DISTINCT id_dev FROM prov_default_metrics2device WHERE id_dev IN ($in)", undef, @$ids) });
+	$c{$_->[0]}=1 foreach (@{ $dbh->selectall_arrayref("SELECT DISTINCT id_dev FROM cfg_app2device WHERE id_dev IN ($in)", undef, @$ids) });
+	return \%c;
+}
+
 #----------------------------------------------------------------------------
 # catalog($ctx) -> { subtype => {type, lapse} }: where each subtype comes from, and its lapse
 #----------------------------------------------------------------------------
@@ -176,6 +189,7 @@ my ($c,$ctx,$rs)=@_;
 	}
 	my $views = CNMControl::Kind::View->find($ctx, [ map { @{$_->{views}||[]} } @$rs ]);
 	my $assist = _assistant($dbh, [ keys %ids ]);
+	my $done = _computed($dbh, [ keys %ids ]);
 	# SNMP version of the existing devices, and the monitors that the state names
 	my %ver=();
 	if (%ids) { my @i=sort keys %ids; $ver{$_->[0]}=$_->[1] foreach (@{ $dbh->selectall_arrayref("SELECT id_dev,version FROM devices WHERE id_dev IN (".join(',',('?') x @i).")", undef, @i) }); }
@@ -189,7 +203,8 @@ my ($c,$ctx,$rs)=@_;
 		$cur{$c->key($r)} = { dev_ids=>$ids, metric=>$m, in_views=>($m ? ($in_view{$m->{id_metric}}||{}) : {}),
 									 views=>$views, cat=>$cat->{$r->{subtype}},
 									 assistant=>((@$ids == 1) ? ($assist->{$ids->[0]} || {}) : undef),
-									 version=>((@$ids == 1) ? $ver{$ids->[0]} : undef), monitors=>\%mon };
+									 version=>((@$ids == 1) ? $ver{$ids->[0]} : undef), monitors=>\%mon,
+									 computed=>((@$ids == 1) ? ($done->{$ids->[0]} ? 1 : 0) : undef) };
 	}
 	return \%cur;
 }
@@ -241,6 +256,9 @@ my (@acc,@err,@warn);
 		}
 		elsif ($n == 1) {
 			if ((! defined $cur->{version}) || ($cur->{version} eq '0') || ($cur->{version} eq '')) { push @err, "el dispositivo no tiene SNMP (version 0): el motor no crea metricas SNMP"; }
+			elsif ((! %{$cur->{assistant} || {}}) && $cur->{computed}) {
+				push @err, "el asistente del dispositivo esta vacio: no ofrece ninguna metrica (responde en su IP?)";
+			}
 			elsif (! %{$cur->{assistant} || {}}) {
 				push @err, "el dispositivo no tiene asistente calculado: no se sabe si ofrece $r->{subtype}. Calcularlo: /opt/crawler/bin/prov_device_app_metrics -c $ctx->{cid} -i $cur->{dev_ids}[0]";
 			}
@@ -257,7 +275,8 @@ my (@acc,@err,@warn);
 		# Latency: is it among what the device offers? For an existing device, its assistant
 		# tells (as it was last computed). For a new one it is only known in the apply.
 		if ((! $snmp) && (! $new) && $cur->{assistant}) {
-			if (! %{$cur->{assistant}}) { push @warn, "el dispositivo no tiene asistente calculado: no se puede saber si ofrece $r->{subtype}; se creara igualmente"; }
+			if ((! %{$cur->{assistant}}) && $cur->{computed}) { push @warn, "el asistente del dispositivo esta vacio (no responde?); $r->{subtype} se creara igualmente"; }
+			elsif (! %{$cur->{assistant}}) { push @warn, "el dispositivo no tiene asistente calculado: no se puede saber si ofrece $r->{subtype}; se creara igualmente"; }
 			elsif (! exists $cur->{assistant}{$r->{subtype}}) { push @warn, "$r->{subtype} no esta en el asistente del dispositivo (no la ofrecia la ultima vez que se calculo); se creara igualmente"; }
 		}
 	}
@@ -325,7 +344,8 @@ my @err=();
 		my $assist = _assistant($dbh, [ map { $_->{id_dev} } @newsnmp ]);
 		foreach my $x (@newsnmp) {
 			next if (exists $assist->{$x->{id_dev}}{$x->{subtype}});
-			push @late, "$x->{ref} $x->{subtype}: no se crea, no esta en el asistente que se acaba de calcular (el dispositivo no la ofrece)";
+			push @late, "$x->{ref} $x->{subtype}: no se crea, no esta en el asistente que se acaba de calcular (el dispositivo no la ofrece"
+							.(%{$assist->{$x->{id_dev}} || {}} ? ')' : '; el asistente ha salido vacio: responde en su IP?)');
 			$drop{"$x->{id_dev}|$x->{subtype}"}=1;
 		}
 	}
