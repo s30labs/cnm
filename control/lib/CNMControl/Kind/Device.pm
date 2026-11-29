@@ -22,9 +22,12 @@
 #
 #	Creation follows the same path as the CSV provisioning of the web console: a file in the
 #	format read by get_devices_from_csv_web ('&|&' separator, in /var/www/html/onm/tmp/) and
-#	prov_do_set_device_metric with init=11, which creates the device (devices, user fields,
-#	network, organizational profile Global, record) and builds no assistant and no metrics
-#	(crawler/bin/ProvisionLite.pm:529-583, :985-1033 and :1107).
+#	prov_do_set_device_metric with init=10, which creates the device (devices, user fields,
+#	network, organizational profiles, record) and builds its assistant and applications, but
+#	no metrics (crawler/bin/ProvisionLite.pm:529-583, :985-1033, :1113-1126). The metrics come
+#	afterwards, checked against that assistant (CNMControl::Kind::Metric; decision of
+#	28-nov-2026: an apply in two phases for the new devices). With --no-assistant
+#	($ctx->{no_assistant}) it is init=11: creation only, faster, and no SNMP metrics for them.
 #
 #	Modify, phase 1 (decision of 26-nov-2026, PROY §9): in a device that already exists with
 #	the same IP and name, type, critic, geodata and the user fields that the state declares
@@ -86,8 +89,9 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Device;
-$VERSION='0.81';
+$VERSION='0.82';
 use strict;
+use CNMControl::Engine;
 
 my %KEYS    = map { $_=>1 } qw(kind name domain ip from type critic geodata status snmp fields org_profiles _domain_default);
 our $TMP_WEB = '/var/www/html/onm/tmp';	# 'our': the tests change it
@@ -314,10 +318,13 @@ my (@acc,@err,@warn);
 			elsif ($ctx->{claimed}{lc $fqdn} || $ctx->{claimed}{$r->{ip}}) { push @err, "el nombre o la IP los toma otro dispositivo de este estado al cambiar su identidad"; }
 			elsif (! @err) {
 				$ctx->{pending}{lc $fqdn}=1; $ctx->{pending}{$r->{ip}}=1;
+				# Its SNMP version, for the metrics of this state (SNMP needs version 1 or 2)
+				$ctx->{pending_snmp}{lc $fqdn} = $ctx->{pending_snmp}{$r->{ip}} = ($r->{snmp} ? $r->{snmp}{version} : 0);
 				push @acc, { kind=>'device', op=>'create', ref=>$r->{ip}, resource=>$r,
 								 text=>"$fqdn $r->{ip}".(defined $r->{type} ? " type=$r->{type}" : '')." snmp=v".($r->{snmp} ? $r->{snmp}{version} : 0).(defined $r->{critic} ? " critic=$r->{critic}" : '').(defined $r->{status} ? " status=$r->{status}" : '')
 									.(%{$r->{fields}||{}} ? ' custom: '.join(', ', map { "$_=$r->{fields}{$_}" } sort keys %{$r->{fields}}) : '')
-									.($r->{org_profiles} ? ' perfiles: Global, '.join(', ', map { $ctx->{cache}{orgp}{lc $_}[1] } @{$r->{org_profiles}}) : '') };
+									.($r->{org_profiles} ? ' perfiles: Global, '.join(', ', map { $ctx->{cache}{orgp}{lc $_}[1] } @{$r->{org_profiles}}) : '')
+									.($ctx->{no_assistant} ? ' (sin asistente)' : ' (+ asistente)') };
 			}
 		}
 	}
@@ -506,7 +513,7 @@ my @err=();
 	close($fh) or return [ "no se puede escribir $path.tmp: $!" ];
 	rename("$path.tmp",$path) or return [ "no se puede renombrar $path.tmp: $!" ];
 	my $prov = $ctx->{provision}->();
-	eval { $prov->prov_do_set_device_metric({ 'file'=>$file, 'init'=>11, 'cid'=>$ctx->{cid} }); };
+	eval { $prov->prov_do_set_device_metric({ 'file'=>$file, 'init'=>($ctx->{no_assistant} ? 11 : 10), 'cid'=>$ctx->{cid} }); };
 	push @err, "prov_do_set_device_metric: $@" if ($@);
 	unlink $path if (-e $path);		# the engine deletes it after reading it; if it is still here, it was not read
 	# What counts is what is left in devices
@@ -607,27 +614,8 @@ my ($ctx,$acc)=@_;
 	# Crawlers' data of the devices whose status or SNMP changed: the work of workset
 	my @err=();
 	my @ws = map { $_->{id_dev} } grep { $_->{workset} } @$acc;
-	if (@ws) {
-		my $st = eval { $ctx->{provision}->()->istore() };
-		my $e = '';
-		if (! $st) { $e = 'sin acceso al motor'; }
-		else {
-			my $tnow = time();
-			eval {
-				$st->set_graph_subtables($dbh);
-				foreach my $id (@ws) {
-					my $rv = $st->store_crawler_work($dbh, $id, $tnow, $ctx->{cid});
-					die "store_crawler_work id_dev=$id: ".($st->errorstr()||$st->error())."\n" if ((! defined $rv) && $st->error());
-				}
-				$st->consolidate_work_tables($dbh);
-			};
-			$e = $@ if ($@);
-		}
-		if ($e) {
-			chomp $e;
-			push @err, "dispositivos modificados, pero no se han regenerado los datos de los crawlers ($e). Ejecutar: /opt/crawler/bin/workset -c $ctx->{cid} -i ".join(',',@ws);
-		}
-	}
+	my ($we,$wcmd) = CNMControl::Engine::workset($ctx, \@ws);
+	push @err, "dispositivos modificados, pero no se han regenerado los datos de los crawlers ($we). Ejecutar: $wcmd" if ($we);
 
 	# trap_manager: the reload is asked as the console does (append '1' to the file)
 	if (grep { $_->{traps} } @$acc) {

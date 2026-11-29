@@ -21,7 +21,7 @@ use CNMControl::Profile qw(check_profile parse_inventory expand read_file);
 use CNMControl::Kind::Metric;
 use CNMControl::Audit qw(audit_row audit_write);
 
-my $VERSION     = '0.9';
+my $VERSION     = '0.10';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -34,8 +34,8 @@ my $USAGE = <<USAGE;
 Configuracion declarativa de CNM (esqueleto v$VERSION)
 (c) s30labs
 
-$fpth[$#fpth] plan   ENTRADA [--json] [--verbose] [--cid CID]  muestra lo que cambiaria; no escribe
-$fpth[$#fpth] apply  ENTRADA --confirm [--json] [--cid CID]    aplica el plan y lo comprueba
+$fpth[$#fpth] plan   ENTRADA [--json] [--verbose] [--cid CID] [--no-assistant]  muestra lo que cambiaria; no escribe
+$fpth[$#fpth] apply  ENTRADA --confirm [--json] [--cid CID] [--no-assistant]  aplica el plan y lo comprueba
 $fpth[$#fpth] expand --profile P --inventory F.csv             imprime los recursos que resultan
 $fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type latency|snmp|xagent] | fields | types | profiles
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
@@ -46,6 +46,8 @@ $fpth[$#fpth] -h  : Ayuda
                                                 $DIR_PROFILE (instalacion) y despues en los
                                                 del producto (cnm-control list profiles); o una ruta.
                                                 Los ejemplos se copian a $DIR_PROFILE y se adaptan
+            --no-assistant                      da de alta los dispositivos sin calcular su asistente
+                                                (mas rapido); entonces no se les pueden pedir metricas SNMP
             --set COLUMNA=VALOR                 rellena esa columna en las filas que la dejan vacia
                                                 (se puede repetir; vale para todos los inventarios)
             Columnas del CSV: parametros del perfil; atributos del dispositivo sin declararlos
@@ -65,7 +67,10 @@ $fpth[$#fpth] -h  : Ayuda
             En una celda del CSV que va a una lista (users, views), '|' separa elementos.
 
   apply crea vistas (con sus padres y usuarios) y dispositivos (con su asistente y
-  aplicaciones), provisiona metricas, cambia c_label y asocia metricas a vistas estaticas.
+  aplicaciones), provisiona metricas de latencia y SNMP sin instancias (las SNMP solo si
+  estan en el asistente del dispositivo; a los nuevos se les calcula al darlos de alta y
+  se comprueba antes de crear sus metricas), les pone o quita el monitor (watch; '-' en el
+  inventario lo quita), cambia c_label y asocia metricas a vistas estaticas.
   A las vistas que ya existen les pone o cambia el padre (una vista tiene un solo padre;
   cambiarlo es moverla), les anade usuarios y les cambia type, itil_type y global. A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP
   (version 0, 1 o 2 y community), campos de usuario y, con *_from, nombre, dominio o IP
@@ -91,7 +96,7 @@ my $cmd = shift @ARGS;
 if ((defined $cmd) && ($cmd =~ /^--?h(elp)?$/)) { print $USAGE; exit 0; }
 usage("falta la orden") if (! defined $cmd);
 my %o=();
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -179,7 +184,7 @@ sub context {
 	fail("no se puede conectar con la base de datos") if (! $dbh);
 	$dbh->{RaiseError}=1; $dbh->{PrintError}=0;
 	my ($prov,$ip);
-	return { dbh=>$dbh, cid=>$CID, cache=>{}, pending=>{},
+	return { dbh=>$dbh, cid=>$CID, cache=>{}, pending=>{}, no_assistant=>($o{'no-assistant'} ? 1 : 0),
 				# IP of the interface of /cfg/onm.if: cid_ip of the views this tool creates
 				local_ip => sub {
 					return $ip if (defined $ip);
@@ -271,11 +276,11 @@ my ($path,$data)=@_;
 sub output {
 my ($plan,$origin,$phase)=@_;
 	if ($o{json}) {
-		print JSON->new->canonical(1)->pretty->encode({ phase=>$phase, origin=>$origin, cid=>$CID,
+		print JSON->new->canonical(1)->pretty->encode({ phase=>$phase, origin=>$origin, cid=>$CID, no_assistant=>($o{'no-assistant'} ? JSON::true : JSON::false),
 			actions=>public_actions($plan), errors=>$plan->{errors}, derived_errors=>$plan->{derived},
 			blocked=>(blocked($plan)?JSON::true:JSON::false), warnings=>$plan->{warnings}, summary=>summary($plan) });
 	}
-	else { print "PLAN - $origin - cid=$CID\n", plan_text($plan,$o{verbose}); }
+	else { print "PLAN - $origin - cid=$CID".($o{'no-assistant'} ? ' - sin asistente' : '')."\n", plan_text($plan,$o{verbose}); }
 }
 
 #----------------------------------------------------------------------------

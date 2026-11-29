@@ -116,7 +116,9 @@ my @cases = (
 	[ { dev_ids=>[], metric=>undef, in_views=>{}, views=>$views, cat=>$cat }, { %$ctx, pending=>{}, failed=>{} }, qr/no existe ni se crea/ ],
 	[ { dev_ids=>[1,2], metric=>undef, in_views=>{}, views=>$views, cat=>$cat }, $ctx,              qr/hay 2 dispositivos/ ],
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>undef }, $ctx,               qr/no existe en el repositorio/ ],
-	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'snmp'} }, $ctx,      qr/solo provisiona latencia/ ],
+	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'snmp',cfg=>2,lapse=>300} }, $ctx, qr/SNMP con instancias \(cfg=2\): llega despues/ ],
+	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'snmp',cfg=>-1,lapse=>300} }, $ctx, qr/SNMP que no se provisiona \(cfg=-1\)/ ],
+	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'xagent',lapse=>300} }, $ctx, qr/tipo xagent: llega despues/ ],
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>{}, cat=>$cat }, $ctx,                    qr/vista 'Tiendas' no existe/ ],
 );
 foreach my $c (@cases) { ($acc,$er) = $M->diff($r, $c->[0], $c->[1]); like(join(' ',@$er), $c->[2], "metrica: $c->[2]"); ok(!@$acc, '... y sin acciones'); }
@@ -125,7 +127,7 @@ my ($rv) = $M->validate({ kind=>'metric', device=>'tda-01.local', subtype=>'disp
 like(join(' ',@$er), qr/es viva/, 'vista viva: error');
 my ($ri) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp', instances=>{ label_like=>'^C:' }, watch=>'s_x' });
 ($acc,$er) = $M->diff($ri, { dev_ids=>[12], metric=>undef, in_views=>{}, views=>{}, cat=>$cat }, $ctx);
-like(join(' ',@$er), qr/instances.*MVP.*watch.*MVP/s, 'instancias y watch: formato aceptado, el plan los rechaza');
+like(join(' ',@$er), qr/instances.*con instancias.*el monitor 's_x' no existe: hay que crearlo antes/s, 'instancias: rechazadas; watch: tiene que existir');
 ($acc,$er,$wa) = $M->diff($r, { dev_ids=>[12], metric=>{ %$met, status=>3 }, in_views=>{162=>1}, views=>$views, cat=>$cat }, $ctx);
 like(join(' ',@$wa), qr/desactivada/, 'metrica desactivada: aviso');
 
@@ -183,5 +185,15 @@ like($e, qr/name_from no valido 'a;b'/, 'name_from no valido: rechazado');
 like($e, qr/"from" tiene que ser un objeto/, 'from vacio: rechazado');
 (undef,$e) = $D->validate({ kind=>'device', name=>'s', domain=>'local', ip=>'1.1.1.1', from=>{ mac=>'x' } });
 like($e, qr/from: clave desconocida 'mac'/, 'from con otra clave: rechazado');
+
+#--- 0022: watch in validate -------------------------------------------------------------
+($n,$e) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp', watch=>'-' });
+ok((exists $n->{watch}) && ! defined $n->{watch}, "watch '-': sin monitor (undef)");
+($n,$e) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp', watch=>undef });
+ok((exists $n->{watch}) && ! defined $n->{watch}, 'watch null: sin monitor');
+($n,$e) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp' });
+ok(! exists $n->{watch}, 'sin watch: no se gestiona');
+(undef,$e) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp', watch=>"s;x" });
+like($e, qr/watch no valido/, 'watch con caracteres raros: rechazado');
 
 done_testing();

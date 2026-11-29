@@ -217,4 +217,13 @@ my ($ro) = parse_inventory("name;ip;view;org_profiles\nsede-01;10.1.1.1;V;Tienda
 my ($do) = expand($pi,$ro);
 is((grep { $_->{kind} eq 'device' } @$do)[0]{org_profiles}, 'Tiendas|Norte', 'columna org_profiles: al atributo del dispositivo (Device la separa por |)');
 
+#--- 0022: watch.<subtype> --------------------------------------------------------------
+my ($rw) = parse_inventory("name;ip;view;watch.disp_icmp\nsede-01;10.1.1.1;V;s_icmp-1\nsede-02;10.1.1.2;V;-\nsede-03;10.1.1.3;V;\n", $pi);
+my ($dw) = expand($pi,$rw);
+my @mw = grep { $_->{kind} eq 'metric' && $_->{subtype} eq 'disp_icmp' } @$dw;
+is_deeply([ map { exists $_->{watch} ? (defined $_->{watch} ? $_->{watch} : 'undef') : 'ausente' } @mw ], [ 's_icmp-1', '-', 'ausente' ],
+	"columna watch.<subtipo>: a la metrica de ese subtipo; '-' pasa tal cual (Metric lo convierte en sin monitor); vacia no toca");
+my (undef,$ew2) = expand($pi, (parse_inventory("name;ip;view;watch.nada\nsede-01;10.1.1.1;V;s\n", $pi))[0]);
+like(join(' ',@$ew2), qr/columna watch\.nada, pero el perfil crea 0 metricas nada/, 'watch de un subtipo que el perfil no tiene: error');
+
 done_testing();

@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.42';
+$VERSION='0.43';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -189,7 +189,7 @@ my @l=();
 			$n{"$x->{kind}.org_profiles"}++ if ($x->{org_add});
 		}
 		# A title that changes (not one put on a metric that had none)
-		$n{"$_->{kind}.c_label"}++ foreach (grep { ($_->{op} eq 'c_label') && defined $_->{before} } @{$plan->{actions}});
+		$n{"$_->{kind}.$_->{op}"}++ foreach (grep { ($_->{op} =~ /^(c_label|watch)$/) && defined $_->{before} } @{$plan->{actions}});
 		push @l, "  MODIFICA: ".join(', ', map { "$_ en $n{$_}" } sort keys %n) if (%n);
 	}
 	push @l, map { "  AVISO  $_" } @{$plan->{warnings}};

@@ -23,7 +23,10 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my $slice = $attr && $attr->{Slice};
 	my @r;
 	if    ($q =~ /^SELECT monitor,lapse FROM cfg_monitor$/)   { @r = map { [$_, $t->{cfg_monitor}{$_}] } keys %{$t->{cfg_monitor}}; }
-	elsif ($q =~ /FROM cfg_monitor_(snmp|agent)/)              { @r = (); }
+	elsif ($q =~ /^SELECT subtype,lapse,cfg FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
+	elsif ($q =~ /FROM cfg_monitor_agent/)                     { @r = (); }
+	elsif ($q =~ /^SELECT id_dev,version FROM devices WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{id_dev}, $_->{version} ] } grep { $i{$_->{id_dev}} } @{$t->{devices}}; }
+	elsif ($q =~ /^SELECT monitor,mname FROM alert_type WHERE monitor IN/) { my %i=map{$_=>1}@b; @r = map { [ $_, $t->{alert_type}{$_} ] } grep { $i{$_} } keys %{$t->{alert_type}||{}}; }
 	elsif ($q =~ /FROM cfg_host_types/)                        { @r = map { [$_] } @{$t->{types}}; }
 	elsif ($q =~ /^SELECT id_cfg_op,descr FROM cfg_organizational_profile$/) { my $i=0; @r = map { [ ++$i, $_ ] } @{$t->{orgp} || ['Global']}; }
 	elsif ($q =~ /^SELECT id_dev,id_cfg_op FROM cfg_devices2organizational_profile WHERE id_dev IN/) { my %i=map{$_=>1}@b;
@@ -115,6 +118,8 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 		foreach my $m (grep { $_->{id_dev}==$id && defined $_->{label} && lc(substr($_->{label},-length($o))) eq lc($o) } @$l) { substr($m->{label},-length($o)) = $n; } }
 	elsif ($q =~ /^UPDATE cfg_remote_alerts2device SET target=\? WHERE target=\?$/) { $_->[1]=$b[0] foreach (grep { $_->[1] eq $b[1] } @{$t->{remote}||[]}); }
 	elsif ($q =~ /^UPDATE task2device SET ip=\? WHERE ip=\?$/) { $_->{ip}=$b[0] foreach (grep { $_->{ip} eq $b[1] } @{$t->{tasks}||[]}); }
+	elsif ($q =~ /^UPDATE metrics SET watch=\? WHERE id_metric=\?$/) { $_->{watch}=$b[0] foreach (grep { $_->{id_metric}==$b[1] } @{$t->{metrics}}); }
+	elsif ($q =~ /^UPDATE prov_template_metrics2iid SET watch=\? WHERE id_dev=\? AND mname=\?$/) { $t->{tpl_watch}{"$b[1]|$b[2]"}=$b[0]; }
 	elsif ($q =~ /^INSERT IGNORE INTO cfg_devices2organizational_profile \(id_dev,id_cfg_op,cid\) VALUES \(\?,\?,\?\)$/) {
 		push @{$t->{d2op}}, [ @b ] if (! grep { $_->[0]==$b[0] && $_->[1]==$b[1] && $_->[2] eq $b[2] } @{$t->{d2op}||[]}); }
 	elsif ($q =~ /^INSERT IGNORE INTO devices_custom_data/) { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}}; $t->{custom}{$d->{ip}} ||= {}; }
@@ -166,22 +171,28 @@ sub prov_device_app_metrics { my ($s,$id)=@_; my $t=$s->{t}; die "simulated assi
 sub snmp { return $_[0]{snmp}; }
 sub prov_do_set_device_metric {
 my ($s,$in)=@_; my $t=$s->{t}; push @{$s->{calls}}, { %$in };
-	if ($in->{init}==11) {
+	if (($in->{init}==11) || ($in->{init}==10)) {
 		my $f="$CNMControl::Kind::Device::TMP_WEB/$in->{file}";
 		open(my $fh,'<',$f) or die "no CSV $f"; my @l=<$fh>; close $fh; unlink $f;
 		chomp(my $h = shift @l); my @hd=split(/&\|&/,$h,-1);
 		foreach (@l) { chomp; my @d=split(/&\|&/,$_,-1);
 			push @{$t->{devices}}, { id_dev=>++$t->{seq_dev}, name=>$d[0], domain=>$d[1], ip=>$d[2], type=>$d[8], critic=>$d[7], status=>$d[9], community=>$d[10], version=>$d[11] };
 			$t->{custom}{$d[2]}{uc $hd[$_]} = ($d[$_] eq '' ? '-' : $d[$_]) for (15..$#hd);
-			$t->{csv_orgp}{$d[2]} = $d[12]; }
+			$t->{csv_orgp}{$d[2]} = $d[12];
+			# init=10: the assistant too (what the device offers: ping, and SNMP if it has it)
+			if ($in->{init}==10) { my $ip=$d[2]; $t->{assist}{$t->{seq_dev}} = { ($t->{responds}{$ip} ? (disp_icmp=>1, mon_icmp=>1) : ()),
+				(($d[11] ne '0') ? (map { $_=>1 } @{$t->{snmp_offers}{$ip}||[]}) : ()) }; } }
 	}
 	elsif ($in->{init}==1) {
 		foreach my $id (split(/,/,$in->{id_dev})) {
 			# Without fast the engine rebuilds the assistant: only what the device offers
 			if (! $in->{fast}) { my ($d)=grep { $_->{id_dev}==$id } @{$t->{devices}};
 				$t->{assist}{$id} = $t->{responds}{$d->{ip}} ? { disp_icmp=>1, mon_icmp=>1 } : {}; } foreach my $def (split(/,/,$in->{default})) {
-			my (undef,undef,undef,$sub)=split(/\./,$def);
-			push @{$t->{metrics}}, { id_metric=>++$t->{seq_met}, id_dev=>$id, name=>$sub, status=>'0', c_label=>undef }; } }
+			my (undef,undef,$type,$sub)=split(/\./,$def);
+			# SNMP: the engine creates it only if the device answers its OID
+			my ($d)=grep { $_->{id_dev}==$id } @{$t->{devices}};
+			next if (($type eq 'snmp') && ! $t->{snmp_answers}{$d->{ip}}{$sub});
+			push @{$t->{metrics}}, { id_metric=>++$t->{seq_met}, id_dev=>$id, name=>$sub, status=>'0', c_label=>undef, watch=>'0' }; } }
 	}
 }
 
@@ -221,14 +232,14 @@ is_deeply(\%n, { 'device.create'=>2, 'metric.provision'=>5, 'metric.c_label'=>6,
 my $e = apply_plan($c,$pl);
 is(scalar(@$e), 0, 'apply sin errores') or diag(join("\n",@$e));
 my @calls = @{$prov->{calls}};
-is(scalar(grep { $_->{init}==11 } @calls), 1, 'una sola llamada de alta para todos');
+is(scalar(grep { $_->{init}==10 } @calls), 1, 'una sola llamada de alta para todos, con init=10: alta y asistente');
 my @p = grep { $_->{init}==1 } @calls;
 is(scalar(@p), 2, 'dos llamadas de provision: un grupo por conjunto de subtipos');
-ok((grep { $_->{id_dev} eq '13,14' && $_->{default} eq '1.60.latency.disp_icmp,1.300.latency.mon_icmp' && ! exists $_->{fast} } @p),
-	'los dos nuevos juntos, con los dos subtipos y su lapse, y sin fast: el motor les calcula el asistente');
+ok((grep { $_->{id_dev} eq '13,14' && $_->{default} eq '1.60.latency.disp_icmp,1.300.latency.mon_icmp' && $_->{fast}==1 } @p),
+	'los dos nuevos juntos, con los dos subtipos y su lapse, con fast=1: el asistente ya se calculo en el alta');
 ok((grep { $_->{id_dev} eq '12' && $_->{default} eq '1.300.latency.mon_icmp' && $_->{fast}==1 } @p), 'el existente solo pide lo que le falta, con fast=1');
 my @pa = grep { $_->{op} eq 'provision' } @{$pl->{actions}};
-is(scalar(grep { $_->{text} =~ /\+ asistente$/ } @pa), 4, 'el plan avisa del asistente en las 4 provisiones de dispositivos nuevos');
+is(scalar(grep { $_->{op} eq 'create' && $_->{text} =~ /\(\+ asistente\)$/ } @{$pl->{actions}}), 2, 'el plan anuncia el asistente en las 2 altas');
 is((grep { $_->{id_cfg_view}==162 } @{$t->{views}})[0]{nmetrics}, 6, 'contador de la vista actualizado');
 like(join(' ',@{$pl->{warnings}}), qr/tda-00.*no tiene asistente calculado/, 'plan: el existente sin asistente da aviso');
 my @aw = @{$c->{apply_warnings}||[]};
@@ -412,7 +423,7 @@ my ($bkc) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'loc
 											 { kind=>'device', name=>'nuevo-01', domain=>'local', ip=>'10.0.9.1' }));
 my ($cc) = ctx($tc); my $plc = make_plan($cc,$bkc);
 is(scalar(@{$plc->{warnings}}), 0, 'existente sin critic ni snmp en el estado: ni aviso ni cambio (no se aplica el 50 por defecto)');
-like($plc->{actions}[0]{text}, qr/snmp=v0$/, 'alta sin critic ni snmp: texto sin critic');
+like($plc->{actions}[0]{text}, qr/snmp=v0 \(\+ asistente\)$/, 'alta sin critic ni snmp: texto sin critic');
 is(scalar(@{apply_plan($cc,$plc)}), 0, 'alta aplicada');
 my ($nd) = grep { $_->{ip} eq '10.0.9.1' } @{$tc->{devices}};
 is("$nd->{critic}/$nd->{version}/$nd->{community}", '50/0/', 'al crear: critic 50 y version 0 por defecto');
@@ -812,7 +823,7 @@ is(scalar(@$eog), 0, 'org_profiles: lista o texto con | valido');
 my ($cog) = ctx($tog); my $plog = make_plan($cog,$bkog);
 is(scalar(@{$plog->{errors}}), 0, '... plan sin errores') or diag(join("\n",@{$plog->{errors}}));
 is(join(' | ', map { "$_->{op}: $_->{text}" } @{$plog->{actions}}),
-	"update: tda-00.local perfil organizativo + Tiendas | create: tda-50.local 10.0.0.150 snmp=v0 perfiles: Global, Norte",
+	"update: tda-00.local perfil organizativo + Tiendas | create: tda-50.local 10.0.0.150 snmp=v0 perfiles: Global, Norte (+ asistente)",
 	'... alta con sus perfiles; al existente solo se le anade el que le falta (Global ya lo tiene)');
 like(CNMControl::Core::plan_text($plog), qr/MODIFICA: device\.org_profiles en 1/, '... MODIFICA lo cuenta');
 is(scalar(@{apply_plan($cog,$plog)}), 0, '... aplicado');
@@ -825,6 +836,92 @@ my ($bkxo) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'lo
 like(join(' ',@{make_plan($cog,$bkxo)->{errors}}), qr/el perfil organizativo 'Sur' no existe/, 'perfil que no existe: error');
 my (undef,$exo) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', org_profiles=>'a,b' }));
 like(join(' ',@$exo), qr/org_profiles: nombre no admitido 'a,b'/, 'nombre con coma (el motor separa por coma): rechazado');
+
+#=== 0022: SNMP without instances, two phases for new devices, watch ======================
+sub sbase {
+	my $t = base(); unlink "$CNMControl::Kind::Device::TMP_WEB/syslog.reload";
+	$t->{devices}[0]{version} = 2;
+	$t->{cfg_snmp} = { mib2_uptime=>[300,1], esp_cpu_mibhost=>[300,3], disk_mibhost=>[300,2], raro=>[300,-1] };
+	$t->{alert_type} = { 's_uptime-1'=>'mib2_uptime', 's_icmp-1'=>'disp_icmp' };
+	$t->{assist} = { 12=>{ mib2_uptime=>1, disp_icmp=>1 } };
+	$t->{snmp_answers} = { '10.0.0.100'=>{ mib2_uptime=>1, esp_cpu_mibhost=>1 }, '10.0.0.150'=>{ mib2_uptime=>1, esp_cpu_mibhost=>1 } };
+	return $t;
+}
+sub splan { my ($t,$opt,@r)=@_; my ($bk,$e) = validate_state(vstate(@r)); return ({ errors=>$e, actions=>[] }) if (@$e);
+	my ($c) = ctx($t); $c->{no_assistant}=1 if ($opt->{no_assistant}); return (make_plan($c,$bk), $c); }
+my $m = sub { my ($dev,$sub,%x)=@_; return { kind=>'metric', device=>$dev, subtype=>$sub, %x }; };
+# Existing device, in its assistant
+my $ts = sbase();
+my ($pls,$cs) = splan($ts, {}, $m->('tda-00.local','mib2_uptime'));
+is(join(' | ', map { "$_->{op}: $_->{text}" } @{$pls->{actions}}).'/'.scalar(@{$pls->{errors}}), 'provision: tda-00.local mib2_uptime (lapse 300)/0', 'SNMP cfg=1 en el asistente del existente: se provisiona');
+is(scalar(@{apply_plan($cs,$pls)}), 0, '... aplicado');
+my ($pc) = grep { $_->{init}==1 } @{$cs->{provision}->()->{calls}};
+is("$pc->{id_dev} $pc->{default} $pc->{fast}", '12 1.300.snmp.mib2_uptime 1', '... una llamada init=1, tipo snmp, con fast=1');
+ok((grep { $_->{id_dev}==12 && $_->{name} eq 'mib2_uptime' } @{$ts->{metrics}}), '... la metrica existe');
+# Existing device: the errors of the plan
+like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','esp_cpu_mibhost')))[0]{errors}}), qr/esp_cpu_mibhost no esta en el asistente del dispositivo: no la ofrece/, 'SNMP fuera del asistente: error');
+my $tv = sbase(); $tv->{devices}[0]{version}=0;
+like(join(' ',@{(splan($tv, {}, $m->('tda-00.local','mib2_uptime')))[0]{errors}}), qr/no tiene SNMP \(version 0\)/, 'dispositivo sin SNMP: error');
+my $tn = sbase(); $tn->{assist}={};
+like(join(' ',@{(splan($tn, {}, $m->('tda-00.local','mib2_uptime')))[0]{errors}}),
+	qr/no tiene asistente calculado: no se sabe si ofrece mib2_uptime\. Calcularlo: \/opt\/crawler\/bin\/prov_device_app_metrics -c default -i 12/, 'sin asistente: error con la orden para calcularlo');
+like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','disk_mibhost')))[0]{errors}}), qr/SNMP con instancias \(cfg=2\): llega despues/, 'cfg=2: error');
+like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','raro')))[0]{errors}}), qr/SNMP que no se provisiona \(cfg=-1\)/, 'cfg=-1: error');
+my $tl = sbase(); $tl->{assist}={};
+my ($pll) = splan($tl, {}, $m->('tda-00.local','mon_icmp'));
+is(scalar(@{$pll->{errors}}).'/'.scalar(@{$pll->{actions}}), '0/1', 'latencia sin asistente: se crea igualmente');
+like(join(' ',@{$pll->{warnings}}), qr/no tiene asistente calculado/, '... con aviso');
+# New device: two phases
+my $tw = sbase(); $tw->{snmp_offers} = { '10.0.0.150'=>[ 'mib2_uptime' ] };
+my $nd = { kind=>'device', name=>'snmp-01', domain=>'local', ip=>'10.0.0.150', snmp=>{ version=>2, community=>'x' } };
+my ($plw,$cw) = splan($tw, {}, $nd, $m->('snmp-01.local','mib2_uptime'), $m->('snmp-01.local','esp_cpu_mibhost', c_label=>'CPU'));
+is(scalar(@{$plw->{errors}}), 0, 'equipo nuevo con metricas SNMP: plan sin errores') or diag(join("\n",@{$plw->{errors}}));
+is(scalar(grep { $_->{text} =~ /\(pendiente del asistente\)$/ } @{$plw->{actions}}), 2, '... las dos SNMP, pendientes del asistente');
+my $ew = apply_plan($cw,$plw);
+is(join(' | ',@$ew), 'metric: snmp-01.local esp_cpu_mibhost: no se crea, no esta en el asistente que se acaba de calcular (el dispositivo no la ofrece)',
+	'... la que no esta en el asistente recien calculado: error, no se crea');
+my @cw = @{$cw->{provision}->()->{calls}};
+is(join(' ', map { "$_->{init}".($_->{default} ? ":$_->{default}" : '') } @cw), '10 1:1.300.snmp.mib2_uptime', '... alta con init=10 y despues solo la que ofrece');
+ok((grep { $_->{name} eq 'mib2_uptime' && $_->{id_dev}==13 } @{$tw->{metrics}}) && ! (grep { $_->{name} eq 'esp_cpu_mibhost' } @{$tw->{metrics}}), '... creada la una, no la otra (ni su titulo)');
+# The engine does not create it: the device does not answer its OID
+my $tq = sbase(); $tq->{snmp_offers} = { '10.0.0.150'=>[ 'mib2_uptime' ] }; delete $tq->{snmp_answers}{'10.0.0.150'}{mib2_uptime};
+my ($plq,$cq) = splan($tq, {}, $nd, $m->('snmp-01.local','mib2_uptime'));
+like(join(' ',@{apply_plan($cq,$plq)}), qr/metric: snmp-01\.local mib2_uptime: el motor no la ha creado; el dispositivo no responde a su OID/, 'el motor no la crea: error que lo dice');
+# --no-assistant and version 0
+my ($pln,$cn) = splan(sbase(), { no_assistant=>1 }, $nd, $m->('snmp-01.local','mib2_uptime'));
+like(join(' ',@{$pln->{errors}}), qr/metrica SNMP para un dispositivo que se da de alta sin asistente: quitar --no-assistant/, '--no-assistant con metricas SNMP: error');
+my ($pln2,$cn2) = splan(sbase(), { no_assistant=>1 }, $nd, $m->('snmp-01.local','disp_icmp'));
+is(scalar(@{$pln2->{errors}}), 0, '--no-assistant con latencia: sin errores');
+like($pln2->{actions}[0]{text}, qr/\(sin asistente\)$/, '... el alta lo anuncia');
+is(scalar(@{apply_plan($cn2,$pln2)}), 0, '... aplicado');
+is(join(' ', map { $_->{init} } @{$cn2->{provision}->()->{calls}}), '11 1', '... alta con init=11');
+is(scalar(@{$cn2->{apply_warnings}||[]}), 0, '... y sin aviso de asistente (no hay)');
+my ($pl0) = splan(sbase(), {}, { %$nd, snmp=>{ version=>0 } }, $m->('snmp-01.local','mib2_uptime'));
+like(join(' ',@{$pl0->{errors}}), qr/se da de alta sin SNMP \(version 0\)/, 'alta sin SNMP con metrica SNMP: error');
+# watch
+my $tk = sbase();
+my ($plk,$ck) = splan($tk, {}, $m->('tda-00.local','disp_icmp', watch=>'s_icmp-1'));
+is($plk->{actions}[0]{text}, "tda-00.local disp_icmp: watch (sin monitor) -> 's_icmp-1' (+ workset)", 'watch a una metrica existente: accion con workset');
+is(scalar(@{apply_plan($ck,$plk)}), 0, '... aplicado');
+is($tk->{metrics}[0]{watch}.' '.$tk->{tpl_watch}{'12|disp_icmp'}, 's_icmp-1 s_icmp-1', '... en metrics y en la plantilla');
+is_deeply($tk->{ws}, [ 'subtables', 'work:12:default', 'consolidate' ], '... y workset del equipo');
+my ($plk2) = splan($tk, {}, $m->('tda-00.local','disp_icmp', watch=>'s_icmp-1'));
+is(scalar(@{$plk2->{actions}}), 0, '... repetido: sin cambios');
+delete $tk->{ws};
+my ($plk3,$ck3) = splan($tk, {}, $m->('tda-00.local','disp_icmp', watch=>'-'));
+is($plk3->{actions}[0]{text}, "tda-00.local disp_icmp: watch 's_icmp-1' -> (sin monitor) (+ workset)", "watch '-': quita el monitor");
+like(CNMControl::Core::plan_text($plk3), qr/MODIFICA: metric\.watch en 1/, '... MODIFICA lo cuenta');
+is(scalar(@{apply_plan($ck3,$plk3)}), 0, '... aplicado');
+is($tk->{metrics}[0]{watch}.' '.$tk->{tpl_watch}{'12|disp_icmp'}, '0 0', "... queda '0', como 'excluir' en la consola");
+my ($plk4) = splan($tk, {}, $m->('tda-00.local','disp_icmp', watch=>undef));
+is(scalar(@{$plk4->{actions}}), 0, 'watch null sobre una metrica sin monitor: sin cambios');
+like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','disp_icmp', watch=>'s_nada')))[0]{errors}}), qr/el monitor 's_nada' no existe: hay que crearlo antes/, 'monitor que no existe: error');
+like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','disp_icmp', watch=>'s_uptime-1')))[0]{errors}}), qr/el monitor 's_uptime-1' es de la metrica 'mib2_uptime', no de 'disp_icmp'/, 'monitor de otra metrica: error');
+my $tk5 = sbase();
+my ($plk5,$ck5) = splan($tk5, {}, $m->('tda-00.local','mib2_uptime', watch=>'s_uptime-1'));
+is(join(' | ', map { $_->{op} } @{$plk5->{actions}}), 'provision | watch', 'metrica nueva con monitor: provision y despues watch');
+is(scalar(@{apply_plan($ck5,$plk5)}), 0, '... aplicado');
+is((grep { $_->{name} eq 'mib2_uptime' } @{$tk5->{metrics}})[0]{watch}, 's_uptime-1', '... la metrica recien creada con su monitor');
 
 #=== 0017: the c_label of the profile does not replace an existing title =====================
 my $tlb = base(); push @{$tlb->{metrics}}, { id_metric=>501, id_dev=>12, name=>'mon_icmp', status=>'0', c_label=>'' };

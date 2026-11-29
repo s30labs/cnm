@@ -7,9 +7,9 @@ calcula la diferencia con la base de datos `onm`, la enseña (`plan`) y la aplic
 `REF-CNM-Estilo-Scripts`: nombres y comentarios en inglés; ayuda y mensajes en
 español, sin tildes.
 
-**Estado: esqueleto v0.1.** Clases `view` (solo comprueba que existe),
-`device` (alta) y `metric` (solo latencia: provisión, `c_label` y asociación a
-vistas estáticas). Sin plan guardado, cola, auditoría ni borrados.
+**Estado:** clases `view` (alta, padre, usuarios), `device` (alta y modificación) y
+`metric` (latencia y SNMP sin instancias: provisión, monitor, `c_label` y asociación a
+vistas estáticas). Auditoría en `qactions`. Sin plan guardado, cola ni borrados.
 
 ## Estructura
 
@@ -98,9 +98,10 @@ cnm-control plan  -f estado.json --json
 ```
 
 A un dispositivo creado en el `apply` se le calcula el asistente (aplicaciones y
-métricas disponibles) en la misma llamada al motor que genera su plantilla y sus
-métricas. A uno que ya existía no se le recalcula, salvo que cambie su nombre, su dominio
-o su IP.
+métricas disponibles) al darlo de alta; sus métricas se crean después, comprobadas contra
+ese asistente. Con `--no-assistant` el alta es más rápida, sin asistente, y entonces no
+se le pueden pedir métricas SNMP. A uno que ya existía no se le recalcula, salvo que
+cambie su nombre, su dominio o su IP.
 
 Para cambiar el nombre, el dominio o la IP de un dispositivo, el inventario lleva el valor
 actual en `name_from`, `domain_from` o `ip_from` (en `-f`, `"from": {...}`). Un cambio
@@ -122,11 +123,20 @@ la recarga del gestor de traps; recalcula el asistente y las aplicaciones, en pr
 plano; y rehace la ficha. Los títulos (`c_label`) con el nombre o la IP anteriores no se
 cambian: el plan los lista.
 
-`cnm-control` crea las métricas que pide el estado aunque el equipo no las ofrezca, y
-avisa: en el `plan`, si la métrica no está en el asistente de un dispositivo que ya
-existe (o no tiene asistente), y al terminar el `apply`, si no ha entrado en el
-asistente recién calculado de un dispositivo nuevo (por ejemplo, porque no responde a
-ping).
+Las métricas **SNMP** (`cfg` 1 y 3 de `cfg_monitor_snmp`; las de instancias llegan
+después) solo se crean si están en el asistente del dispositivo: si no están, si el
+dispositivo no tiene asistente o no tiene SNMP, es un error en el `plan`; para un
+dispositivo nuevo, se comprueba en el `apply` contra el asistente recién calculado, y la
+que no esté no se crea (error) y el resto sigue. Aun así, el motor pregunta al equipo al
+crearla y no la crea si no responde a su OID: el `apply` lo dice.
+
+Las métricas de **latencia** se crean aunque el equipo no las ofrezca, con un aviso: un
+equipo que no responde a ping es justo lo que mide `disp_icmp`.
+
+El **monitor** de una métrica (`watch`, o la columna `watch.<subtipo>`) tiene que existir
+y ser de ese subtipo; se crea antes, en la consola. `-` en la columna (o `null` en `-f`)
+quita el monitor. Al cambiarlo se regeneran los datos de los crawlers de ese
+dispositivo, como hace la consola.
 
 Cada `apply` deja el plan, la salida del motor y el resultado en
 `/store/data/support/cnm-control/runs/AAAAMMDD-HHMMSS-apply/`, y el bloqueo en

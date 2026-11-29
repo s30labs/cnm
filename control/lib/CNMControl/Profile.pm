@@ -8,6 +8,8 @@
 #	A column named custom.<field> is not a parameter: it carries the value of the user field
 #	<field> for the device of that row (any order, case-insensitive; an empty cell leaves the
 #	field alone). It overrides the same field set by the profile. Design: PROY §3.3.
+#	A column named watch.<subtype> carries the monitor of the metric <subtype> of that row,
+#	the same way (an empty cell keeps the one of the profile; '-' takes the monitor away).
 #	A column named c_label.<subtype> carries the title of the metric <subtype> of that row
 #	(for instance c_label.mon_icmp): an empty cell keeps the c_label of the profile, a value
 #	overrides it, and it may use the parameters of the row ("{name} - ICMP Availability"),
@@ -57,7 +59,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Profile;
-$VERSION='0.42';
+$VERSION='0.43';
 use strict;
 require Exporter;
 our @ISA = qw(Exporter);
@@ -154,13 +156,14 @@ my (@rows,@err);
 			next;
 		}
 		if (scalar(@c) > scalar(@$header)) { push @err, "inventario linea $nl: tiene mas columnas que la cabecera"; next; }
-		my (%v,%explicit,%custom,%labels,%attrs,%from);
+		my (%v,%explicit,%custom,%labels,%attrs,%from,%watches);
 		for my $i (0..$#$header) {
 			my $val = defined $c[$i] ? $c[$i] : '';
 			$val = $setval[$i] if (($val eq '') && defined $setval[$i]);
 			my $h = $header->[$i];
 			if    (defined $h->{custom}) { $custom{$h->{custom}}=$val if ($val ne ''); }
 			elsif (defined $h->{label})  { $labels{$h->{label}}=$val if ($val ne ''); }
+			elsif (defined $h->{watch})  { $watches{$h->{watch}}=$val if ($val ne ''); }
 			elsif (defined $h->{attr})   { $attrs{$h->{attr}}=$val if ($val ne ''); }
 			elsif (defined $h->{from})   { $from{$h->{from}}=$val if ($val ne ''); }
 			else { $v{$h->{param}}=$val; $explicit{$h->{param}}=1 if ($val ne ''); }
@@ -182,7 +185,7 @@ my (@rows,@err);
 			if ($s =~ /\{[^{}]*\}/) { push @err, "inventario linea $nl: '$n' usa un parametro sin valor o anidado ($s)"; $ok=0; }
 			$v{$n}=$s;
 		}
-		push @rows, { line=>$nl, values=>\%v, explicit=>\%explicit, custom=>\%custom, labels=>\%labels, attrs=>\%attrs, from=>\%from } if ($ok);
+		push @rows, { line=>$nl, values=>\%v, explicit=>\%explicit, custom=>\%custom, labels=>\%labels, attrs=>\%attrs, from=>\%from, watches=>\%watches } if ($ok);
 	}
 	push @err, 'inventario: no tiene cabecera' if (! $header);
 	return (\@rows,\@err,\%used);
@@ -197,6 +200,7 @@ sub _column {
 my ($col,$profile)=@_;
 	if ($col =~ /^custom\.(.+)$/i)  { return ({ custom=>$1, id=>'custom.'.uc $1 }, undef); }
 	if ($col =~ /^c_label\.(.+)$/i) { return ({ label=>$1,  id=>'c_label.'.lc $1 }, undef); }
+	if ($col =~ /^watch\.(.+)$/i)   { return ({ watch=>$1,  id=>'watch.'.lc $1 }, undef); }
 	my @dev = _devices($profile);
 	if (($col =~ /^(name|domain|ip)_from$/i) && ! exists $profile->{parameters}{lc $col}) {
 		return (undef, "columna '$col': el perfil crea ".scalar(@dev)." dispositivos por fila (tiene que ser 1)") if (@dev != 1);
@@ -214,7 +218,7 @@ my ($col,$profile)=@_;
 		return (undef, "columna '$n': es un atributo del dispositivo, pero el perfil crea ".scalar(@dev)." dispositivos por fila (tiene que ser 1)") if (@dev != 1);
 		return ({ attr=>$n, id=>"device.$n" }, undef);
 	}
-	return (undef, "columna '$n' no es un parametro del perfil, ni un atributo del dispositivo (".join(', ',@DEVICE_ATTRS)."), ni name_from, domain_from o ip_from, ni custom.<campo>, ni c_label.<subtipo>");
+	return (undef, "columna '$n' no es un parametro del perfil, ni un atributo del dispositivo (".join(', ',@DEVICE_ATTRS)."), ni name_from, domain_from o ip_from, ni custom.<campo>, ni c_label.<subtipo>, ni watch.<subtipo>");
 }
 
 sub _devices { my $p=shift; return grep { ref($_) eq 'HASH' && defined $_->{kind} && $_->{kind} eq 'device' } @{$p->{resources}}; }
@@ -297,6 +301,15 @@ my (@res,@err);
 			}
 			$m[0]{c_label} = _substitute($f->{labels}{$s}, $f->{values});		# the inventory wins
 			$given{$m[0]}=1;
+		}
+		foreach my $s (sort keys %{$f->{watches} || {}}) {
+			my @m = grep { (ref($_) eq 'HASH') && defined $_->{kind} && ($_->{kind} eq 'metric')
+								&& defined $_->{subtype} && (lc($_->{subtype}) eq lc($s)) } @row;
+			if (@m != 1) {
+				push @err, "inventario linea $f->{line}: columna watch.$s, pero el perfil crea ".scalar(@m)." metricas $s en esta fila (tiene que ser 1)";
+				next;
+			}
+			$m[0]{watch} = $f->{watches}{$s};		# the inventory wins; '-' = no monitor (CNMControl::Kind::Metric)
 		}
 		# The c_label of the profile is a default (only for a new metric or one without title)
 		foreach my $r (@row) {
