@@ -41,9 +41,8 @@ Limpieza unica de lo que dejaron las filas quitadas de la plantilla (REG-CNM-Deu
 $TOOL list [-d id_dev] [-D dias] [-v]
     Solo lee. Por equipo:
       sin fila SNMP   metricas SNMP activas sin fila en la plantilla (con c_label: cuantas)
-      retirables      de esas, las que retiraria retire: su subtipo tiene filas en la plantilla
-                      del equipo, no tienen c_label y su RRD no tiene ningun valor valido en
-                      los ultimos dias de -D (o no tienen RRD). En las metricas de estado con
+      retirables      de esas, las que retiraria retire: no tienen c_label y su RRD no tiene
+                      ningun valor valido en los ultimos dias de -D (o no tienen RRD). En las metricas de estado con
                       MAP, el estado desconocido a 1 no cuenta como dato
       sin fila otras  metricas de latencia o xagent sin fila (no se tocan nunca)
       filas           filas de la plantilla del equipo (0: el equipo no se provisiona por
@@ -120,12 +119,11 @@ my $dev_where = (defined $opts{d}) ? "id_dev=$opts{d}" : '1=1';
 my %name = map { $_->[0] => $_->[1] } @{ read_db('id_dev,name','devices',$dev_where) };
 if ((defined $opts{d}) && (! exists $name{$opts{d}})) { print STDERR "No existe el equipo $opts{d}\n"; exit 1; }
 
-# Template rows per device, and per device and subtype
-my (%rows,%st_rows);
+# Template rows per device
+my %rows=();
 foreach my $r (@{ read_db('t.id_dev,p.subtype,count(*)','prov_template_metrics2iid t JOIN prov_template_metrics p USING(id_template_metric)',
 		((defined $opts{d}) ? "t.id_dev=$opts{d}" : '1=1').' GROUP BY t.id_dev,p.subtype') }) {
 	$rows{$r->[0]} += $r->[2];
-	$st_rows{"$r->[0]\t$r->[1]"} = $r->[2];
 }
 
 # Metrics: files of every type, and active metrics without a template row
@@ -187,8 +185,7 @@ foreach my $r (@$norow) {
 	my $k = ((defined $type) && ($type eq 'snmp')) ? 'snmp' : 'other';
 	$S{$id}{$k}++;
 	$S{$id}{'snmp_clabel'}++ if (($k eq 'snmp') && $has_cl);
-	my %m = ( device=>1, type=>$type, status=>$status, has_row=>0, c_label=>$clabel,
-	          subtype_rows=>$st_rows{"$id\t".($subtype//'')} || 0, rrd=>'nodata' );
+	my %m = ( device=>1, type=>$type, status=>$status, has_row=>0, c_label=>$clabel, rrd=>'nodata' );
 	my ($ok,$why) = retire_decision(\%m,$DAYS);
 	if ($ok) { $m{'rrd'} = rrd_state($file,$subtype); ($ok,$why) = retire_decision(\%m,$DAYS); }	# the RRD is read only when it decides
 	if ($ok) { $S{$id}{'retirable'}++; push @{$RET{$id}}, $idm; }

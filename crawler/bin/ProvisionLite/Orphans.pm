@@ -16,11 +16,11 @@
 #	  today is kept 90 days from today.
 #
 #	- retire_decision: whether an SNMP metric without a template row can be retired. Only
-#	  when its device exists, its subtype has template rows in that device (a subtype with
-#	  none is not provisioned from the template, as most of device 2089), it has no
-#	  c_label (KPI: reviewed by hand) and its RRD has no valid value in the last NODATA_DAYS
-#	  days (or there is no RRD): a metric still collecting data measures something that
-#	  exists, with or without a template row.
+#	  when its device exists, it has no c_label (KPI: reviewed by hand) and its RRD has no
+#	  valid value in the last NODATA_DAYS days (or there is no RRD): a metric still
+#	  collecting data measures something that exists, with or without a template row.
+#	  Whether its subtype has template rows does not matter (decision of 29-nov-2026: the
+#	  subtypes of device 2089 without rows had no data since June 2023).
 #	- Status metrics with MAP (cfg_monitor_snmp.esp) store one DS per state and one of them
 #	  is always 1, also without data: then the 'unknown' state is the one at 1
 #	  (REF-CNM-Funcionamiento 4.4). For them, valid data is any other state above 0.
@@ -29,7 +29,7 @@
 # Set Tab=3
 #####################################################################################################
 package ProvisionLite::Orphans;
-$VERSION='1.02';
+$VERSION='1.03';
 use strict;
 use Time::Local qw(timelocal);
 require Exporter;
@@ -129,7 +129,7 @@ my ($rows,$map)=@_;
 
 #----------------------------------------------------------------------------
 # retire_decision($m,$days) -> ($retirable, $reason)
-# $m: { device=>1|0, type, status, has_row=>1|0, subtype_rows=>n, c_label, rrd }
+# $m: { device=>1|0, type, status, has_row=>1|0, c_label, rrd }
 #     rrd: 'data' (valid values in the window), 'nodata', 'missing' or 'error'.
 # $days: the window, only for the text (default NODATA_DAYS).
 # $reason is a short text for the detail file.
@@ -141,7 +141,6 @@ my ($m,$days)=@_;
 	return (0,'no es snmp') if ((! defined $m->{'type'}) || ($m->{'type'} ne 'snmp'));
 	return (0,'status 3') if ((defined $m->{'status'}) && ($m->{'status'} eq '3'));
 	return (0,'con fila') if ($m->{'has_row'});
-	return (0,'subtipo sin filas en la plantilla') if (! $m->{'subtype_rows'});
 	return (0,'con c_label') if ((defined $m->{'c_label'}) && ($m->{'c_label'} ne ''));
 	my $rrd = $m->{'rrd'} // 'error';
 	return (0,"con datos en $days dias") if ($rrd eq 'data');

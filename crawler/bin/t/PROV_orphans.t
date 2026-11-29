@@ -94,7 +94,7 @@ is(has_valid_data([ [0,0,0,1] ]), 1, 'not MAP: any value is data');
 
 #--- retire_decision ------------------------------------------------------------------------
 is(NODATA_DAYS, 180, 'NODATA_DAYS: 180 (decision of 27-nov-2026)');
-my %OK = ( device=>1, type=>'snmp', status=>0, has_row=>0, subtype_rows=>3, c_label=>'', rrd=>'nodata' );
+my %OK = ( device=>1, type=>'snmp', status=>0, has_row=>0, c_label=>'', rrd=>'nodata' );
 sub rd { my %m=(%OK,@_); return [ retire_decision(\%m) ]; }
 is_deeply(rd(), [1,'sin datos en 180 dias'], 'retire: SNMP, no row, subtype in the template, no c_label, no data');
 is_deeply(rd(rrd=>'missing'), [1,'sin rrd'], 'retire: no RRD');
@@ -105,7 +105,8 @@ is_deeply(rd(type=>'latency'), [0,'no es snmp'], 'retire: never latency');
 is_deeply(rd(type=>undef), [0,'no es snmp'], 'retire: no type');
 is_deeply(rd(status=>3), [0,'status 3'], 'retire: already retired');
 is_deeply(rd(has_row=>1), [0,'con fila'], 'retire: with a template row');
-is_deeply(rd(subtype_rows=>0), [0,'subtipo sin filas en la plantilla'], 'retire: subtype not provisioned from the template (device 2089)');
+is_deeply(rd(subtype_rows=>0), [1,'sin datos en 180 dias'], 'retire: a subtype without template rows does not matter (device 2089, decision of 29-nov-2026)');
+is_deeply(rd(subtype_rows=>0, rrd=>'data'), [0,'con datos en 180 dias'], 'retire: but never while collecting data');
 is_deeply(rd(c_label=>'KPI0050'), [0,'con c_label'], 'retire: never with c_label');
 is_deeply(rd(rrd=>'data'), [0,'con datos en 180 dias'], 'retire: never while collecting data');
 is_deeply(rd(rrd=>'error'), [0,'no se puede leer el rrd'], 'retire: never if the RRD cannot be read');
