@@ -134,6 +134,9 @@ my $file=shift;
       # Daily run of cnm-blue-alerts-fix from cnm-daily: only with 1; without the line, off
       # (PROY-CNM-Alertas-Azules, point 8). Read by ProvisionLite::BlueAlertsFix::auto_enabled.
       if (/\bBLUE_ALERTS_FIX\s*\=\s*(.*)$/) {$CFG{'blue_alerts_fix'}->[0]=$1;}
+      # Daily purge of cnm-orphan-metrics from cnm-daily (.removed-* and .orphan-* older than
+      # 90 days): only with 1; without the line, off. Read by ProvisionLite::Orphans::purge_enabled.
+      if (/\bORPHAN_METRICS_PURGE\s*\=\s*(.*)$/) {$CFG{'orphan_metrics_purge'}->[0]=$1;}
 
 		# Thread mode 
       if (/\bMTH_SNMP\s*\=\s*(.*)$/) {$CFG{'mth_snmp'}->[0]=$1;}

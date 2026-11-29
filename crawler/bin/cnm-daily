@@ -241,6 +241,21 @@ foreach my $h (@$tasks) {
 }
 
 #-------------------------------------------------------------------------------------------
+# Archived RRD files: daily purge of cnm-orphan-metrics (.removed-* and .orphan-* older than
+# 90 days). It does nothing unless ORPHAN_METRICS_PURGE = 1 is in /cfg/onm.conf.
+# PROY-CNM-Alertas-Azules, point 21.
+#-------------------------------------------------------------------------------------------
+{
+	my $cmd_purge = '/opt/crawler/bin/support/cnm-orphan-metrics purge -a 2>&1';
+	my $out_purge = `$cmd_purge`;
+	my $rc_purge = $? >> 8;
+	$out_purge = '' if (! defined $out_purge);
+	$out_purge =~ s/\s+$//;
+	$out_purge =~ s/\n/ | /g;
+	$store->log('info',"ORPHAN METRICS: $cmd_purge rc=$rc_purge --> $out_purge");
+}
+
+#-------------------------------------------------------------------------------------------
 # Se almacena la version instalada en /cfg/onm.installed
 #-------------------------------------------------------------------------------------------
 set_cnm_version();

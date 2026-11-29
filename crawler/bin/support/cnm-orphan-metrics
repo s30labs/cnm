@@ -4,12 +4,18 @@
 # One-off cleanup of what removed template rows left behind before REG-CNM-Deuda 4.107
 # (PROY-CNM-Alertas-Azules, point 21). In steps, decided on 24-nov-2026:
 #   list     read only: what there is, per device, and which metrics retire would take
-#   retire   SNMP metrics without a template row        (not yet)
-#   purge    .removed-* and archived orphan RRD older than 90 days, also from cnm-daily
-#            (not yet)
-# Latency and xagent metrics are out of scope: they are listed apart and never touched.
+#   retire   retires the retirable SNMP metrics: status 3 and RRD archived as .removed-*
+#            (ProvisionLite::Retire, the same as the provision); cnm-watch deletes them
+#   archive  renames the orphan RRD of each device to <file>.orphan-AAAAMMDD-HHMMSS
+#   purge    deletes .removed-* and .orphan-* whose stamp is older than 90 days; with -a
+#            (cnm-daily) only if ORPHAN_METRICS_PURGE = 1 is in /cfg/onm.conf
+# Latency and xagent metrics, and devices that no longer exist (REG-CNM-Deuda 4.137), are
+# out of scope: they are listed apart and never touched.
 #
-# Usage: cnm-orphan-metrics list [-d id_dev] [-D days] [-v]
+# Usage: cnm-orphan-metrics list    [-d id_dev] [-D days] [-v]
+#        cnm-orphan-metrics retire  [-d id_dev] [-D days] [-n]
+#        cnm-orphan-metrics archive [-d id_dev] [-n]
+#        cnm-orphan-metrics purge   [-d id_dev] [-n] [-a]
 #-------------------------------------------------------------------------------------------
 use lib "/opt/crawler/bin";
 use strict;
@@ -18,7 +24,11 @@ use ONMConfig;
 use Crawler::Store;
 use SupportDir qw(new_run_dir);
 use RRDs;
-use ProvisionLite::Orphans qw(RETENTION_DAYS NODATA_DAYS classify_files map_unknown_index has_valid_data retire_decision);
+use ProvisionLite::Orphans qw(RETENTION_DAYS NODATA_DAYS classify_files map_unknown_index has_valid_data retire_decision purge_enabled);
+use ProvisionLite::Retire qw(retire_stamp retire_metrics);
+use ProvisionLite::BlueAlertsFix qw(take_lock);
+use ATypes qw(ATYPE_IIDS_ERASED);
+use SupportDir qw(support_dir);
 
 my $TOOL = 'cnm-orphan-metrics';
 my $FILE_CONF = '/cfg/onm.conf';
@@ -47,6 +57,20 @@ $TOOL list [-d id_dev] [-D dias] [-v]
     -d  solo ese equipo
     -D  dias sin ningun dato valido para que una metrica sea retirable (por defecto ${\ NODATA_DAYS})
     -v  saca tambien el detalle en pantalla
+$TOOL retire [-d id_dev] [-D dias] [-n]
+    Retira las metricas que list marca como RETIRABLE: status 3 y su RRD renombrado a
+    <fichero>.removed-AAAAMMDD-HHMMSS, como la provision (4.107). Las borra despues
+    cnm-watch con sus alertas. Deja un aviso 'Provision: metricas sin fila retiradas' por
+    equipo. -n solo lista lo que haria.
+$TOOL archive [-d id_dev] [-n]
+    Renombra cada RRD huerfano a <fichero>.orphan-AAAAMMDD-HHMMSS. No borra nada.
+    -n solo lista lo que haria.
+$TOOL purge [-d id_dev] [-n] [-a]
+    Borra los .removed-* y .orphan-* cuya marca tiene mas de ${\ RETENTION_DAYS} dias (en los
+    directorios de equipos que existen). -n solo lista. -a es la ejecucion diaria de
+    cnm-daily: solo actua con ORPHAN_METRICS_PURGE = 1 en $FILE_CONF.
+Lo que hacen retire, archive y purge queda en /store/data/support/$TOOL/runs/AAAAMMDD-HHMMSS-<orden>/.
+No corren dos a la vez.
 $TOOL -h  : Ayuda
 
 Codigo de salida: 0 bien, 1 error, 2 uso incorrecto.
@@ -54,15 +78,29 @@ EOT
 
 my $cmd = shift(@ARGV) || '';
 if (($cmd eq '-h') || ($cmd eq 'help')) { print $USAGE; exit 0; }
-if ($cmd ne 'list') { print STDERR "Falta el subcomando, o no es valido: '$cmd'\n\n$USAGE"; exit 2; }
+my %OPTS = ( list=>'d:D:v', retire=>'d:D:n', archive=>'d:n', purge=>'d:na' );
+if (! exists $OPTS{$cmd}) { print STDERR "Falta el subcomando, o no es valido: '$cmd'\n\n$USAGE"; exit 2; }
 my %opts=();
-getopts("d:D:v",\%opts) or do { print STDERR $USAGE; exit 2; };
+getopts($OPTS{$cmd},\%opts) or do { print STDERR $USAGE; exit 2; };
 if (@ARGV) { print STDERR "Sobra: @ARGV\n"; exit 2; }
 if ((defined $opts{d}) && ($opts{d} !~ /^\d+$/)) { print STDERR "id_dev no valido: $opts{d}\n"; exit 2; }
 if ((defined $opts{D}) && (($opts{D} !~ /^\d+$/) || ($opts{D} < 1))) { print STDERR "-D no valido: $opts{D}\n"; exit 2; }
 my $DAYS = $opts{D} || NODATA_DAYS;
 
 my $rcfg = conf_base($FILE_CONF);
+
+# Daily purge: off unless ORPHAN_METRICS_PURGE = 1
+if (($cmd eq 'purge') && $opts{a}) {
+	my $v = (defined $rcfg->{'orphan_metrics_purge'}) ? $rcfg->{'orphan_metrics_purge'}->[0] : undef;
+	if (! purge_enabled($v)) { print "ORPHAN_METRICS_PURGE no esta a 1 en $FILE_CONF: no se hace nada.\n"; exit 0; }
+}
+
+# retire, archive and purge never run at the same time
+my $LOCK;
+if ($cmd ne 'list') {
+	$LOCK = take_lock(support_dir($TOOL,'state',1).'/lock');
+	if (! $LOCK) { print "Hay otra ejecucion de $TOOL en curso: no se hace nada.\n"; exit 0; }
+}
 my $store = Crawler::Store->new(store_path=>$rcfg->{'store_path'}->[0],
 	db_server=>$rcfg->{'db_server'}->[0], db_name=>$rcfg->{'db_name'}->[0],
 	db_user=>$rcfg->{'db_user'}->[0], db_pwd=>$rcfg->{'db_pwd'}->[0], log_level=>'info');
@@ -123,6 +161,7 @@ if (! defined $opts{d}) {
 		'metrics m LEFT JOIN devices d ON d.id_dev=m.id_dev', 'd.id_dev IS NULL GROUP BY m.id_dev') };
 }
 my @detail=();
+my (%RET,%ORPH,%DUE);	# id => [ id_metric ] retirable; id => [ orphan RRD ]; id => [ due .removed/.orphan ]
 
 # Status subtypes with MAP: subtype => DS of the unknown state (undef if none)
 my %MAPST=();
@@ -152,7 +191,7 @@ foreach my $r (@$norow) {
 	          subtype_rows=>$st_rows{"$id\t".($subtype//'')} || 0, rrd=>'nodata' );
 	my ($ok,$why) = retire_decision(\%m,$DAYS);
 	if ($ok) { $m{'rrd'} = rrd_state($file,$subtype); ($ok,$why) = retire_decision(\%m,$DAYS); }	# the RRD is read only when it decides
-	$S{$id}{'retirable'}++ if ($ok);
+	if ($ok) { $S{$id}{'retirable'}++; push @{$RET{$id}}, $idm; }
 	push @detail, join("\t",$id,"sin fila $k",$mname,"id_metric=$idm",'type='.($type//''),'c_label='.($has_cl ? $clabel : ''),
 		($ok ? 'RETIRABLE' : 'no se retira').": $why");
 }
@@ -163,6 +202,8 @@ foreach my $id (sort { $a <=> $b } keys %dirs) {
 	closedir($dh);
 	my $c = classify_files($d,\@files,\%mfiles,$now);
 	my %due = map { $_ => 1 } @{$c->{'due'}};
+	$ORPH{$id} = $c->{'orphan'} if (@{$c->{'orphan'}});
+	$DUE{$id} = $c->{'due'} if (@{$c->{'due'}});
 	foreach my $f (@{$c->{'orphan'}}) {
 		my @st = stat("$RRD_DIR/$d/$f");
 		$S{$id}{'orphan'}++; $S{$id}{'orphan_bytes'} += $st[7];
@@ -177,6 +218,11 @@ foreach my $id (sort { $a <=> $b } keys %dirs) {
 		}
 	}
 }
+
+#--------------------------------------------------------------------------
+# retire, archive, purge
+#--------------------------------------------------------------------------
+exit(do_actions()) if ($cmd ne 'list');
 
 # Output
 my $run = new_run_dir($TOOL,'list');
@@ -209,3 +255,75 @@ print "Directorios de $RRD_DIR sin equipo: ".scalar(@stray).(@stray ? " (".join(
 print "Detalle: $run/detail.tsv\n";
 if ($opts{v}) { open(my $fh,'<',"$run/detail.tsv"); print while (<$fh>); close($fh); }
 exit 0;
+
+#--------------------------------------------------------------------------
+# do_actions: retire, archive or purge (with -n, only what it would do)
+# Returns the exit code: 0 all done, 1 something failed
+#--------------------------------------------------------------------------
+sub do_actions {
+	my $dry = $opts{n} ? 1 : 0;
+	my $run = new_run_dir($TOOL,$cmd.($dry ? '-n' : ''));
+	open(my $ACT,'>',"$run/actions.tsv") or die "No se puede escribir $run/actions.tsv: $!\n";
+	print $ACT "id_dev\taccion\tnombre\tresultado\n";
+	my ($n_ok,$n_ko)=(0,0);
+	my $stamp = retire_stamp();
+	my $verb = $dry ? 'HARIA' : 'HECHO';
+
+	if ($cmd eq 'retire') {
+		foreach my $id (sort { $a <=> $b } keys %RET) {
+			my $ids = join(',', map { $_ + 0 } @{$RET{$id}});
+			# Checked again just before acting: still SNMP, active, without row and without c_label
+			my $rows = read_db('m.id_metric,m.name,m.file',
+				'metrics m LEFT JOIN prov_template_metrics2iid t ON t.id_dev=m.id_dev AND t.mname=m.name',
+				"m.id_dev=$id AND m.id_metric IN ($ids) AND m.type='snmp' AND m.status!=3 AND t.mname IS NULL AND (m.c_label IS NULL OR m.c_label='')");
+			my ($ok,$ko) = ([],[]);
+			if ($dry) { $ok = [ map { $_->[1] } @$rows ]; }
+			else {
+				($ok,$ko) = retire_metrics({ store=>$store, dbh=>$dbh, rows=>$rows, dir=>"$RRD_DIR/", stamp=>$stamp,
+					log=>sub { my ($l,$t)=@_; print $ACT "$id\tretire\t\t$t\n"; } });
+				if (@$ok) {
+					$store->log_qactions($dbh,{'descr'=>'Provision: metricas sin fila retiradas', 'rc'=>0,
+						'rcstr'=>"$name{$id}: sin fila en la plantilla y sin datos en $DAYS dias ($TOOL retire): ".join(' ',@$ok),
+						'atype'=>ATYPE_IIDS_ERASED, 'id_dev'=>$id});
+				}
+			}
+			print $ACT "$id\tretire\t$_\t$verb\n" foreach @$ok;
+			print $ACT "$id\tretire\t$_\tFALLA\n" foreach @$ko;
+			printf("%-7d %-24s retire: %d %s%s\n", $id, substr($name{$id},0,24), scalar(@$ok), ($dry ? 'se retirarian' : 'retiradas'), (@$ko ? ', '.scalar(@$ko).' FALLAN' : ''));
+			$n_ok += @$ok; $n_ko += @$ko;
+		}
+	}
+	elsif ($cmd eq 'archive') {
+		foreach my $id (sort { $a <=> $b } keys %ORPH) {
+			my $d = $dirs{$id};
+			# The metric files of the device are read again just before renaming
+			my %now = map { $_->[0] => 1 } grep { defined $_->[0] } @{ read_db('file','metrics',"id_dev=$id") };
+			my ($ok,$ko)=(0,0);
+			foreach my $f (@{$ORPH{$id}}) {
+				if ($now{"$d/$f"}) { print $ACT "$id\tarchive\t$d/$f\tes de una metrica: no se toca\n"; next; }
+				if ($dry) { print $ACT "$id\tarchive\t$d/$f\t$verb\n"; $ok++; next; }
+				if (rename("$RRD_DIR/$d/$f","$RRD_DIR/$d/$f.orphan-$stamp")) { print $ACT "$id\tarchive\t$d/$f\t$verb $f.orphan-$stamp\n"; $ok++; }
+				else { print $ACT "$id\tarchive\t$d/$f\tFALLA: $!\n"; $ko++; }
+			}
+			printf("%-7d %-24s archive: %d %s%s\n", $id, substr($name{$id},0,24), $ok, ($dry ? 'se archivarian' : 'archivados'), ($ko ? ", $ko FALLAN" : ''));
+			$n_ok += $ok; $n_ko += $ko;
+		}
+	}
+	elsif ($cmd eq 'purge') {
+		foreach my $id (sort { $a <=> $b } keys %DUE) {
+			my $d = $dirs{$id};
+			my ($ok,$ko)=(0,0);
+			foreach my $f (@{$DUE{$id}}) {
+				if ($dry) { print $ACT "$id\tpurge\t$d/$f\t$verb\n"; $ok++; next; }
+				if (unlink("$RRD_DIR/$d/$f")) { print $ACT "$id\tpurge\t$d/$f\t$verb\n"; $ok++; }
+				else { print $ACT "$id\tpurge\t$d/$f\tFALLA: $!\n"; $ko++; }
+			}
+			printf("%-7d %-24s purge: %d %s%s\n", $id, substr($name{$id},0,24), $ok, ($dry ? 'se borrarian' : 'borrados'), ($ko ? ", $ko FALLAN" : ''));
+			$n_ok += $ok; $n_ko += $ko;
+		}
+	}
+	close($ACT);
+	print "\nTotal $cmd".($dry ? ' (-n, no se ha hecho nada)' : '').": $n_ok".($n_ko ? ", $n_ko FALLAN" : '')."\n";
+	print "Detalle: $run/actions.tsv\n";
+	return $n_ko ? 1 : 0;
+}

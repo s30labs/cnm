@@ -9,7 +9,7 @@ use Test::More;
 use Time::Local qw(timelocal);
 use FindBin;
 use lib "$FindBin::Bin/..";
-use ProvisionLite::Orphans qw(RETENTION_DAYS NODATA_DAYS file_kind stamp_epoch classify_files map_unknown_index has_valid_data retire_decision);
+use ProvisionLite::Orphans qw(RETENTION_DAYS NODATA_DAYS file_kind stamp_epoch classify_files map_unknown_index has_valid_data retire_decision purge_enabled);
 
 is(RETENTION_DAYS, 90, 'RETENTION_DAYS: 90 (decision of 24-nov-2026)');
 
@@ -112,5 +112,24 @@ is_deeply(rd(rrd=>'error'), [0,'no se puede leer el rrd'], 'retire: never if the
 is_deeply(rd(rrd=>undef), [0,'no se puede leer el rrd'], 'retire: never without RRD state');
 is_deeply(rd(status=>2), [1,'sin datos en 180 dias'], 'retire: status 2 (inactive) can be retired');
 is_deeply([ retire_decision({ %OK }, 30) ], [1,'sin datos en 30 dias'], 'retire: the window of -D in the text');
+
+#--- purge_enabled and ORPHAN_METRICS_PURGE in ONMConfig ---------------------------------
+is(purge_enabled('1'), 1, 'purge_enabled: 1');
+is(purge_enabled(' 1 '), 1, 'purge_enabled: 1 with spaces');
+is(purge_enabled(undef), 0, 'purge_enabled: no line, off');
+is(purge_enabled('0'), 0, 'purge_enabled: 0');
+is(purge_enabled('yes'), 0, 'purge_enabled: other text');
+use File::Temp qw(tempdir);
+my $tmp = tempdir(CLEANUP=>1);
+sub conf_value {
+my ($content,$n)=@_;
+	my $f = "$tmp/onm-$n.conf";
+	open(my $fh,'>',$f) or die; print $fh $content; close($fh);
+	my $lib = "$FindBin::Bin/..";
+	return scalar `$^X -I$lib -MONMConfig -e 'my \$c=conf_base(shift); print defined(\$c->{orphan_metrics_purge}) ? "[".\$c->{orphan_metrics_purge}->[0]."]" : "undef"' $f 2>&1`;
+}
+is(conf_value("ORPHAN_METRICS_PURGE = 1\n",1), '[1]', 'ONMConfig: ORPHAN_METRICS_PURGE = 1');
+is(conf_value("A = 1\n",2), 'undef', 'ONMConfig: without the line, undef');
+is(conf_value("#ORPHAN_METRICS_PURGE = 1\n",3), 'undef', 'ONMConfig: a commented line does not count');
 
 done_testing();

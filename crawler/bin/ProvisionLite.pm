@@ -73,6 +73,7 @@ my %LOG_PRIORITY = (
 
 #-----------------------------------------------------------------------
 use ProvisionLite::LabelRemap qw(remap_by_label has_monitor_or_c_label);
+use ProvisionLite::Retire qw(retire_metrics);
 use ProvisionLite::ProvGuard qw(guard_mode remap_enabled guard_decide valid_iids read_ok_mnames split_blues_read_ok
                                 GUARD_OFF GUARD_ON GUARD_WATCH);
 use ProvisionLite::RrdRemap qw(swap_plan rrd_swap rename2_supported);
@@ -2006,37 +2007,15 @@ my (@ok,@ko)=((),());
 	# get_from_db devuelve [] tambien si falla la consulta: se mira el error
 	return (\@ok,\@ko) if ((ref($rres) ne 'ARRAY') || $STORE->error());
 
-	my $stamp = $self->retire_stamp();
-	foreach my $r (@$rres) {
-		my ($id_metric,$name,$file)=@$r;
-		my ($path,$dst)=(undef,undef);
-		if ((defined $file) && ($file ne '') && (-e $ProvisionLite::RRD_ELEMENTS_DIR.$file)) {
-			$path = $ProvisionLite::RRD_ELEMENTS_DIR.$file;
-			$dst = "$path.removed-$stamp";
-			if (! rename($path,$dst)) {
-				$self->log('warning',"retire_removed_metrics::[WARN] ID_DEV=$id_dev $name: no se puede archivar $path ($!); no se retira");
-				push @ko,$name;
-				next;
-			}
-		}
-		my $rv = $STORE->update_db($dbh,'metrics',{'status'=>3,'refresh'=>1},"id_metric=$id_metric");
-		if (! defined $rv) {
-			rename($dst,$path) if (defined $dst);
-			$self->log('warning',"retire_removed_metrics::[WARN] ID_DEV=$id_dev $name: no se puede marcar con status=3; no se retira");
-			push @ko,$name;
-			next;
-		}
-		$self->log('info',"retire_removed_metrics::[INFO] ID_DEV=$id_dev $name (id_metric=$id_metric) status=3".((defined $dst) ? ", RRD archivado en $dst" : ', sin RRD'));
-		push @ok,$name;
-	}
+	# The archive and the mark are shared with support/cnm-orphan-metrics (ProvisionLite::Retire)
+	my ($r_ok,$r_ko) = retire_metrics({ store=>$STORE, dbh=>$dbh, rows=>$rres, dir=>$ProvisionLite::RRD_ELEMENTS_DIR,
+		stamp=>$self->retire_stamp(), log=>sub { my ($l,$t)=@_; $self->log($l,"retire_removed_metrics::[".(($l eq 'info') ? 'INFO' : 'WARN')."] ID_DEV=$id_dev $t"); } });
+	push @ok,@$r_ok; push @ko,@$r_ko;
 	return (\@ok,\@ko);
 }
 
 # Marca de tiempo de los RRD archivados (AAAAMMDD-HHMMSS, hora local)
-sub retire_stamp {
-	my @t=localtime();
-	return sprintf('%04d%02d%02d-%02d%02d%02d',$t[5]+1900,$t[4]+1,$t[3],$t[2],$t[1],$t[0]);
-}
+sub retire_stamp { return ProvisionLite::Retire::retire_stamp(); }
 
 #----------------------------------------------------------------------------
 # Funcion: skip_inactive_metric

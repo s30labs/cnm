@@ -29,12 +29,12 @@
 # Set Tab=3
 #####################################################################################################
 package ProvisionLite::Orphans;
-$VERSION='1.01';
+$VERSION='1.02';
 use strict;
 use Time::Local qw(timelocal);
 require Exporter;
 our @ISA = qw(Exporter);
-our @EXPORT_OK = qw(RETENTION_DAYS NODATA_DAYS file_kind stamp_epoch classify_files map_unknown_index has_valid_data retire_decision);
+our @EXPORT_OK = qw(RETENTION_DAYS NODATA_DAYS file_kind stamp_epoch classify_files map_unknown_index has_valid_data retire_decision purge_enabled);
 
 use constant RETENTION_DAYS => 90;
 use constant NODATA_DAYS => 180;	# default window without valid data for a metric to be retirable (decision of 27-nov-2026)
@@ -147,6 +147,15 @@ my ($m,$days)=@_;
 	return (0,"con datos en $days dias") if ($rrd eq 'data');
 	return (0,'no se puede leer el rrd') if (($rrd ne 'nodata') && ($rrd ne 'missing'));
 	return (1, ($rrd eq 'missing') ? 'sin rrd' : "sin datos en $days dias");
+}
+
+#----------------------------------------------------------------------------
+# purge_enabled($value) -> 1 only with an explicit 1 (ORPHAN_METRICS_PURGE = 1 in onm.conf).
+# $value: undef when the line is missing (off: the daily purge deletes files).
+#----------------------------------------------------------------------------
+sub purge_enabled {
+my $v=shift;
+	return ((defined $v) && ($v =~ /^\s*1\s*$/)) ? 1 : 0;
 }
 
 1;
