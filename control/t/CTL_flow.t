@@ -10,6 +10,7 @@ use FindBin; use lib "$FindBin::Bin/../lib";
 use strict;
 use Test::More;
 use File::Temp qw(tempdir);
+use Digest::MD5;
 use Storable qw(dclone);
 use CNMControl::Core qw(validate_state make_plan apply_plan);
 use CNMControl::Kind::Device;
@@ -23,7 +24,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my $slice = $attr && $attr->{Slice};
 	my @r;
 	if    ($q =~ /^SELECT monitor,lapse FROM cfg_monitor$/)   { @r = map { [$_, $t->{cfg_monitor}{$_}] } keys %{$t->{cfg_monitor}}; }
-	elsif ($q =~ /^SELECT subtype,lapse,cfg FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
+	elsif ($q =~ /^SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
 	elsif ($q =~ /FROM cfg_monitor_agent/)                     { @r = (); }
 	elsif ($q =~ /^SELECT id_dev,version FROM devices WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{id_dev}, $_->{version} ] } grep { $i{$_->{id_dev}} } @{$t->{devices}}; }
 	elsif ($q =~ /^SELECT monitor,mname FROM alert_type WHERE monitor IN/) { my %i=map{$_=>1}@b; @r = map { [ $_, $t->{alert_type}{$_} ] } grep { $i{$_} } keys %{$t->{alert_type}||{}}; }
@@ -51,6 +52,11 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /FROM devices WHERE LOWER\(CONCAT/)           { my %i=map{$_=>1}@b; @r = grep { $i{lc "$_->{name}.$_->{domain}"} } @{$t->{devices}}; }
 	elsif ($q =~ /FROM metrics WHERE id_dev IN \(([?,]+)\) AND name IN/) { my $n=($1=~tr/?//); my %d=map{$_=>1} _take(\@b,$n); my %m=map{$_=>1}@b;
 		@r = grep { $d{$_->{id_dev}} && $m{$_->{name}} } @{$t->{metrics}}; }
+	elsif ($q =~ /FROM prov_template_metrics t JOIN prov_template_metrics2iid i ON i\.id_template_metric=t\.id_template_metric WHERE t\.id_dev IN \(([?,]+)\) AND t\.subtype IN/) {
+		my $n=($1=~tr/?//); my %d=map{$_=>1} _take(\@b,$n); my %su=map{$_=>1}@b;
+		foreach my $tm (grep { $d{$_->{id_dev}} && $su{$_->{subtype}} } @{$t->{tpl}||[]}) {
+			push @r, map { { id_dev=>$tm->{id_dev}, subtype=>$tm->{subtype}, iid=>$_->{iid}, label=>$_->{label}, status=>$_->{status}, watch=>$_->{watch}, mname=>$_->{mname} } } @{$tm->{rows}};
+		} }
 	elsif ($q =~ /^SELECT DISTINCT id_dev FROM cfg_app2device WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [$_] } grep { $i{$_} && $t->{apps}{$_} } keys %{$t->{apps}||{}}; }
 	elsif ($q =~ /FROM prov_default_metrics2device WHERE id_dev IN/) { my %i=map{$_=>1}@b;
 		foreach my $d (grep { $i{$_} } keys %{$t->{assist}||{}}) { push @r, [ $d, $_, 1 ] foreach (keys %{$t->{assist}{$d}}); } }
@@ -90,6 +96,10 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 	return (scalar(grep { $_->{ip} eq $b[0] } @{$t->{devices}})) if ($q =~ /^SELECT COUNT\(\*\) FROM devices WHERE ip=\?$/);
 	return (scalar(grep { lc("$_->{name}.$_->{domain}") eq $b[0] && $_->{id_dev}!=$b[1] } @{$t->{devices}})) if ($q =~ /^SELECT COUNT\(\*\) FROM devices WHERE LOWER\(CONCAT\(name,'\.',domain\)\)=\? AND id_dev<>\?$/);
 	return (scalar(keys %{$t->{assist}{$b[0]}||{}})) if ($q =~ /^SELECT COUNT\(\*\) FROM prov_default_metrics2device WHERE id_dev=\?$/);
+	if ($q =~ /^SELECT id_template_metric FROM prov_template_metrics WHERE id_dev=\? AND subtype=\? AND id_dest=\?$/) {
+		my ($tm)=grep { $_->{id_dev}==$b[0] && $_->{subtype} eq $b[1] } @{$t->{tpl}||[]}; return $tm ? ($tm->{id_template_metric}) : (); }
+	if ($q =~ /^SELECT COUNT\(\*\) FROM prov_template_metrics2iid WHERE id_template_metric=\? AND hiid=\?$/) {
+		my ($tm)=grep { $_->{id_template_metric}==$b[0] } @{$t->{tpl}||[]}; return (scalar(grep { $_->{hiid} eq $b[1] } @{$tm->{rows}})); }
 	if ($q =~ /FROM cnm\.cfg_cnms/) { die "sin permiso sobre cnm" if ($t->{cnm_denied}); return (scalar(grep { $_->[0] eq $b[0] && $_->[1] eq $b[1] } @{$t->{cnms}||[]})); }
 	if ($q =~ /id_cfg_subview\) FROM cfg_views2views/) { my %u=map { $_->[1]=>1 } grep { $_->[0]==$v } @{$t->{v2v}||[]}; return scalar(keys %u); }
 	my %u=map { $_->[1]=>1 } grep { $_->[0]==$v } @{$t->{v2m}}; return scalar(keys %u);
@@ -120,7 +130,16 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /^UPDATE cfg_remote_alerts2device SET target=\? WHERE target=\?$/) { $_->[1]=$b[0] foreach (grep { $_->[1] eq $b[1] } @{$t->{remote}||[]}); }
 	elsif ($q =~ /^UPDATE task2device SET ip=\? WHERE ip=\?$/) { $_->{ip}=$b[0] foreach (grep { $_->{ip} eq $b[1] } @{$t->{tasks}||[]}); }
 	elsif ($q =~ /^UPDATE metrics SET watch=\? WHERE id_metric=\?$/) { $_->{watch}=$b[0] foreach (grep { $_->{id_metric}==$b[1] } @{$t->{metrics}}); }
-	elsif ($q =~ /^UPDATE prov_template_metrics2iid SET watch=\? WHERE id_dev=\? AND mname=\?$/) { $t->{tpl_watch}{"$b[1]|$b[2]"}=$b[0]; }
+	elsif ($q =~ /^UPDATE prov_template_metrics2iid SET watch=\? WHERE id_dev=\? AND mname=\?$/) { $t->{tpl_watch}{"$b[1]|$b[2]"}=$b[0];
+		$_->{watch}=$b[0] foreach (grep { $_->{mname} eq $b[2] } map { @{$_->{rows}} } grep { $_->{id_dev}==$b[1] } @{$t->{tpl}||[]}); }
+	elsif ($q =~ /^INSERT INTO prov_template_metrics \(id_dev,lapse,type,subtype,id_dest\) VALUES \(\?,\?,'snmp',\?,\?\)$/) {
+		push @{$t->{tpl}}, { id_template_metric=>++$t->{seq_tpl}, id_dev=>$b[0], lapse=>$b[1], subtype=>$b[2], id_dest=>$b[3], rows=>[] }; }
+	elsif ($q =~ /^INSERT INTO prov_template_metrics2iid \(id_template_metric,iid,label,status,mname,watch,id_dev,id_dest,hiid\) VALUES \(\?,\?,\?,0,\?,\?,\?,\?,\?\)$/) {
+		die "simulated template failure" if ($t->{fail_tpl});
+		my ($tm)=grep { $_->{id_template_metric}==$b[0] } @{$t->{tpl}}; push @{$tm->{rows}}, { iid=>$b[1], label=>$b[2], status=>'0', mname=>$b[3], watch=>$b[4], hiid=>$b[7] }; }
+	elsif ($q =~ /^UPDATE prov_template_metrics2iid SET status=0(,watch=\?)? WHERE id_template_metric=\? AND hiid=\?$/) {
+		my $w = $1 ? shift @b : undef; my ($tm)=grep { $_->{id_template_metric}==$b[0] } @{$t->{tpl}};
+		foreach my $x (grep { $_->{hiid} eq $b[1] } @{$tm->{rows}}) { $x->{status}='0'; $x->{watch}=$w if (defined $w); } }
 	elsif ($q =~ /^INSERT IGNORE INTO cfg_devices2organizational_profile \(id_dev,id_cfg_op,cid\) VALUES \(\?,\?,\?\)$/) {
 		push @{$t->{d2op}}, [ @b ] if (! grep { $_->[0]==$b[0] && $_->[1]==$b[1] && $_->[2] eq $b[2] } @{$t->{d2op}||[]}); }
 	elsif ($q =~ /^INSERT IGNORE INTO devices_custom_data/) { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}}; $t->{custom}{$d->{ip}} ||= {}; }
@@ -184,6 +203,28 @@ my ($s,$in)=@_; my $t=$s->{t}; push @{$s->{calls}}, { %$in };
 			if ($in->{init}==10) { my $ip=$d[2]; $t->{apps}{$t->{seq_dev}}=6; $t->{assist}{$t->{seq_dev}} = { ($t->{responds}{$ip} ? (disp_icmp=>1, mon_icmp=>1) : ()),
 				(($d[11] ne '0') ? (map { $_=>1 } @{$t->{snmp_offers}{$ip}||[]}) : ()) }; } }
 	}
+	elsif ($in->{init}==0) {
+		# Mode 0: the phase B compares the template with the device (its instances now): it puts
+		# the label of the device, adds the new instances inactive and creates the metrics of the
+		# active ones; a device that does not answer is skipped
+		foreach my $id (split(/,/,$in->{id_dev})) {
+			my ($d)=grep { $_->{id_dev}==$id } @{$t->{devices}};
+			next if ($t->{snmp_down}{$d->{ip}});
+			foreach my $tm (grep { $_->{id_dev}==$id } @{$t->{tpl}||[]}) {
+				my $now = $t->{device_inst}{$id}{$tm->{subtype}} || {};
+				foreach my $iid (keys %$now) {
+					my ($x)=grep { $_->{iid} eq $iid } @{$tm->{rows}};
+					if ($x) { $x->{label}=$now->{$iid}; }
+					else { push @{$tm->{rows}}, { iid=>$iid, label=>$now->{$iid}, status=>'1', watch=>'0', mname=>"$tm->{subtype}-$iid", hiid=>substr(Digest::MD5::md5_hex($iid),0,20) }; }
+				}
+				foreach my $x (grep { $_->{status} eq '0' } @{$tm->{rows}}) {
+					my ($m)=grep { $_->{id_dev}==$id && $_->{name} eq $x->{mname} } @{$t->{metrics}};
+					if ($m) { $m->{watch}=$x->{watch}; }
+					else { push @{$t->{metrics}}, { id_metric=>++$t->{seq_met}, id_dev=>$id, name=>$x->{mname}, status=>'0', c_label=>undef, watch=>$x->{watch} }; }
+				}
+			}
+		}
+	}
 	elsif ($in->{init}==1) {
 		foreach my $id (split(/,/,$in->{id_dev})) {
 			# Without fast the engine rebuilds the assistant: only what the device offers
@@ -208,7 +249,13 @@ sub base {
 		metrics=>[ { id_metric=>500, id_dev=>12, name=>'disp_icmp', status=>'0', c_label=>'viejo' } ],
 		v2m=>[], seq_dev=>12, seq_met=>500, responds=>{ '10.0.0.1'=>1 } };
 }
+# The instances that a device has now (CNMControl::Engine::discover, simulated)
+sub fake_discover { my ($t,$ctx,$id,$sub)=@_; push @{$t->{discovered}}, "$id:$sub";
+	my ($d)=grep { $_->{id_dev}==$id } @{$t->{devices}};
+	return (undef, 'el dispositivo no responde a la tabla SNMP del subtipo') if ($t->{snmp_down}{$d->{ip}} || ! $t->{device_inst}{$id}{$sub});
+	return { %{$t->{device_inst}{$id}{$sub}} }; }
 sub ctx { my $t=shift; my $p=FakeProv->new($t); return ({ dbh=>FakeDBH->new($t), cid=>'default', cache=>{}, pending=>{}, provision=>sub { $p },
+										  discover=>sub { fake_discover($t,@_) },
 										  local_ip=>sub { exists $t->{ip} ? $t->{ip} : '1.1.1.1' } }, $p); }
 sub resources {
 	my @r=();
@@ -866,7 +913,7 @@ like(join(' ',@{(splan($tv, {}, $m->('tda-00.local','mib2_uptime')))[0]{errors}}
 my $tn = sbase(); $tn->{assist}={};
 like(join(' ',@{(splan($tn, {}, $m->('tda-00.local','mib2_uptime')))[0]{errors}}),
 	qr/no tiene asistente calculado: no se sabe si ofrece mib2_uptime\. Calcularlo: \/opt\/crawler\/bin\/prov_device_app_metrics -c default -i 12/, 'sin asistente: error con la orden para calcularlo');
-like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','disk_mibhost')))[0]{errors}}), qr/SNMP con instancias \(cfg=2\): llega despues/, 'cfg=2: error');
+like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','disk_mibhost')))[0]{errors}}), qr/disk_mibhost tiene instancias \(SNMP cfg=2\): hace falta "instances"/, 'cfg=2 sin selector: error');
 like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','raro')))[0]{errors}}), qr/SNMP que no se provisiona \(cfg=-1\)/, 'cfg=-1: error');
 my $tl = sbase(); $tl->{assist}={};
 my ($pll) = splan($tl, {}, $m->('tda-00.local','mon_icmp'));
@@ -952,5 +999,124 @@ my ($bkln) = validate_state(vstate({ kind=>'device', name=>'nuevo-09', domain=>'
 	{ kind=>'metric', device=>'nuevo-09.local', subtype=>'disp_icmp', c_label=>'Plantilla nueva', _label_default=>1 }));
 ($clb) = ctx($tlb);
 like(join(' | ', map { $_->{text} } @{make_plan($clb,$bkln)->{actions}}), qr/nuevo-09\.local disp_icmp: \(vacio\) -> "Plantilla nueva"/, 'plantilla en una metrica nueva: se pone');
+
+#=== 0024: SNMP metrics with instances (cfg 2) =============================================
+{
+sub instbase {
+	my $t = sbase();
+	$t->{cfg_snmp}{disk_mibhost} = [300, 2, '', 'USO DE DISCO'];
+	$t->{cfg_snmp}{mib2_glob_ifstat} = [300, 2, 'TABLE(MATCH)(up,up)', 'ESTADO GLOBAL'];
+	$t->{alert_type}{'s_disk-1'} = 'disk_mibhost';
+	$t->{assist}{12}{disk_mibhost} = 1;
+	my $f = '(tda-00.local)';
+	$t->{tpl} = [ { id_template_metric=>70, id_dev=>12, subtype=>'disk_mibhost', lapse=>300, id_dest=>12, rows=>[
+		{ iid=>'1', label=>"USO DE DISCO / $f",                   status=>'0', watch=>'0', mname=>'disk_mibhost-1', hiid=>substr(Digest::MD5::md5_hex('1'),0,20) },
+		{ iid=>'2', label=>"USO DE DISCO /boot $f",               status=>'1', watch=>'0', mname=>'disk_mibhost-2', hiid=>substr(Digest::MD5::md5_hex('2'),0,20) },
+		{ iid=>'3', label=>"USO DE DISCO C:\\\\ Label:OS $f",      status=>'1', watch=>'0', mname=>'disk_mibhost-3', hiid=>substr(Digest::MD5::md5_hex('3'),0,20) } ] } ];
+	$t->{seq_tpl} = 70;
+	$t->{device_inst}{12}{disk_mibhost} = { 1=>"USO DE DISCO / $f", 2=>"USO DE DISCO /boot $f", 3=>"USO DE DISCO C:\\ Label:OS $f" };
+	push @{$t->{metrics}}, { id_metric=>600, id_dev=>12, name=>'disk_mibhost-1', status=>'0', c_label=>undef, watch=>'0' };
+	return $t;
+}
+my $di = sub { my (%x)=@_; return { kind=>'metric', device=>'tda-00.local', subtype=>'disk_mibhost', %x }; };
+# a) From the template: activate two inactive instances by their key, with monitor and view
+my $tin = instbase();
+my ($plin,$cin) = splan($tin, {}, $di->(instances=>{ key=>['/boot','C:'] }, watch=>'s_disk-1', views=>['Tiendas']));
+is(scalar(@{$plin->{errors}}), 0, 'instancias por clave: plan sin errores') or diag(join("\n",@{$plin->{errors}}));
+is(join(' | ', map { "$_->{op}: $_->{text}" } @{$plin->{actions}}),
+	"instance: tda-00.local disk_mibhost '/boot' (iid 2) \"USO DE DISCO /boot (tda-00.local)\" (activar) watch 's_disk-1' | "
+  ."view+: tda-00.local disk_mibhost '/boot' (iid 2) -> vista \"Tiendas\" | "
+  ."instance: tda-00.local disk_mibhost 'C:' (iid 3) \"USO DE DISCO C:\\\\ Label:OS (tda-00.local)\" (activar) watch 's_disk-1' | "
+  ."view+: tda-00.local disk_mibhost 'C:' (iid 3) -> vista \"Tiendas\"", '... cada instancia, con su clave, su iid y su etiqueta');
+like(join(' ',@{$plin->{warnings}}), qr/revisa toda la plantilla del dispositivo \(modo 0\) y borra sus metricas en azul/, '... y el aviso del modo 0');
+is(scalar(@{$tin->{discovered}||[]}), 0, '... sin preguntar al dispositivo (estaba en la plantilla)');
+is(scalar(@{apply_plan($cin,$plin)}), 0, '... aplicado');
+my @c0 = grep { $_->{init}==0 } @{$cin->{provision}->()->{calls}};
+is(join(' ', map { "$_->{id_dev}:$_->{fast}" } @c0), '12:1', '... una provision en modo 0 con fast=1');
+is(join(' ', map { "$_->{iid}:$_->{status}:$_->{watch}" } @{$tin->{tpl}[0]{rows}}), '1:0:0 2:0:s_disk-1 3:0:s_disk-1', '... la plantilla: activas, con su monitor; la que ya estaba, intacta');
+is(join(' ', map { "$_->{name}:$_->{watch}" } grep { $_->{name} =~ /^disk_mibhost-[23]$/ } @{$tin->{metrics}}), 'disk_mibhost-2:s_disk-1 disk_mibhost-3:s_disk-1', '... sus metricas, con el monitor');
+is(scalar(grep { $_->[0]==162 } @{$tin->{v2m}}), 2, '... y en la vista');
+my ($plin2) = splan($tin, {}, $di->(instances=>{ key=>['/boot','C:'] }, watch=>'s_disk-1', views=>['Tiendas']));
+is(scalar(@{$plin2->{actions}}).'/'.scalar(@{$plin2->{errors}}), '0/0', '... repetido: sin cambios');
+# b) An active instance with its metric: only its monitor
+my ($plw2,$cw2) = splan($tin, {}, $di->(instances=>{ key=>['/'] }, watch=>'s_disk-1'));
+is(join(' | ', map { "$_->{op}: $_->{text}" } @{$plw2->{actions}}), "watch: tda-00.local disk_mibhost '/' (iid 1): watch (sin monitor) -> 's_disk-1' (+ workset)", 'instancia activa: solo el monitor');
+is(scalar(@{apply_plan($cw2,$plw2)}), 0, '... aplicado');
+is((grep { $_->{name} eq 'disk_mibhost-1' } @{$tin->{metrics}})[0]{watch}.' '.$tin->{tpl}[0]{rows}[0]{watch}, 's_disk-1 s_disk-1', '... en la metrica y en su fila de la plantilla');
+is(scalar(grep { $_->{init}==0 } @{$cw2->{provision}->()->{calls}}), 0, '... sin provisionar');
+# c) The selectors
+my $sel = sub { my ($t,$i)=@_; my ($p)=splan($t, {}, $di->(instances=>$i)); return $p; };
+is(scalar(grep { $_->{op} eq 'instance' } @{$sel->(instbase(), { all=>1 })->{actions}}), 2, '{"all": true}: las dos inactivas (la activa ya tiene su metrica)');
+is(join(' ', map { $_->{iid} } grep { $_->{op} eq 'instance' } @{$sel->(instbase(), { label_like=>'boot' })->{actions}}), '2', 'label_like');
+is(join(' ', map { $_->{iid} } grep { $_->{op} eq 'instance' } @{$sel->(instbase(), { iid=>['3'] })->{actions}}), '3', 'iid');
+like(join(' ',@{$sel->(instbase(), { key=>['D:'] })->{errors}}), qr/la clave 'D:' no corresponde a ninguna instancia del dispositivo \(hay: '\/', '\/boot', 'C:'\)/, 'clave que no esta: error, con las que hay');
+my $pm = $sel->(instbase(), { key=>['D:','C:'], missing=>'warn' });
+is(scalar(@{$pm->{errors}}).' '.join(' ', map { $_->{iid} } grep { $_->{op} eq 'instance' } @{$pm->{actions}}), '0 3', '"missing": "warn": la que esta se activa');
+like(join(' ',@{$pm->{warnings}}), qr/la clave 'D:' no corresponde/, '... y la que falta es un aviso');
+like(join(' ',@{$sel->(instbase(), { iid=>['9'] })->{errors}}), qr/la instancia iid '9' no existe/, 'iid que no esta: error');
+like(join(' ',@{$sel->(instbase(), { label_like=>'^nada' })->{errors}}), qr/ninguna instancia casa con label_like/, 'label_like sin ninguna: error');
+my $ta = instbase(); push @{$ta->{tpl}[0]{rows}}, { iid=>'4', label=>'USO DE DISCO /boot (tda-00.local)', status=>'1', watch=>'0', mname=>'disk_mibhost-4', hiid=>'x' };
+like(join(' ',@{$sel->($ta, { key=>['/boot'] })->{errors}}), qr/la clave '\/boot' corresponde a 2 instancias \(iid 2, 4\): afinar con label_like o con iid/, 'clave que corresponde a dos: error');
+my ($pdup) = splan(instbase(), {}, $di->(instances=>{ key=>['C:'] }), $di->(instances=>{ iid=>['3'] }));
+like(join(' ',@{$pdup->{errors}}), qr/la instancia iid 3 \('C:'\) ya la pide otro recurso/, 'la misma instancia en dos recursos: error');
+my $tr = instbase(); $tr->{cfg_snmp}{traffic_mibii_if} = [300, 2, '', 'TRAFICO EN INTERFAZ'];
+$tr->{tpl}[0]{subtype}='traffic_mibii_if'; $tr->{tpl}[0]{rows} = [ { iid=>'5', label=>'TRAFICO EN INTERFAZ  eth0 (tda-00.local)', status=>'1', watch=>'0', mname=>'traffic_mibii_if-5', hiid=>'y' } ];
+is(join(' ', map { $_->{iid} } grep { $_->{op} eq 'instance' } @{(splan($tr, {}, { kind=>'metric', device=>'tda-00.local', subtype=>'traffic_mibii_if', instances=>{ key=>['eth0'] } }))[0]{actions}}), '5',
+	'interfaz: la clave es su nombre (dos espacios en la etiqueta)');
+# d) A device without that subtype in its template: asked to the device, without writing
+my $td = instbase(); $td->{tpl} = []; $td->{seq_tpl}=80;
+my ($pld,$cd) = splan($td, {}, $di->(instances=>{ key=>['C:'] }));
+is(join(' ',@{$td->{discovered}||[]}), '12:disk_mibhost', 'sin plantilla de ese subtipo: se pregunta al dispositivo');
+like($pld->{actions}[0]{text}, qr/'C:' \(iid 3\) "USO DE DISCO C:\\ Label:OS \(tda-00\.local\)" \(nueva en la plantilla, leida del dispositivo\)/, '... y el plan lo dice');
+is(scalar(@{$td->{tpl}}), 0, '... sin escribir nada en el plan');
+is(scalar(@{apply_plan($cd,$pld)}), 0, '... aplicado');
+is(join(' ', map { "$_->{id_dev}:$_->{subtype}:$_->{id_dest}:".join(',', map { "$_->{iid}/$_->{status}" } sort { $a->{iid} <=> $b->{iid} } @{$_->{rows}}) } @{$td->{tpl}}),
+	'12:disk_mibhost:12:1/1,2/1,3/0', '... la plantilla creada: la pedida activa; el motor anade las demas inactivas');
+ok((grep { $_->{name} eq 'disk_mibhost-3' } @{$td->{metrics}}), '... y su metrica');
+# e) The device does not answer: the plan says so; the engine does not create it: the apply says so
+my $tx = instbase(); $tx->{tpl}=[]; $tx->{snmp_down}{'10.0.0.100'}=1;
+like(join(' ',@{(splan($tx, {}, $di->(instances=>{ key=>['C:'] })))[0]{errors}}), qr/no se pueden leer las instancias del dispositivo: el dispositivo no responde a la tabla SNMP del subtipo/, 'no responde: error en el plan');
+my $ty = instbase(); my ($ply,$cy) = splan($ty, {}, $di->(instances=>{ key=>['C:'] }));
+$ty->{snmp_down}{'10.0.0.100'}=1;
+like(join(' ',@{apply_plan($cy,$ply)}), qr/metric: tda-00\.local disk_mibhost-3: el motor no ha creado la metrica de la instancia; la plantilla la deja activa/, 'deja de responder antes del apply: error que lo dice');
+# f) The template fails: undone, and no provisioning
+my $tf = instbase(); my ($plf,$cf) = splan($tf, {}, $di->(instances=>{ key=>['C:'] })); $tf->{tpl}=[]; $tf->{seq_tpl}=90; $tf->{fail_tpl}=1;
+like(join(' ',@{apply_plan($cf,$plf)}), qr/plantilla del dispositivo 12 \(deshecho\): simulated template failure/, 'fallo al escribir la plantilla: deshecho');
+is(scalar(grep { $_->{init}==0 } @{$cf->{provision}->()->{calls}}), 0, '... y sin provision');
+# g) A new device: its instances, after the creation
+my $tn2 = instbase(); $tn2->{snmp_offers} = { '10.0.0.150'=>[ 'disk_mibhost' ] };
+$tn2->{device_inst}{13}{disk_mibhost} = { 7=>'USO DE DISCO / (snmp-01.local)', 8=>'USO DE DISCO /var (snmp-01.local)' };
+my ($pln3,$cn3) = splan($tn2, {}, $nd, { kind=>'metric', device=>'snmp-01.local', subtype=>'disk_mibhost', instances=>{ key=>['/var'] }, views=>['Tiendas'] });
+is(scalar(@{$pln3->{errors}}), 0, 'equipo nuevo con instancias: plan sin errores') or diag(join("\n",@{$pln3->{errors}}));
+like(join(' | ', map { $_->{text} } @{$pln3->{actions}}), qr/snmp-01\.local disk_mibhost: instancias \(clave '\/var'\), se buscan en el dispositivo tras el alta/, '... se buscan tras el alta');
+is(scalar(@{apply_plan($cn3,$pln3)}), 0, '... aplicado');
+ok((grep { $_->{name} eq 'disk_mibhost-8' && $_->{id_dev}==13 } @{$tn2->{metrics}}) && ! (grep { $_->{name} eq 'disk_mibhost-7' } @{$tn2->{metrics}}), '... la pedida, y solo esa');
+my ($m8) = grep { $_->{name} eq 'disk_mibhost-8' } @{$tn2->{metrics}};
+ok((grep { $_->[0]==162 && $_->[1]==$m8->{id_metric} } @{$tn2->{v2m}}), '... en su vista');
+my $tn4 = instbase(); $tn4->{snmp_offers} = { '10.0.0.150'=>[ 'disk_mibhost' ] }; $tn4->{device_inst}{13}{disk_mibhost} = { 7=>'USO DE DISCO / (snmp-01.local)' };
+my ($pln4,$cn4) = splan($tn4, {}, $nd, { kind=>'metric', device=>'snmp-01.local', subtype=>'disk_mibhost', instances=>{ key=>['/var'] } });
+like(join(' ',@{apply_plan($cn4,$pln4)}), qr/metric: snmp-01\.local disk_mibhost: la clave '\/var' no corresponde a ninguna instancia/, '... la clave que el nuevo no tiene: error en el apply');
+my $tn5 = instbase(); $tn5->{snmp_offers} = { '10.0.0.150'=>[] };
+my ($pln5,$cn5) = splan($tn5, {}, $nd, { kind=>'metric', device=>'snmp-01.local', subtype=>'disk_mibhost', instances=>{ all=>1 } });
+like(join(' ',@{apply_plan($cn5,$pln5)}), qr/disk_mibhost: no se crea, no esta en el asistente que se acaba de calcular/, '... fuera de su asistente: no se busca');
+is(scalar(@{$tn5->{discovered}||[]}), 0, '... ni se pregunta al dispositivo');
+# h) A cfg 2 subtype TABLE: one metric, as cfg 1 and 3
+my $tt = instbase(); $tt->{assist}{12}{mib2_glob_ifstat}=1; $tt->{snmp_answers}{'10.0.0.100'}{mib2_glob_ifstat}=1;
+my ($plt,$ct) = splan($tt, {}, $m->('tda-00.local','mib2_glob_ifstat'));
+is(join(' | ', map { "$_->{op}: $_->{text}" } @{$plt->{actions}}), 'provision: tda-00.local mib2_glob_ifstat (lapse 300)', 'cfg=2 TABLE: una metrica, sin selector');
+like(join(' ',@{(splan(instbase(), {}, $m->('tda-00.local','mib2_glob_ifstat', instances=>{ all=>1 })))[0]{errors}}), qr/"instances" solo vale para metricas SNMP con instancias/, '... con selector: error');
+# i) Validation
+my @vi = (
+	[ { instances=>{ all=>1 }, c_label=>'x' },          qr/c_label con instancias: todavia no/ ],
+	[ { instances=>{ key=>[] } },                        qr/instances\.key tiene que ser una lista/ ],
+	[ { instances=>{ key=>['C:',''] } },                 qr/instances\.key: cada elemento, un texto no vacio/ ],
+	[ { instances=>{ all=>1, missing=>'warn' } },       qr/instances\.missing no vale con "all"/ ],
+	[ { instances=>{ key=>['C:'], missing=>'si' } },     qr/instances\.missing: "warn" o "error"/ ],
+	[ { instances=>{ key=>['C:'], iid=>['1'] } },        qr/un objeto con "all", "key", "label_like" o "iid"/ ],
+	[ { instances=>{ all=>0 } },                         qr/instances\.all tiene que ser true/ ],
+);
+foreach my $v (@vi) { my (undef,$e) = validate_state(vstate($di->(%{$v->[0]}))); like(join(' ',@$e), $v->[1], "validacion: $v->[1]"); }
+like(join(' ',@{(splan(instbase(), {}, $m->('tda-00.local','mib2_uptime', instances=>{ key=>['x'] })))[0]{errors}}), qr/"instances" solo vale para metricas SNMP con instancias/, 'selector en cfg=1: error');
+}
 
 done_testing();

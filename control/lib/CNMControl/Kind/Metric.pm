@@ -7,7 +7,12 @@
 #	{ "kind": "metric",
 #	  "device": "tda-norte-01.tiendas.local",          name.domain or IP
 #	  "subtype": "disp_icmp",                          for latency, cfg_monitor.monitor
-#	  "instances": "ALL",                              or {"label_like": "..."} or {"iid": [...]}
+#	  "instances": "ALL",                              without instances; for an SNMP metric
+#	                                                   with a table (cfg 2): {"all": true},
+#	                                                   {"key": [...]}, {"label_like": "..."} or
+#	                                                   {"iid": [...]}, with "missing": "warn"
+#	                                                   if a missing one is not an error
+#	                                                   (CNMControl::Instances)
 #	  "c_label": "Disponibilidad tda-norte-01",        null = remove it; key absent = not managed
 #	A c_label that comes from the template of the profile ("_label_default", set by
 #	CNMControl::Profile) is a default: it is written when the metric is created or has no
@@ -20,7 +25,21 @@
 #
 #	It provisions latency metrics and SNMP metrics without instances: cfg_monitor_snmp.cfg 1
 #	(one OID) and 3 (special: a table summed up in one graph); the metric is named as its
-#	subtype (iid 'ALL', ProvisionLite.pm:2494, :2675). cfg 2 (instances) and xagent come later.
+#	subtype (iid 'ALL', ProvisionLite.pm:2494, :2675). A cfg 2 subtype whose esp starts with
+#	TABLE is one metric too, named as its subtype (iid 'TABLE', :2516-2537). xagent comes later.
+#	Instances (cfg 2, decisions of 30-nov-2026; cnm-docs, PROY-CNM-cnm-control-Diseno §4.3-§4.4):
+#	the plan takes the instances of the device from its template (prov_template_metrics2iid)
+#	and, when the device has no row of that subtype there, asks the device for them without
+#	writing anything (CNMControl::Engine::discover). The selector is additive: the instances
+#	it picks are activated; no instance is deactivated. They are activated as the tab
+#	"Dispositivos" of a metric in the console does (custom_pro onm/mod_snmp_dispositivo_iids.php
+#	:233-282, store_prov_template_metrics in onm/inc/Store.php:1824): the template rows with
+#	status 0 (and the watch, if given) and then a provisioning in mode 0 with fast=1, in groups
+#	of 15 devices; the phase B of the engine puts its own label and creates the metric
+#	subtype-iid (REF-CNM-Provision-de-Metricas §2.3, §3.3). That provisioning goes over the whole
+#	template of the device and removes its metrics in blue (§3.4): the plan warns. The
+#	instances of a device created in the same state are only known in the apply, after it.
+#	c_label with instances: not yet.
 #	SNMP only on what the device offers (decision of 28-nov-2026): the subtype must be in its
 #	assistant (prov_default_metrics2device). For an existing device that is checked in the
 #	plan; a device with no assistant computed, or with SNMP version 0 (the engine skips SNMP
@@ -52,11 +71,13 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.41';
+$VERSION='0.50';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
 use CNMControl::Engine;
+use CNMControl::Instances;
+use Digest::MD5 qw(md5_hex);
 
 my %KEYS  = map { $_=>1 } qw(kind device subtype instances c_label views watch _label_default);
 my $IP_RE = qr/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
@@ -80,15 +101,36 @@ my ($c,$r)=@_;
 	my %n = ( kind=>'metric', device=>$r->{device}, subtype=>$r->{subtype} );
 	my $i = defined $r->{instances} ? $r->{instances} : 'ALL';
 	if (ref($i) eq 'HASH') {
-		my @k = keys %$i;
-		return (undef,'instances: un objeto con "label_like" o con "iid"') if ((@k != 1) || ($k[0] !~ /^(label_like|iid)$/));
-		if ($k[0] eq 'label_like') {
-			return (undef,'instances.label_like vacio') if (ref($i->{label_like}) || $i->{label_like} eq '');
-			eval { qr/$i->{label_like}/ }; return (undef,"instances.label_like no es una expresion valida") if ($@);
+		my %h = %$i;
+		my $miss = delete $h{missing};
+		my @k = keys %h;
+		return (undef,'instances: un objeto con "all", "key", "label_like" o "iid" (y, si acaso, "missing")') if ((@k != 1) || ($k[0] !~ /^(all|key|label_like|iid)$/));
+		my %sel=();
+		if ($k[0] eq 'all') {
+			return (undef,'instances.all tiene que ser true') if (! $h{all});
+			return (undef,'instances.missing no vale con "all"') if (defined $miss);
+			$sel{all}=1;
 		}
-		else { return (undef,'instances.iid tiene que ser una lista') if ((ref($i->{iid}) ne 'ARRAY') || (! @{$i->{iid}})); }
+		elsif ($k[0] eq 'label_like') {
+			return (undef,'instances.label_like vacio') if (ref($h{label_like}) || $h{label_like} eq '');
+			eval { qr/$h{label_like}/ }; return (undef,"instances.label_like no es una expresion valida") if ($@);
+			$sel{label_like}=$h{label_like};
+		}
+		else {
+			my $l = $h{$k[0]};
+			return (undef,"instances.$k[0] tiene que ser una lista") if ((ref($l) ne 'ARRAY') || (! @$l));
+			return (undef,"instances.$k[0]: cada elemento, un texto no vacio") if (grep { (! defined $_) || ref($_) || ($_ eq '') } @$l);
+			my %u=(); $sel{$k[0]} = [ grep { !$u{$_}++ } map { "$_" } @$l ];
+		}
+		if (defined $miss) {
+			return (undef,'instances.missing: "warn" o "error"') if (ref($miss) || ($miss !~ /^(warn|error)$/));
+			$sel{missing}='warn' if ($miss eq 'warn');
+		}
+		$i=\%sel;
+		return (undef,'c_label con instancias: todavia no (llegara con {instance} en la plantilla del titulo)')
+			if (exists $r->{c_label} && defined $r->{c_label} && ($r->{c_label} ne ''));
 	}
-	elsif (ref($i) || $i ne 'ALL') { return (undef,'instances: "ALL", {"label_like": "..."} o {"iid": [...]}'); }
+	elsif (ref($i) || $i ne 'ALL') { return (undef,'instances: "ALL", {"all": true}, {"key": [...]}, {"label_like": "..."} o {"iid": [...]}'); }
 	$n{instances}=$i;
 	if (exists $r->{c_label}) {
 		return (undef,'c_label tiene que ser texto o null') if (ref($r->{c_label}));
@@ -156,14 +198,19 @@ my ($dbh,$ids)=@_;
 }
 
 #----------------------------------------------------------------------------
-# catalog($ctx) -> { subtype => {type, lapse} }: where each subtype comes from, and its lapse
+# catalog($ctx) -> { subtype => {type, lapse, cfg, descr, instances} }: where each subtype comes
+# from, its lapse, and whether it has instances
 #----------------------------------------------------------------------------
 sub catalog {
 my ($c,$ctx)=@_;
 	return $ctx->{cache}{subtypes} if ($ctx->{cache}{subtypes});
 	my $dbh=$ctx->{dbh}; my %cat=();
 	$cat{$_->[0]} = { type=>'latency', lapse=>$_->[1] } foreach (@{ $dbh->selectall_arrayref("SELECT monitor,lapse FROM cfg_monitor") });
-	foreach (@{ $dbh->selectall_arrayref("SELECT subtype,lapse,cfg FROM cfg_monitor_snmp") })  { $cat{$_->[0]} ||= { type=>'snmp', lapse=>$_->[1], cfg=>$_->[2] }; }
+	# cfg 2 with an esp TABLE(...) is one metric (iid TABLE); the rest of cfg 2 has instances
+	foreach (@{ $dbh->selectall_arrayref("SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp") })  {
+		my $table = (defined $_->[3] && ($_->[3] =~ /^TABLE/)) ? 1 : 0;
+		$cat{$_->[0]} ||= { type=>'snmp', lapse=>$_->[1], cfg=>$_->[2], descr=>$_->[4], (($_->[2] == 2) && ! $table ? (instances=>1) : ()) };
+	}
 	foreach (@{ $dbh->selectall_arrayref("SELECT subtype,lapse FROM cfg_monitor_agent") }) { $cat{$_->[0]} ||= { type=>'xagent', lapse=>$_->[1] }; }
 	return $ctx->{cache}{subtypes} = \%cat;
 }
@@ -175,6 +222,35 @@ my ($c,$ctx,$rs)=@_;
 	my %dev=(); $dev{lc $_->{device}} ||= _dev_ids($dbh,$_->{device},$ctx) foreach (@$rs);
 	my %ids = map { $_->[0]=>1 } grep { @$_ == 1 } values %dev;
 	my %subs = map { $_->{subtype}=>1 } @$rs;
+	# SNMP version of the existing devices
+	my %ver=();
+	if (%ids) { my @i=sort keys %ids; $ver{$_->[0]}=$_->[1] foreach (@{ $dbh->selectall_arrayref("SELECT id_dev,version FROM devices WHERE id_dev IN (".join(',',('?') x @i).")", undef, @i) }); }
+	# Instances: from the template of the device; if it has no row of that subtype, from the
+	# device itself (only read). Not for a device without SNMP: the plan says so
+	my %inst=();
+	my @irs = grep { $cat->{$_->{subtype}} && $cat->{$_->{subtype}}{instances} && (@{$dev{lc $_->{device}}} == 1) } @$rs;
+	if (@irs) {
+		my %d = map { $dev{lc $_->{device}}[0] => 1 } @irs; my @i = sort keys %d;
+		my %s = map { $_->{subtype} => 1 } @irs; my @s = sort keys %s;
+		my $q = "SELECT t.id_dev,t.subtype,i.iid,i.label,i.status,i.watch,i.mname FROM prov_template_metrics t JOIN prov_template_metrics2iid i ON i.id_template_metric=t.id_template_metric"
+				." WHERE t.id_dev IN (".join(',',('?') x @i).") AND t.subtype IN (".join(',',('?') x @s).")";
+		foreach my $x (@{ $dbh->selectall_arrayref($q, { Slice=>{} }, @i, @s) }) {
+			my $k = "$x->{id_dev}|$x->{subtype}";
+			$inst{$k} ||= { source=>'plantilla', list=>[] };
+			push @{$inst{$k}{list}}, { iid=>$x->{iid}, label=>$x->{label}, status=>"$x->{status}", watch=>$x->{watch}, mname=>$x->{mname} };
+		}
+		my $discover = $ctx->{discover} || \&CNMControl::Engine::discover;
+		foreach my $r (@irs) {
+			my $id = $dev{lc $r->{device}}[0];
+			my $k = "$id|$r->{subtype}";
+			next if ($inst{$k});
+			next if ((! defined $ver{$id}) || ($ver{$id} eq '') || ($ver{$id} eq '0'));
+			my ($h,$e) = $discover->($ctx, $id, $r->{subtype});
+			$inst{$k} = $h ? { source=>'equipo', list=>[ map { +{ iid=>$_, label=>$h->{$_}, mname=>"$r->{subtype}-$_" } } keys %$h ] }
+							: { source=>'equipo', error=>$e, list=>[] };
+		}
+		$subs{$_->{mname}}=1 foreach (map { @{$_->{list}} } values %inst);
+	}
 	my %met=();
 	if (%ids) {
 		my @i=sort keys %ids; my @s=sort keys %subs;
@@ -190,9 +266,7 @@ my ($c,$ctx,$rs)=@_;
 	my $views = CNMControl::Kind::View->find($ctx, [ map { @{$_->{views}||[]} } @$rs ]);
 	my $assist = _assistant($dbh, [ keys %ids ]);
 	my $done = _computed($dbh, [ keys %ids ]);
-	# SNMP version of the existing devices, and the monitors that the state names
-	my %ver=();
-	if (%ids) { my @i=sort keys %ids; $ver{$_->[0]}=$_->[1] foreach (@{ $dbh->selectall_arrayref("SELECT id_dev,version FROM devices WHERE id_dev IN (".join(',',('?') x @i).")", undef, @i) }); }
+	# The monitors that the state names
 	my %w = map { $_->{watch}=>1 } grep { defined $_->{watch} } @$rs;
 	my %mon=();
 	if (%w) { my @w=sort keys %w; $mon{$_->[0]}=$_->[1] foreach (@{ $dbh->selectall_arrayref("SELECT monitor,mname FROM alert_type WHERE monitor IN (".join(',',('?') x @w).")", undef, @w) }); }
@@ -205,6 +279,15 @@ my ($c,$ctx,$rs)=@_;
 									 assistant=>((@$ids == 1) ? ($assist->{$ids->[0]} || {}) : undef),
 									 version=>((@$ids == 1) ? $ver{$ids->[0]} : undef), monitors=>\%mon,
 									 computed=>((@$ids == 1) ? ($done->{$ids->[0]} ? 1 : 0) : undef) };
+		if ($cat->{$r->{subtype}} && $cat->{$r->{subtype}}{instances} && (@$ids == 1)) {
+			my $x = $inst{"$ids->[0]|$r->{subtype}"};
+			my $cu = $cur{$c->key($r)};
+			$cu->{metric} = undef;
+			$cu->{inst_source} = $x ? $x->{source} : '';
+			$cu->{inst_error} = $x->{error} if ($x && $x->{error});
+			$cu->{inst} = [ map { my $m = $met{"$ids->[0]|$_->{mname}"};
+										 +{ %$_, metric=>$m, in_views=>($m ? ($in_view{$m->{id_metric}}||{}) : {}) } } @{$x ? $x->{list} : []} ];
+		}
 	}
 	return \%cur;
 }
@@ -219,10 +302,13 @@ my (@acc,@err,@warn);
 	if (! $cat) { push @err, "subtipo '$r->{subtype}' no existe en el repositorio (cnm-control list subtypes)"; }
 	elsif ($cat->{type} eq 'xagent') { push @err, "subtipo de tipo xagent: llega despues (latencia y SNMP sin instancias, de momento)"; }
 	elsif ($cat->{type} eq 'snmp') {
-		if    ($cat->{cfg} == 2) { push @err, "subtipo SNMP con instancias (cfg=2): llega despues"; }
-		elsif (($cat->{cfg} != 1) && ($cat->{cfg} != 3)) { push @err, "subtipo SNMP que no se provisiona (cfg=$cat->{cfg})"; }
+		if (($cat->{cfg} != 1) && ($cat->{cfg} != 2) && ($cat->{cfg} != 3)) { push @err, "subtipo SNMP que no se provisiona (cfg=$cat->{cfg})"; }
 	}
-	push @err, 'instances distintas de "ALL": llegan con las metricas con instancias' if (ref $r->{instances});
+	my $inst = ($cat && $cat->{instances}) ? 1 : 0;
+	if ($inst && ! ref($r->{instances})) {
+		push @err, "$r->{subtype} tiene instancias (SNMP cfg=2): hace falta \"instances\": {\"all\": true}, {\"key\": [...]}, {\"label_like\": \"...\"} o {\"iid\": [...]}";
+	}
+	elsif ($cat && (! $inst) && ref($r->{instances})) { push @err, '"instances" solo vale para metricas SNMP con instancias (cfg=2)'; }
 	# The old name or IP of a device that changes it in this state no longer exists after apply
 	if (my $to = ($ctx->{gone} || {})->{lc $r->{device}}) {
 		push @err, "el dispositivo '$r->{device}' pasa a ser '$to' en este estado: la metrica tiene que usar el nombre o la IP nuevos";
@@ -248,7 +334,8 @@ my (@acc,@err,@warn);
 	my $snmp = ($cat && ($cat->{type} eq 'snmp')) ? 1 : 0;
 	# SNMP only on what the device offers (its assistant). A metric that already exists is not
 	# questioned: it is not created again
-	if ($snmp && (! $m) && ($n <= 1)) {
+	# (a subtype with instances that the template of the device already has: it offers it)
+	if ($snmp && (! $m) && ($n <= 1) && ! ($inst && (($cur->{inst_source}||'') eq 'plantilla'))) {
 		if ($new) {
 			my $v = ($ctx->{pending_snmp} || {})->{lc $r->{device}};
 			if ($ctx->{no_assistant}) { push @err, "metrica SNMP para un dispositivo que se da de alta sin asistente: quitar --no-assistant"; }
@@ -266,6 +353,7 @@ my (@acc,@err,@warn);
 		}
 	}
 	return ([],\@err,\@warn) if (@err);
+	return _diff_instances($r,$cur,$ctx,$ref,$new,\@warn) if ($inst);
 
 	if (! $m) {
 		my $pend = ($new && $snmp) ? 1 : 0;
@@ -316,6 +404,68 @@ my (@acc,@err,@warn);
 }
 
 #----------------------------------------------------------------------------
+# _diff_instances: the instances that the selector picks on the device, and what each needs
+#  an instance without its metric (inactive, new in the template or active without metric):
+#     op "instance" (template row with status 0, then provisioning)
+#  an active instance with its metric: op "watch" and "view+" if they change
+#----------------------------------------------------------------------------
+sub _diff_instances {
+my ($r,$cur,$ctx,$ref,$new,$warn)=@_;
+my (@acc,@err);
+	my $sel = $r->{instances};
+	my $stext = CNMControl::Instances::selector_text($sel);
+	my %w = exists $r->{watch} ? (set_watch=>1, watch=>$r->{watch}) : ();
+	my $wtext = (exists $r->{watch} && defined $r->{watch}) ? " watch '$r->{watch}'" : '';
+	if ($new) {
+		push @acc, { kind=>'metric', op=>'instance', ref=>$r->{device}, subtype=>$r->{subtype}, pending=>1, selector=>$sel, new_device=>1, type=>'snmp',
+						 descr=>$cur->{cat}{descr}, lapse=>$cur->{cat}{lapse}, views=>[ @{$r->{views}||[]} ], %w,
+						 text=>"$ref: instancias ($stext), se buscan en el dispositivo tras el alta$wtext" };
+		return (\@acc,[],$warn);
+	}
+	return ([], [ "no se pueden leer las instancias del dispositivo: $cur->{inst_error}" ], $warn) if ($cur->{inst_error});
+	my ($rules,$re) = CNMControl::Instances::rules();
+	return ([], [ "reglas de identidad de instancias: $re" ], $warn) if ($re);
+	my ($ch,$e,$wn) = CNMControl::Instances::select($cur->{inst}, $sel, $r->{subtype}, $cur->{cat}{descr}, $rules);
+	push @$warn, @$wn;
+	return ([], $e, $warn) if (@$e);
+	my $id = $cur->{dev_ids}[0];
+	my $src = ($cur->{inst_source} eq 'equipo') ? ', leida del dispositivo' : '';
+	foreach my $i (@$ch) {
+		# The same instance asked by two resources of the state
+		my $tag = "$id|$r->{subtype}|$i->{iid}";
+		if (my $o = $ctx->{claimed_iid}{$tag}) { push @err, "la instancia iid $i->{iid} ('$i->{key}') ya la pide otro recurso ($o)"; next; }
+		$ctx->{claimed_iid}{$tag} = $r->{_origin} || $stext;
+		my $iref = "$ref '$i->{key}' (iid $i->{iid})";
+		my $m = $i->{metric};
+		my $active = (defined $i->{status} && ($i->{status} eq '0')) ? 1 : 0;
+		if (! ($m && $active)) {
+			my $why = (! defined $i->{status}) ? "nueva en la plantilla$src" : ($active ? 'activa, sin metrica: se crea' : 'activar');
+			push @acc, { kind=>'metric', op=>'instance', ref=>$r->{device}, subtype=>$r->{subtype}, iid=>$i->{iid}, mname=>$i->{mname},
+							 label=>$i->{label}, in_template=>(defined $i->{status} ? 1 : 0), lapse=>$cur->{cat}{lapse}, %w,
+							 text=>"$iref \"$i->{label}\" ($why)$wtext" };
+		}
+		elsif (exists $r->{watch}) {
+			my $before = (defined $m->{watch} && ($m->{watch} ne '') && ($m->{watch} ne '0')) ? $m->{watch} : undef;
+			my $same = ((! defined $before) && (! defined $r->{watch})) || (defined $before && defined $r->{watch} && $before eq $r->{watch});
+			push @acc, { kind=>'metric', op=>'watch', ref=>$r->{device}, subtype=>$r->{subtype}, mname=>$i->{mname}, before=>$before, after=>$r->{watch},
+							 text=>"$iref: watch ".(defined $before ? "'$before'" : '(sin monitor)').' -> '.(defined $r->{watch} ? "'$r->{watch}'" : '(sin monitor)').' (+ workset)' }
+				if (! $same);
+		}
+		foreach my $v (@{$r->{views}||[]}) {
+			my $vi = $cur->{views}{$v};
+			next if ($vi && $m && $active && $i->{in_views}{$vi->{id}});
+			push @acc, { kind=>'metric', op=>'view+', ref=>$r->{device}, subtype=>$r->{subtype}, mname=>$i->{mname}, view=>$v,
+							 ($vi ? (view_id=>$vi->{id}, cid=>$vi->{cid}, cid_ip=>$vi->{cid_ip}) : ()),
+							 text=>"$iref -> vista \"$v\"".($vi ? '' : ' (nueva)') };
+		}
+	}
+	if ((grep { $_->{op} eq 'instance' } @acc) && ! $ctx->{warned_init0}{$id}++) {
+		push @$warn, 'las instancias se activan como en la consola: el motor revisa toda la plantilla del dispositivo (modo 0) y borra sus metricas en azul';
+	}
+	return (\@acc,\@err,$warn);
+}
+
+#----------------------------------------------------------------------------
 # apply: 0) the SNMP metrics of the new devices, against the assistant just built
 #        1) provisioning by groups  2) c_label, watch and views in one transaction
 #        3) nmetrics  4) workset of the devices whose monitors changed
@@ -339,7 +489,7 @@ my @err=();
 	# 0) Second phase of the new devices: their assistant was built when they were created
 	my @late=();		# errors that do not stop the rest
 	my %drop=();
-	my @newsnmp = grep { ($_->{op} eq 'provision') && $_->{new_device} && ($_->{type} eq 'snmp') } @$acc;
+	my @newsnmp = grep { (($_->{op} eq 'provision') || ($_->{op} eq 'instance')) && $_->{new_device} && ($_->{type} eq 'snmp') } @$acc;
 	if (@newsnmp) {
 		my $assist = _assistant($dbh, [ map { $_->{id_dev} } @newsnmp ]);
 		foreach my $x (@newsnmp) {
@@ -350,6 +500,24 @@ my @err=();
 		}
 	}
 	my @act = grep { ! $drop{"$_->{id_dev}|$_->{subtype}"} } @$acc;
+	# The instances of the new devices: asked now, after the creation
+	my @exp=();
+	foreach my $x (grep { ($_->{op} eq 'instance') && $_->{pending} } @act) {
+		my ($h,$e) = ($ctx->{discover} || \&CNMControl::Engine::discover)->($ctx, $x->{id_dev}, $x->{subtype});
+		if (! $h) { push @late, "$x->{ref} $x->{subtype}: no se pueden leer las instancias del dispositivo: $e"; next; }
+		my ($rules,$re) = CNMControl::Instances::rules();
+		if ($re) { push @late, "$x->{ref} $x->{subtype}: reglas de identidad de instancias: $re"; next; }
+		my @list = map { +{ iid=>$_, label=>$h->{$_}, mname=>"$x->{subtype}-$_" } } keys %$h;
+		my ($ch,$er,$wn) = CNMControl::Instances::select(\@list, $x->{selector}, $x->{subtype}, $x->{descr}, $rules);
+		push @{$ctx->{apply_warnings}}, map { "metric $x->{ref} $x->{subtype}: $_" } @$wn;
+		if (@$er) { push @late, map { "$x->{ref} $x->{subtype}: $_" } @$er; next; }
+		foreach my $i (@$ch) {
+			push @exp, { kind=>'metric', op=>'instance', ref=>$x->{ref}, id_dev=>$x->{id_dev}, subtype=>$x->{subtype}, iid=>$i->{iid}, mname=>$i->{mname},
+							 label=>$i->{label}, lapse=>$x->{lapse}, ($x->{set_watch} ? (set_watch=>1, watch=>$x->{watch}) : ()) };
+			push @exp, map { +{ kind=>'metric', op=>'view+', ref=>$x->{ref}, id_dev=>$x->{id_dev}, subtype=>$x->{subtype}, mname=>$i->{mname}, view=>$_ } } @{$x->{views}||[]};
+		}
+	}
+	@act = ( (grep { ! (($_->{op} eq 'instance') && $_->{pending}) } @act), @exp );
 
 	# 1) Provisioning: group the devices that ask for the same set of subtypes
 	my %wants=();
@@ -368,22 +536,59 @@ my @err=();
 	}
 	return [ @late, @err ] if (@err);
 
+	# 1b) Instances, as the tab "Dispositivos" of a metric in the console: the template rows
+	#     with status 0 (and the watch), one transaction per device; then mode 0 with fast=1,
+	#     15 devices per call (mod_snmp_dispositivo_iids.php:233-282)
+	my %bydev=(); push @{$bydev{$_->{id_dev}}}, $_ foreach (grep { $_->{op} eq 'instance' } @act);
+	foreach my $d (sort { $a <=> $b } keys %bydev) {
+		eval {
+			$dbh->begin_work();
+			my %tm=();
+			foreach my $x (@{$bydev{$d}}) {
+				my $tid = $tm{$x->{subtype}} ||= _template_id($dbh, $d, $x);
+				my $hiid = substr(md5_hex($x->{iid}), 0, 20);		# as Crawler::Store::store_template_metrics
+				my ($has) = $dbh->selectrow_array("SELECT COUNT(*) FROM prov_template_metrics2iid WHERE id_template_metric=? AND hiid=?", undef, $tid, $hiid);
+				my $w = (defined $x->{watch}) ? $x->{watch} : '0';
+				if (! $has) {
+					$dbh->do("INSERT INTO prov_template_metrics2iid (id_template_metric,iid,label,status,mname,watch,id_dev,id_dest,hiid) VALUES (?,?,?,0,?,?,?,?,?)", undef,
+								$tid, $x->{iid}, $x->{label}, $x->{mname}, $w, $d, $d, $hiid);
+				}
+				elsif ($x->{set_watch}) { $dbh->do("UPDATE prov_template_metrics2iid SET status=0,watch=? WHERE id_template_metric=? AND hiid=?", undef, $w, $tid, $hiid); }
+				else { $dbh->do("UPDATE prov_template_metrics2iid SET status=0 WHERE id_template_metric=? AND hiid=?", undef, $tid, $hiid); }
+			}
+			$dbh->commit();
+		};
+		if ($@) { my $e=$@; chomp $e; eval { $dbh->rollback(); }; push @err, "plantilla del dispositivo $d (deshecho): $e"; }
+	}
+	return [ @late, @err ] if (@err);
+	my @dv = sort { $a <=> $b } keys %bydev;
+	while (my @g = splice(@dv, 0, 15)) {
+		my $ids = join(',', @g);
+		my $prov = $ctx->{provision}->();
+		eval { $prov->prov_do_set_device_metric({ 'id_dev'=>$ids, 'init'=>0, 'cid'=>$ctx->{cid}, 'fast'=>1 }); };
+		push @err, "prov_do_set_device_metric id_dev=$ids (modo 0): $@" if ($@);
+	}
+	return [ @late, @err ] if (@err);
+
 	# 2) id_metric of every action (the ones just provisioned included). The engine does not
 	#    create an SNMP metric whose OID the device does not answer
 	my %nomet=();
 	foreach my $x (@act) {
-		next if ($nomet{"$x->{id_dev}|$x->{subtype}"});
-		my $m = $dbh->selectrow_hashref("SELECT id_metric FROM metrics WHERE id_dev=? AND name=?", undef, $x->{id_dev}, $x->{subtype});
+		my $name = defined $x->{mname} ? $x->{mname} : $x->{subtype};
+		next if ($nomet{"$x->{id_dev}|$name"});
+		my $m = $dbh->selectrow_hashref("SELECT id_metric FROM metrics WHERE id_dev=? AND name=?", undef, $x->{id_dev}, $name);
 		if (! $m) {
-			push @late, ($x->{type} && ($x->{type} eq 'snmp'))
+			push @late, ($x->{op} eq 'instance')
+				? "$x->{ref} $name: el motor no ha creado la metrica de la instancia; la plantilla la deja activa (responde el dispositivo por SNMP? detalle en engine.log)"
+				: ($x->{type} && ($x->{type} eq 'snmp'))
 				? "$x->{ref} $x->{subtype}: el motor no la ha creado; el dispositivo no responde a su OID (detalle en engine.log)"
-				: "$x->{ref} $x->{subtype}: la metrica no existe tras la provision";
-			$nomet{"$x->{id_dev}|$x->{subtype}"}=1;
+				: "$x->{ref} $name: la metrica no existe tras la provision";
+			$nomet{"$x->{id_dev}|$name"}=1;
 			next;
 		}
 		$x->{id_metric}=$m->{id_metric};
 	}
-	@act = grep { ! $nomet{"$_->{id_dev}|$_->{subtype}"} } @act;
+	@act = grep { ! $nomet{"$_->{id_dev}|".(defined $_->{mname} ? $_->{mname} : $_->{subtype})} } @act;
 	# Views created by this same apply: their id is read now
 	foreach my $x (grep { ($_->{op} eq 'view+') && (! defined $_->{view_id}) } @act) {
 		my $v = $dbh->selectrow_hashref("SELECT id_cfg_view,cid,cid_ip FROM cfg_views WHERE cid=? AND name=?", undef, $ctx->{cid}, $x->{view});
@@ -413,10 +618,11 @@ my @err=();
 			elsif ($x->{op} eq 'watch') {
 				# dispositivo_plantilla_monitor and dispositivo_plantilla_monitor_prov
 				# (mod_Configure.sql:344-346): in the metric and in its template row, so that a
-				# later provisioning keeps it. Without instances the template row is mname=subtype
+				# later provisioning keeps it. Without instances the template row is mname=subtype;
+				# an instance, subtype-iid
 				my $w = defined $x->{after} ? $x->{after} : '0';
 				$dbh->do("UPDATE metrics SET watch=? WHERE id_metric=?", undef, $w, $x->{id_metric});
-				$dbh->do("UPDATE prov_template_metrics2iid SET watch=? WHERE id_dev=? AND mname=?", undef, $w, $x->{id_dev}, $x->{subtype});
+				$dbh->do("UPDATE prov_template_metrics2iid SET watch=? WHERE id_dev=? AND mname=?", undef, $w, $x->{id_dev}, (defined $x->{mname} ? $x->{mname} : $x->{subtype}));
 				$ws{$x->{id_dev}}=1;
 			}
 			elsif ($x->{op} eq 'view+') {
@@ -439,6 +645,22 @@ my @err=();
 	my ($we,$wcmd) = CNMControl::Engine::workset($ctx, [ sort { $a <=> $b } keys %ws ]);
 	push @err, "monitores cambiados, pero no se han regenerado los datos de los crawlers ($we). Ejecutar: $wcmd" if ($we);
 	return [ @late, @err ];
+}
+
+#----------------------------------------------------------------------------
+# _template_id: the row of prov_template_metrics of a subtype of a device, created if it is
+# missing (store_prov_template_metrics, custom_pro onm/inc/Store.php:1824; id_dest = id_dev,
+# the only value in use: measured in cnm-11-8-test, 30-nov-2026)
+#----------------------------------------------------------------------------
+sub _template_id {
+my ($dbh,$d,$x)=@_;
+	my $q = "SELECT id_template_metric FROM prov_template_metrics WHERE id_dev=? AND subtype=? AND id_dest=?";
+	my ($id) = $dbh->selectrow_array($q, undef, $d, $x->{subtype}, $d);
+	return $id if ($id);
+	$dbh->do("INSERT INTO prov_template_metrics (id_dev,lapse,type,subtype,id_dest) VALUES (?,?,'snmp',?,?)", undef, $d, $x->{lapse}, $x->{subtype}, $d);
+	($id) = $dbh->selectrow_array($q, undef, $d, $x->{subtype}, $d);
+	die "no hay id_template_metric para $x->{subtype}\n" if (! $id);
+	return $id;
 }
 
 1;

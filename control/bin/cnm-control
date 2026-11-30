@@ -21,7 +21,7 @@ use CNMControl::Profile qw(check_profile parse_inventory expand read_file);
 use CNMControl::Kind::Metric;
 use CNMControl::Audit qw(audit_row audit_write);
 
-my $VERSION     = '0.11';
+my $VERSION     = '0.12';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -68,9 +68,12 @@ $fpth[$#fpth] -h  : Ayuda
             En una celda del CSV que va a una lista (users, views), '|' separa elementos.
 
   apply crea vistas (con sus padres y usuarios) y dispositivos (con su asistente y
-  aplicaciones), provisiona metricas de latencia y SNMP sin instancias (las SNMP solo si
-  estan en el asistente del dispositivo; a los nuevos se les calcula al darlos de alta y
-  se comprueba antes de crear sus metricas), les pone o quita el monitor (watch; '-' en el
+  aplicaciones), provisiona metricas de latencia y SNMP (las SNMP solo si estan en el
+  asistente del dispositivo; a los nuevos se les calcula al darlos de alta y se comprueba
+  antes de crear sus metricas). Las SNMP con instancias (discos, interfaces) llevan
+  "instances": {"key": [...]}, {"all": true}, {"label_like": "..."} o {"iid": [...]}
+  (README); solo se activan las elegidas, como la pestana Dispositivos de la consola, y
+  no se desactiva ninguna. Les pone o quita el monitor (watch; '-' en el
   inventario lo quita), cambia c_label y asocia metricas a vistas estaticas.
   A las vistas que ya existen les pone o cambia el padre (una vista tiene un solo padre;
   cambiarlo es moverla), les anade usuarios y les cambia type, itil_type y global. A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP

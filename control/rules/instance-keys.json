@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "descr": "Identidad de las instancias SNMP (cfg=2) para el selector {\"key\": [...]}. La clave es el texto de la instancia: la etiqueta sin la descripcion del subtipo ni su ultimo \"(...)\". Con \"key\", la clave es lo que capture su primer grupo cuando casa; si no casa, el texto entero. Un subtipo sin regla usa el texto entero, y el plan avisa. cnm-docs, PROY-CNM-cnm-control-Diseno §4.3",
+  "rules": {
+    "disk_mibhost": { "key": "^([A-Za-z]:)\\\\", "descr": "unidad de un disco Windows ('C:' de 'C:\\ Label:OS'); punto de montaje o memoria, el texto entero" },
+    "traffic_mibii_if":      { "descr": "nombre de la interfaz" },
+    "status_mibii_if":       { "descr": "nombre de la interfaz" },
+    "errors_mibii_if":       { "descr": "nombre de la interfaz" },
+    "pkts_type_mibii_if":    { "descr": "nombre de la interfaz" },
+    "pkts_discard_mibii_if": { "descr": "nombre de la interfaz" }
+  }
+}

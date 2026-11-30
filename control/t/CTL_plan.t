@@ -116,7 +116,7 @@ my @cases = (
 	[ { dev_ids=>[], metric=>undef, in_views=>{}, views=>$views, cat=>$cat }, { %$ctx, pending=>{}, failed=>{} }, qr/no existe ni se crea/ ],
 	[ { dev_ids=>[1,2], metric=>undef, in_views=>{}, views=>$views, cat=>$cat }, $ctx,              qr/hay 2 dispositivos/ ],
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>undef }, $ctx,               qr/no existe en el repositorio/ ],
-	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'snmp',cfg=>2,lapse=>300} }, $ctx, qr/SNMP con instancias \(cfg=2\): llega despues/ ],
+	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'snmp',cfg=>2,lapse=>300,instances=>1} }, $ctx, qr/tiene instancias \(SNMP cfg=2\): hace falta "instances"/ ],
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'snmp',cfg=>-1,lapse=>300} }, $ctx, qr/SNMP que no se provisiona \(cfg=-1\)/ ],
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'xagent',lapse=>300} }, $ctx, qr/tipo xagent: llega despues/ ],
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>{}, cat=>$cat }, $ctx,                    qr/vista 'Tiendas' no existe/ ],

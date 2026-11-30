@@ -8,7 +8,7 @@ calcula la diferencia con la base de datos `onm`, la enseña (`plan`) y la aplic
 español, sin tildes.
 
 **Estado:** tipos de recurso (`kind`) `view` (alta, padre, usuarios), `device` (alta y modificación) y
-`metric` (latencia y SNMP sin instancias: provisión, monitor, `c_label` y asociación a
+`metric` (latencia y SNMP, con y sin instancias: provisión, monitor, `c_label` y asociación a
 vistas estáticas). Auditoría en `qactions`. Sin plan guardado, cola ni borrados.
 
 ## Estructura
@@ -19,6 +19,9 @@ vistas estáticas). Auditoría en `qactions`. Sin plan guardado, cola ni borrado
   lib/CNMControl/Core.pm            registro de tipos de recurso, validación, plan y aplicación
   lib/CNMControl/Profile.pm         perfil + inventario  =>  estado deseado
   lib/CNMControl/Kind/*.pm          un módulo por tipo de recurso (View, Device, Metric)
+  lib/CNMControl/Instances.pm       instancias SNMP: texto, clave y selectores
+  lib/CNMControl/Engine.pm          trabajo del motor compartido (workset, leer instancias)
+  rules/instance-keys.json          reglas de identidad de las instancias, por subtipo
   profiles/                         perfiles del producto (los de la instalación van en
                                     /cfg/cnm-control/profiles; con el mismo nombre, manda ese)
   profiles/examples/                ejemplos para copiar a /cfg/cnm-control/profiles y adaptar
@@ -126,12 +129,38 @@ la recarga del gestor de traps; recalcula el asistente y las aplicaciones, en pr
 plano; y rehace la ficha. Los títulos (`c_label`) con el nombre o la IP anteriores no se
 cambian: el plan los lista.
 
-Las métricas **SNMP** (`cfg` 1 y 3 de `cfg_monitor_snmp`; las de instancias llegan
-después) solo se crean si están en el asistente del dispositivo: si no están, si el
+Las métricas **SNMP** (`cfg` 1 y 3 de `cfg_monitor_snmp`, y las `cfg` 2 con `esp` TABLE,
+que son una sola métrica) solo se crean si están en el asistente del dispositivo: si no están, si el
 dispositivo no tiene asistente o no tiene SNMP, es un error en el `plan`; para un
 dispositivo nuevo, se comprueba en el `apply` contra el asistente recién calculado, y la
 que no esté no se crea (error) y el resto sigue. Aun así, el motor pregunta al equipo al
 crearla y no la crea si no responde a su OID: el `apply` lo dice.
+
+Las métricas **SNMP con instancias** (`cfg` 2: discos, interfaces...) llevan un selector
+en `instances`, que dice qué instancias se quieren, no cuáles tiene otro equipo:
+
+```
+{ "kind": "metric", "device": "srv-01.local", "subtype": "disk_mibhost",
+  "instances": { "key": ["C:", "/var"] }, "watch": "s_disk_mibhost-161ae2d5", "views": ["Servidores"] }
+```
+
+- `{"key": [...]}`: por su clave. La clave es el texto de la instancia (la etiqueta sin la
+  descripción del subtipo ni el ` (equipo)` del final); en `disk_mibhost`, la unidad de un
+  disco Windows (`C:` de `C:\ Label:OS`). Las reglas están en `rules/instance-keys.json`.
+  Un subtipo sin regla usa el texto entero, y el plan avisa.
+- `{"all": true}`, `{"label_like": "..."}` (expresión regular sobre la etiqueta entera) o
+  `{"iid": [...]}` (índices literales: solo en el mismo equipo).
+- Una clave, un `iid` o una expresión sin ninguna instancia es un error; con
+  `"missing": "warn"`, un aviso. Una clave que corresponde a varias instancias (dos
+  interfaces con el mismo nombre) es siempre un error: se afina con `label_like` o `iid`.
+- **Solo añade**: activa las elegidas y no desactiva ninguna.
+- Las instancias salen de la plantilla del equipo; si no tiene ese subtipo en la plantilla,
+  el plan se las pregunta al equipo, sin escribir nada. Las de un equipo que se da de alta
+  en el mismo estado se buscan en el `apply`, después del alta.
+- Se activan como la pestaña «Dispositivos» de una métrica en la consola: fila de la
+  plantilla activa (con su monitor) y provisión en modo 0. Esa provisión revisa toda la
+  plantilla del equipo y borra sus métricas en azul: el plan lo avisa.
+- `c_label` con instancias: todavía no.
 
 Las métricas de **latencia** se crean aunque el equipo no las ofrezca, con un aviso: un
 equipo que no responde a ping es justo lo que mide `disp_icmp`.
