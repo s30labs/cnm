@@ -14,6 +14,10 @@ use Digest::MD5;
 use Storable qw(dclone);
 use CNMControl::Core qw(validate_state make_plan apply_plan);
 use CNMControl::Kind::Device;
+use CNMControl::Export;
+use CNMControl::Instances;
+use CNMControl::Profile qw(check_profile parse_inventory expand);
+use JSON;
 
 #--- Fake database ----------------------------------------------------------------
 package FakeDBH;
@@ -57,6 +61,11 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 		foreach my $tm (grep { $d{$_->{id_dev}} && $su{$_->{subtype}} } @{$t->{tpl}||[]}) {
 			push @r, map { { id_dev=>$tm->{id_dev}, subtype=>$tm->{subtype}, iid=>$_->{iid}, label=>$_->{label}, status=>$_->{status}, watch=>$_->{watch}, mname=>$_->{mname} } } @{$tm->{rows}};
 		} }
+	elsif ($q =~ /^SELECT t\.type,t\.subtype,i\.iid,i\.label,i\.status,i\.watch,i\.mname FROM prov_template_metrics t JOIN prov_template_metrics2iid i ON i\.id_template_metric=t\.id_template_metric WHERE t\.id_dev=\?$/) {
+		foreach my $tm (grep { $_->{id_dev}==$b[0] } @{$t->{tpl}||[]}) {
+			push @r, map { +{ type=>($tm->{type} || 'snmp'), subtype=>$tm->{subtype}, iid=>$_->{iid}, label=>$_->{label}, status=>$_->{status}, watch=>$_->{watch}, mname=>$_->{mname} } } @{$tm->{rows}}; } }
+	elsif ($q =~ /^SELECT name,c_label FROM metrics WHERE id_dev=\? AND c_label IS NOT NULL AND c_label<>''$/) {
+		@r = map { [ $_->{name}, $_->{c_label} ] } grep { $_->{id_dev}==$b[0] && defined $_->{c_label} && $_->{c_label} ne '' } @{$t->{metrics}}; }
 	elsif ($q =~ /^SELECT DISTINCT id_dev FROM cfg_app2device WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [$_] } grep { $i{$_} && $t->{apps}{$_} } keys %{$t->{apps}||{}}; }
 	elsif ($q =~ /FROM prov_default_metrics2device WHERE id_dev IN/) { my %i=map{$_=>1}@b;
 		foreach my $d (grep { $i{$_} } keys %{$t->{assist}||{}}) { push @r, [ $d, $_, 1 ] foreach (keys %{$t->{assist}{$d}}); } }
@@ -67,6 +76,8 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 }
 sub selectcol_arrayref {
 my ($s,$q,$attr,$v)=@_; my $t=$s->{t};
+	if ($q =~ /^SELECT o\.descr FROM cfg_devices2organizational_profile d JOIN cfg_organizational_profile o ON o\.id_cfg_op=d\.id_cfg_op WHERE d\.id_dev=\?$/) {
+		my @n = @{$t->{orgp} || ['Global']}; return [ map { $n[$_->[1]-1] } grep { $_->[0]==$v } @{$t->{d2op}||[]} ]; }
 	return [ map { $_->{id_dev} } grep { $_->{ip} eq $v } @{$t->{devices}} ] if ($q =~ /WHERE ip=\?/);
 	return [ map { $_->{id_dev} } grep { lc("$_->{name}.$_->{domain}") eq $v } @{$t->{devices}} ];
 }
@@ -76,6 +87,11 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t};
 	if ($q =~ /FROM metrics WHERE id_dev=\? AND name=\?/) { my ($m)=grep { $_->{id_dev}==$b[0] && $_->{name} eq $b[1] } @{$t->{metrics}}; return $m; }
 	if ($q =~ /SELECT ip,name,domain,type,critic,geodata,status,version,community FROM devices WHERE id_dev=\? FOR UPDATE/) { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}};
 		return $d ? { map { $_=>$d->{$_} } qw(ip name domain type critic geodata status version community) } : undef; }
+	if ($q =~ /^SELECT id_dev,name,domain,ip,type,critic,status,version FROM devices WHERE id_dev=\?$/) { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}};
+		return $d ? { map { $_=>$d->{$_} } qw(id_dev name domain ip type critic status version) } : undef; }
+	if ($q =~ /^SELECT \* FROM devices_custom_data WHERE id_dev=\?$/) { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}};
+		my $c=$t->{custom}{$d->{ip}} or return undef; my $n=0; my %col=map { uc($_) => 'columna'.++$n } @{$t->{fields}};
+		return { id_dev=>$b[0], map { ($col{$_} => $c->{$_}) } keys %$c }; }
 	if ($q =~ /SELECT \* FROM devices_custom_data WHERE id_dev=\? FOR UPDATE/) { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}};
 		my $c=$t->{custom}{$d->{ip}} or return undef; my $n=0; my %col=map { uc($_) => 'columna'.++$n } @{$t->{fields}};
 		return { id_dev=>$b[0], map { ($col{$_} => $c->{$_}) } keys %$c }; }
@@ -1117,6 +1133,105 @@ my @vi = (
 );
 foreach my $v (@vi) { my (undef,$e) = validate_state(vstate($di->(%{$v->[0]}))); like(join(' ',@$e), $v->[1], "validacion: $v->[1]"); }
 like(join(' ',@{(splan(instbase(), {}, $m->('tda-00.local','mib2_uptime', instances=>{ key=>['x'] })))[0]{errors}}), qr/"instances" solo vale para metricas SNMP con instancias/, 'selector en cfg=1: error');
+}
+
+#=== 0025: export and new profile ==========================================================
+{
+sub xbase {
+	my $t = instbase();
+	@{$t->{devices}[0]}{qw(type critic status)} = ('Router', 75, 0);
+	$t->{types} = ['Router'];
+	$t->{metrics}[0]{c_label} = 'Disp tda-00 y 10.0.0.100';
+	$t->{metrics}[0]{watch} = 's_icmp-1';
+	unshift @{$t->{tpl}}, { id_template_metric=>60, id_dev=>12, type=>'latency', subtype=>'disp_icmp', lapse=>60, id_dest=>12, rows=>[
+		{ iid=>'ALL', label=>'Disponibilidad (tda-00.local)', status=>'0', watch=>'s_icmp-1', mname=>'disp_icmp', hiid=>'a' } ] };
+	push @{$t->{tpl}}, { id_template_metric=>61, id_dev=>12, type=>'latency', subtype=>'mon_icmp', lapse=>300, id_dest=>12, rows=>[
+		{ iid=>'ALL', label=>'Servicio (tda-00.local)', status=>'1', watch=>'0', mname=>'mon_icmp', hiid=>'b' } ] };
+	# a second active disk with a monitor, and an interface with no name (cannot be copied)
+	$t->{tpl}[1]{rows}[2]{status}='0'; $t->{tpl}[1]{rows}[2]{watch}='s_disk-1';
+	push @{$t->{metrics}}, { id_metric=>601, id_dev=>12, name=>'disk_mibhost-3', status=>'0', c_label=>'Disco C de tda-00', watch=>'s_disk-1' };
+	$t->{cfg_snmp}{traffic_mibii_if} = [300, 2, '', 'TRAFICO EN INTERFAZ'];
+	push @{$t->{tpl}}, { id_template_metric=>62, id_dev=>12, subtype=>'traffic_mibii_if', lapse=>300, id_dest=>12, rows=>[
+		{ iid=>'7', label=>'TRAFICO EN INTERFAZ   (tda-00.local)', status=>'0', watch=>'0', mname=>'traffic_mibii_if-7', hiid=>'c' } ] };
+	push @{$t->{metrics}}, { id_metric=>602, id_dev=>12, name=>'traffic_mibii_if-7', status=>'0', c_label=>undef, watch=>'0' };
+	$t->{custom}{'10.0.0.100'} = { PROVEEDOR=>'ACME', 'CNM-METRICS'=>'-' };
+	$t->{orgp} = ['Global','Tiendas']; $t->{d2op} = [ [12,1,'default'], [12,2,'default'] ];
+	return $t;
+}
+my $tx = xbase(); my ($cx) = ctx($tx);
+my ($R) = CNMControl::Instances::rules();
+my ($snap,$se) = CNMControl::Export::snapshot($cx, 'tda-00.local');
+is($se, undef, 'export: el dispositivo, por nombre.dominio');
+is((CNMControl::Export::snapshot($cx, '10.0.0.100'))[0]{dev}{id_dev}, 12, '... y por IP');
+like((CNMControl::Export::snapshot($cx, 'nadie.local'))[1], qr/no hay ningun dispositivo 'nadie\.local'/, '... uno que no existe: error');
+my ($res,$xw) = CNMControl::Export::build($snap, $R, 0);
+my $J = JSON->new->canonical(1);
+is($J->encode($res->[0]), '{"critic":"75","domain":"local","fields":{"Proveedor":"ACME"},"ip":"10.0.0.100","kind":"device","name":"tda-00","org_profiles":["Tiendas"],"status":"0","type":"Router"}',
+	'export: el dispositivo, sin SNMP (version 2), sin Global y sin los campos vacios');
+is(join(' | ', map { $J->encode($_) } @$res[1..$#$res]),
+	'{"device":"tda-00.local","instances":{"key":["/"]},"kind":"metric","subtype":"disk_mibhost"} | '
+  .'{"device":"tda-00.local","instances":{"key":["C:"]},"kind":"metric","subtype":"disk_mibhost","watch":"s_disk-1"} | '
+  .'{"c_label":"Disp tda-00 y 10.0.0.100","device":"tda-00.local","kind":"metric","subtype":"disp_icmp","watch":"s_icmp-1"}',
+	'... las metricas activas: latencia con su titulo y monitor; instancias por clave, una por monitor; no la inactiva');
+my $xws = join(' | ',@$xw);
+like($xws, qr/SNMP \(version 2\) no se exporta: la community no se escribe nunca/, '... aviso: sin SNMP');
+like($xws, qr/traffic_mibii_if: la instancia iid 7 .* no tiene texto: no se puede copiar por clave/, '... aviso: la interfaz sin nombre');
+like($xws, qr/1 titulos de instancias no se exportan/, '... aviso: los titulos de instancias');
+unlike($J->encode($res), qr/community|geodata|views/, '... ni community, ni geodata, ni vistas');
+# The export, applied to the same device: no changes
+my ($bkx,$ex) = validate_state({ version=>1, resources=>$res });
+is(scalar(@$ex), 0, '... es un estado valido') or diag(join("\n",@$ex));
+my $plx = make_plan($cx,$bkx);
+is(scalar(@{$plx->{actions}}).'/'.scalar(@{$plx->{errors}}), '0/0', '... y con plan -f sobre el mismo dispositivo: sin cambios') or diag(join("\n", map { $_->{text} } @{$plx->{actions}}), @{$plx->{errors}});
+my $t0 = xbase(); $t0->{devices}[0]{version}=0; my ($c0) = ctx($t0);
+my ($r0,$w0) = CNMControl::Export::build((CNMControl::Export::snapshot($c0,'tda-00.local'))[0], $R, 0);
+is($J->encode($r0->[0]{snmp}).' '.scalar(grep { /SNMP/ } @$w0), '{"version":0} 0', 'export de un equipo sin SNMP: version 0, que no es un secreto, y sin aviso');
+# A key shared by two instances of the origin: left out
+my $tz = xbase(); push @{$tz->{tpl}[1]{rows}}, { iid=>'9', label=>'USO DE DISCO / (tda-00.local)', status=>'1', watch=>'0', mname=>'disk_mibhost-9', hiid=>'z' };
+my ($cz) = ctx($tz);
+my ($rz,$wz) = CNMControl::Export::build((CNMControl::Export::snapshot($cz,'tda-00.local'))[0], $R, 0);
+like(join(' ',@$wz), qr/disk_mibhost: la clave '\/' corresponde a 2 instancias del origen: no se copia por clave \(iid 1\)/, 'clave repetida en el origen: aviso, y no se copia');
+# new profile
+my ($rp,$pw) = CNMControl::Export::build($snap, $R, 1);
+my $prof = CNMControl::Export::profile($snap, $rp, '30-11-2026');
+is($J->encode($rp->[0]), '{"critic":"75","domain":"{domain}","fields":{"Proveedor":"ACME"},"ip":"{ip}","kind":"device","name":"{name}","org_profiles":["Tiendas"],"status":"0","type":"Router"}',
+	'perfil: el dispositivo con {name}, {domain} e {ip}');
+my ($rpd) = grep { $_->{subtype} && $_->{subtype} eq 'disp_icmp' } @$rp;
+is($rpd->{c_label}.' / '.$rpd->{device}, 'Disp {name} y {ip} / {name}.{domain}', '... el titulo, con el nombre y la IP como parametros');
+like(join(' ',@$pw), qr/el origen tiene SNMP version 2: la community no se escribe nunca; el inventario tiene que dar las columnas version y community/, '... aviso: SNMP en el inventario');
+like($prof->{descr}, qr/Inventario: name;ip y, si hace falta, domain, version y community \(el origen tiene SNMP version 2\)/, '... y lo dice su descripcion');
+is($prof->{parameters}{domain}{default}, 'local', '... dominio por defecto, el del origen');
+my ($pp,$pe) = check_profile($J->decode($J->encode($prof)));
+is($pe, undef, '... es un perfil valido');
+# The profile with the origin as inventory: no changes
+my ($rows,$e2) = parse_inventory("name;ip\ntda-00;10.0.0.100\n", $pp, {});
+my ($rr,$e3) = expand($pp,$rows,'origen');
+my ($bkp,$ep) = validate_state({ version=>1, resources=>$rr });
+is(scalar(@$e2).scalar(@$e3).scalar(@$ep), '000', '... el origen como inventario: estado valido') or diag(join("\n",@$e2,@$e3,@$ep));
+my ($cp) = ctx($tx);
+my $plp = make_plan($cp,$bkp);
+is(scalar(@{$plp->{actions}}).'/'.scalar(@{$plp->{errors}}), '0/0', '... y sin cambios sobre el origen') or diag(join("\n", map { $_->{text} } @{$plp->{actions}}), @{$plp->{errors}});
+# The profile on a new device, with SNMP from the inventory
+my $tn = xbase(); $tn->{snmp_offers} = { '10.0.0.150'=>[ 'disk_mibhost' ] }; $tn->{responds}{'10.0.0.150'}=1;
+$tn->{device_inst}{13}{disk_mibhost} = { 4=>'USO DE DISCO / (tda-50.local)', 5=>'USO DE DISCO C:\\ Label:SISTEMA (tda-50.local)', 6=>'USO DE DISCO /tmp (tda-50.local)' };
+my ($rows2) = parse_inventory("name;ip;version;community\ntda-50;10.0.0.150;2;x\n", $pp, {});
+my ($rr2) = expand($pp,$rows2,'inv');
+my ($bkn,$en) = validate_state({ version=>1, resources=>$rr2 });
+is(scalar(@$en), 0, 'perfil en un equipo nuevo: estado valido') or diag(join("\n",@$en));
+my ($cn) = ctx($tn); my $pln = make_plan($cn,$bkn);
+is(scalar(@{$pln->{errors}}), 0, '... plan sin errores') or diag(join("\n",@{$pln->{errors}}));
+is(scalar(@{apply_plan($cn,$pln)}), 0, '... aplicado');
+my %mn = map { $_->{name} => $_ } grep { $_->{id_dev}==13 } @{$tn->{metrics}};
+is(join(' ', sort keys %mn), 'disk_mibhost-4 disk_mibhost-5 disp_icmp', '... con su latencia y sus discos / y C: (por clave, con otra etiqueta), no /tmp');
+is($mn{disp_icmp}{c_label}.' | '.$mn{'disk_mibhost-5'}{watch}, 'Disp tda-50 y 10.0.0.150 | s_disk-1', '... el titulo con su nombre y su IP, y el monitor del disco');
+# Titles: what is replaced and what is not
+my $dv = { name=>'tda-00', domain=>'local', ip=>'10.0.0.1' };
+is((CNMControl::Export::label_template('ICMP tda-00.local (10.0.0.1)', $dv))[0], 'ICMP {name}.{domain} ({ip})', 'titulo: nombre completo e IP');
+is((CNMControl::Export::label_template('IP 10.0.0.10 y 10.0.0.1', $dv))[0], 'IP 10.0.0.10 y {ip}', '... una IP que empieza igual no se toca');
+my ($tt,$tw) = CNMControl::Export::label_template('xtda-00 y tda-00', $dv);
+is($tt, 'xtda-00 y {name}', '... el nombre dentro de otra palabra no se toca');
+like($tw, qr/lleva 'tda-00' dentro de otra palabra/, '... y avisa');
+like((CNMControl::Export::label_template('a {b}', $dv))[1], qr/lleva llaves/, '... con llaves: no se copia');
 }
 
 done_testing();

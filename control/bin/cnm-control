@@ -20,8 +20,10 @@ use CNMControl::Core qw(kinds validate_state make_plan apply_plan plan_text summ
 use CNMControl::Profile qw(check_profile parse_inventory expand read_file);
 use CNMControl::Kind::Metric;
 use CNMControl::Audit qw(audit_row audit_write);
+use CNMControl::Export;
+use CNMControl::Instances;
 
-my $VERSION     = '0.12';
+my $VERSION     = '0.13';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -39,6 +41,10 @@ $fpth[$#fpth] apply  ENTRADA --confirm [--json] [--cid CID] [--no-assistant]  ap
 $fpth[$#fpth] expand --profile P --inventory F.csv             imprime los recursos que resultan
 $fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type latency|snmp|xagent] | fields | types | profiles
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
+$fpth[$#fpth] export --device D [-o FICHERO]                    el estado del dispositivo D (nombre.dominio o IP), para -f
+$fpth[$#fpth] new    profile NOMBRE --from-device D [-o FICHERO] [--force]
+                                                          un perfil con la configuracion de D, en
+                                                          $DIR_PROFILE/NOMBRE.json
 $fpth[$#fpth] -h  : Ayuda
 
   ENTRADA:  -f FICHERO.json                     estado: un objeto {"version": 1, "resources": [...]}
@@ -92,6 +98,13 @@ $fpth[$#fpth] -h  : Ayuda
   /store/data/support/$TOOL/runs/AAAAMMDD-HHMMSS-apply/.
   Y una fila en qactions (atype 24) que se ve en la auditoria de la consola.
 
+  export y new profile copian de un dispositivo: tipo, critic, status, campos de usuario,
+  perfiles organizativos y las metricas activas de su plantilla (latencia y SNMP), con su
+  monitor; las instancias, por su clave. No copian geodata, vistas ni titulos de instancias.
+  La community no se escribe nunca: en el perfil, version y community van en el inventario.
+  Lo que no se puede copiar sale como AVISO. Un export aplicado con plan -f al mismo
+  dispositivo, o el perfil con un inventario de ese dispositivo, tiene que dar (sin cambios).
+
   Codigo de salida: 0 bien; 1 error en el plan, al aplicar o al comprobar; 2 uso incorrecto.
 USAGE
 
@@ -100,7 +113,7 @@ my $cmd = shift @ARGS;
 if ((defined $cmd) && ($cmd =~ /^--?h(elp)?$/)) { print $USAGE; exit 0; }
 usage("falta la orden") if (! defined $cmd);
 my %o=();
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','output|o=s','force','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -109,6 +122,8 @@ usage("cid no valido") if ($CID !~ /^[\w\-]{1,20}$/);
 if    ($cmd eq 'expand') { exit cmd_expand(); }
 elsif ($cmd eq 'list')   { exit cmd_list(shift @ARGS); }
 elsif ($cmd eq 'check')  { exit cmd_check(shift @ARGS); }
+elsif ($cmd eq 'export') { exit cmd_export(); }
+elsif ($cmd eq 'new')    { exit cmd_new(@ARGS); }
 elsif ($cmd eq 'plan')   { exit cmd_plan(0); }
 elsif ($cmd eq 'apply')  { exit cmd_plan(1); }
 else  { usage("orden desconocida '$cmd'"); }
@@ -204,6 +219,73 @@ sub context {
 					$prov->init();
 					return $prov;
 				} };
+}
+
+#----------------------------------------------------------------------------
+# export and new profile (CNMControl::Export). The result is checked before it is written:
+# the export as a state (validate_state), the profile as a profile (check_profile) and its
+# resources with the device of origin as inventory.
+#----------------------------------------------------------------------------
+sub _write_out {
+my ($data,$file,$what)=@_;
+	my $t = JSON->new->canonical(1)->pretty->encode($data);
+	if (! defined $file) { print $t; return 0; }
+	fail("$file ya existe (--force para sustituirlo)") if ((-e $file) && ! $o{force});
+	my $tmp = "$file.tmp$$";
+	open(my $fh,'>',$tmp) or fail("no se puede escribir $tmp: $!");
+	print $fh $t; close($fh) or fail("no se puede escribir $tmp: $!");
+	rename($tmp,$file) or fail("no se puede escribir $file: $!");
+	print STDERR "$what: $file\n";
+	return 0;
+}
+
+sub _snapshot {
+my ($ref)=@_;
+	my $ctx = context();
+	my ($rules,$re) = CNMControl::Instances::rules();
+	fail("reglas de identidad de instancias: $re") if ($re);
+	my ($snap,$e) = CNMControl::Export::snapshot($ctx, $ref);
+	fail($e) if ($e);
+	return ($snap,$rules);
+}
+
+sub cmd_export {
+	usage("export: falta --device") if (! defined $o{device});
+	my ($snap,$rules) = _snapshot($o{device});
+	my ($res,$warn) = CNMControl::Export::build($snap, $rules, 0);
+	my (undef,$err) = validate_state({ version=>1, resources=>$res });
+	fail(join("\n", 'el estado exportado no es valido (es un fallo de cnm-control):', @$err)) if (@$err);
+	print STDERR "AVISO  $_\n" foreach (@$warn);
+	# A new hash: validate_state compares the version as text, and JSON would then write "1"
+	return _write_out({ version=>1, resources=>$res }, $o{output}, 'estado escrito');
+}
+
+sub cmd_new {
+my ($what,$name)=@_;
+	usage("new: new profile NOMBRE --from-device D") if ((! defined $what) || ($what ne 'profile') || (! defined $name) || (! defined $o{'from-device'}));
+	usage("nombre de perfil no valido '$name'") if ($name !~ /^[\w][\w.\-]*$/);
+	$name =~ s/\.json$//;
+	my ($snap,$rules) = _snapshot($o{'from-device'});
+	my ($res,$warn) = CNMControl::Export::build($snap, $rules, 1);
+	my @t = localtime(); my $when = sprintf("%02d-%02d-%04d", $t[3], $t[4]+1, $t[5]+1900);
+	my $p = CNMControl::Export::profile($snap, $res, $when);
+	# The profile must be a valid profile, and its resources a valid state for the device of origin
+	my ($profile,$e1) = check_profile(JSON->new->decode(JSON->new->encode($p)));
+	fail("el perfil generado no es valido (es un fallo de cnm-control): $e1") if ($e1);
+	my $d = $snap->{dev};
+	my ($rows,$e2) = parse_inventory("name;ip;domain\n$d->{name};$d->{ip};$d->{domain}\n", $profile, {});
+	my ($r3,$e3) = (@$e2) ? (undef,$e2) : expand($profile, $rows, 'origen');
+	my (undef,$e4) = (@{$e3||[]}) ? (undef,$e3) : validate_state({ version=>1, resources=>$r3 });
+	fail(join("\n", 'el perfil generado no da un estado valido para el origen (es un fallo de cnm-control):', @$e4)) if (@$e4);
+	print STDERR "AVISO  $_\n" foreach (@$warn);
+	my $file = defined $o{output} ? $o{output} : "$DIR_PROFILE/$name.json";
+	if ((! defined $o{output}) && (! -d $DIR_PROFILE)) { mkdir($DIR_PROFILE) or fail("no se puede crear $DIR_PROFILE: $!"); }
+	my $rc = _write_out($p, $file, 'perfil escrito');
+	printf STDERR "Comprobarlo con el propio origen (tiene que salir (sin cambios)):\n"
+					."  printf 'name;ip;domain\\n%s;%s;%s\\n' > /tmp/origen.csv\n"
+					."  $fpth[$#fpth] plan --profile %s --inventory /tmp/origen.csv\n", $d->{name}, $d->{ip}, $d->{domain}, (defined $o{output} ? $file : $name)
+		if (! $rc);
+	return $rc;
 }
 
 #----------------------------------------------------------------------------

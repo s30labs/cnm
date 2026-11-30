@@ -9,7 +9,7 @@ español, sin tildes.
 
 **Estado:** tipos de recurso (`kind`) `view` (alta, padre, usuarios), `device` (alta y modificación) y
 `metric` (latencia y SNMP, con y sin instancias: provisión, monitor, `c_label` y asociación a
-vistas estáticas). Auditoría en `qactions`. Sin plan guardado, cola ni borrados.
+vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un dispositivo. Sin plan guardado, cola ni borrados.
 
 ## Estructura
 
@@ -20,6 +20,7 @@ vistas estáticas). Auditoría en `qactions`. Sin plan guardado, cola ni borrado
   lib/CNMControl/Profile.pm         perfil + inventario  =>  estado deseado
   lib/CNMControl/Kind/*.pm          un módulo por tipo de recurso (View, Device, Metric)
   lib/CNMControl/Instances.pm       instancias SNMP: texto, clave y selectores
+  lib/CNMControl/Export.pm          un dispositivo como estado (export) o como perfil
   lib/CNMControl/Engine.pm          trabajo del motor compartido (workset, leer instancias)
   rules/instance-keys.json          reglas de identidad de las instancias, por subtipo
   profiles/                         perfiles del producto (los de la instalación van en
@@ -185,6 +186,26 @@ acciones como bloqueadas: `apply` no aplica ninguna mientras haya un error.
 
 Código de salida: 0 bien; 1 error en el plan, al aplicar o al comprobar; 2 uso
 incorrecto.
+
+## Copiar un dispositivo: `export` y `new profile`
+
+```
+bin/cnm-control export --device srv-01.local [-o /tmp/srv-01.json]
+bin/cnm-control new profile servidor-tipo --from-device srv-01.local     # /cfg/cnm-control/profiles/servidor-tipo.json
+```
+
+Copian el tipo, `critic`, `status`, los campos de usuario, los perfiles organizativos y
+las métricas activas de su plantilla (latencia y SNMP) con su monitor; las instancias,
+por su clave, una lista por monitor. **No** copian `geodata`, vistas, títulos de
+instancias ni lo que rellena el motor. **La community no se escribe nunca**: el `export`
+deja fuera SNMP (salvo versión 0) y el perfil no lo lleva; en el inventario van las
+columnas `version` y `community`. En el perfil, el título de una métrica lleva `{name}`,
+`{domain}` e `{ip}` en lugar de los del origen. Lo que no se puede copiar (una instancia
+sin texto o con la misma clave que otra) sale como `AVISO`.
+
+Comprobación: el `export` con `plan -f` sobre el mismo dispositivo, y el perfil con el
+propio origen como inventario, tienen que dar `(sin cambios)`. `new profile` no
+sustituye un perfil que ya existe sin `--force`.
 
 ## Pruebas
 
