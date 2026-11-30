@@ -1123,7 +1123,7 @@ is(join(' | ', map { "$_->{op}: $_->{text}" } @{$plt->{actions}}), 'provision: t
 like(join(' ',@{(splan(instbase(), {}, $m->('tda-00.local','mib2_glob_ifstat', instances=>{ all=>1 })))[0]{errors}}), qr/"instances" solo vale para metricas SNMP con instancias/, '... con selector: error');
 # i) Validation
 my @vi = (
-	[ { instances=>{ all=>1 }, c_label=>'x' },          qr/c_label con instancias: todavia no/ ],
+	[ { c_label=>'Disco {instance}' },                   qr/\{instance\} en el titulo de una metrica sin instancias/ ],
 	[ { instances=>{ key=>[] } },                        qr/instances\.key tiene que ser una lista/ ],
 	[ { instances=>{ key=>['C:',''] } },                 qr/instances\.key: cada elemento, un texto no vacio/ ],
 	[ { instances=>{ all=>1, missing=>'warn' } },       qr/instances\.missing no vale con "all"/ ],
@@ -1170,13 +1170,13 @@ is($J->encode($res->[0]), '{"critic":"75","domain":"local","fields":{"Proveedor"
 	'export: el dispositivo, sin SNMP (version 2), sin Global y sin los campos vacios');
 is(join(' | ', map { $J->encode($_) } @$res[1..$#$res]),
 	'{"device":"tda-00.local","instances":{"key":["/"]},"kind":"metric","subtype":"disk_mibhost"} | '
-  .'{"device":"tda-00.local","instances":{"key":["C:"]},"kind":"metric","subtype":"disk_mibhost","watch":"s_disk-1"} | '
+  .'{"c_label":"Disco C de tda-00","device":"tda-00.local","instances":{"key":["C:"]},"kind":"metric","subtype":"disk_mibhost","watch":"s_disk-1"} | '
   .'{"c_label":"Disp tda-00 y 10.0.0.100","device":"tda-00.local","kind":"metric","subtype":"disp_icmp","watch":"s_icmp-1"}',
-	'... las metricas activas: latencia con su titulo y monitor; instancias por clave, una por monitor; no la inactiva');
+	'... las metricas activas: latencia con su titulo y monitor; instancias por clave, una por monitor; no la inactiva; un titulo sin su clave, tal cual');
 my $xws = join(' | ',@$xw);
 like($xws, qr/SNMP \(version 2\) no se exporta: la community no se escribe nunca/, '... aviso: sin SNMP');
 like($xws, qr/traffic_mibii_if: la instancia iid 7 .* no tiene texto: no se puede copiar por clave/, '... aviso: la interfaz sin nombre');
-like($xws, qr/1 titulos de instancias no se exportan/, '... aviso: los titulos de instancias');
+unlike($xws, qr/titulos de instancias no se exportan/, '... los titulos de instancias ya se exportan');
 unlike($J->encode($res), qr/community|geodata|views/, '... ni community, ni geodata, ni vistas');
 # The export, applied to the same device: no changes
 my ($bkx,$ex) = validate_state({ version=>1, resources=>$res });
@@ -1232,6 +1232,98 @@ my ($tt,$tw) = CNMControl::Export::label_template('xtda-00 y tda-00', $dv);
 is($tt, 'xtda-00 y {name}', '... el nombre dentro de otra palabra no se toca');
 like($tw, qr/lleva 'tda-00' dentro de otra palabra/, '... y avisa');
 like((CNMControl::Export::label_template('a {b}', $dv))[1], qr/lleva llaves/, '... con llaves: no se copia');
+}
+
+#=== 0026: titles of instances ({instance}) =================================================
+{
+my $di2 = sub { my (%x)=@_; return { kind=>'metric', device=>'tda-00.local', subtype=>'disk_mibhost', %x }; };
+# a) {instance}: one title per instance, its key
+my $tt = instbase();
+my ($plt,$ct) = splan($tt, {}, $di2->(instances=>{ key=>['/boot','C:'] }, c_label=>'Disco {instance} de tda-00'));
+is(scalar(@{$plt->{errors}}), 0, '{instance}: plan sin errores') or diag(join("\n",@{$plt->{errors}}));
+is(join(' | ', map { $_->{text} } grep { $_->{op} eq 'c_label' } @{$plt->{actions}}),
+	"tda-00.local disk_mibhost '/boot' (iid 2): (vacio) -> \"Disco /boot de tda-00\" | tda-00.local disk_mibhost 'C:' (iid 3): (vacio) -> \"Disco C: de tda-00\"",
+	'... un titulo por instancia, con su clave');
+is(scalar(@{apply_plan($ct,$plt)}), 0, '... aplicado');
+is(join(' | ', map { "$_->{name}=$_->{c_label}" } grep { $_->{name} =~ /^disk_mibhost-[23]$/ } @{$tt->{metrics}}), 'disk_mibhost-2=Disco /boot de tda-00 | disk_mibhost-3=Disco C: de tda-00', '... en sus metricas, recien creadas');
+my ($plt2) = splan($tt, {}, $di2->(instances=>{ key=>['/boot','C:'] }, c_label=>'Disco {instance} de tda-00'));
+is(scalar(@{$plt2->{actions}}), 0, '... repetido: sin cambios');
+# b) a metric that already has a title: the profile does not replace it; -f does
+my ($pld) = splan($tt, {}, $di2->(instances=>{ key=>['/boot'] }, c_label=>'Otro {instance}', _label_default=>1));
+is(scalar(@{$pld->{actions}}), 0, 'titulo del perfil: no sustituye el que ya tiene la instancia');
+my ($plf) = splan($tt, {}, $di2->(instances=>{ key=>['/boot'] }, c_label=>'Otro {instance}'));
+is(join(' | ', map { $_->{text} } @{$plf->{actions}}), "tda-00.local disk_mibhost '/boot' (iid 2): \"Disco /boot de tda-00\" -> \"Otro /boot\"", 'titulo explicito: lo cambia');
+like(CNMControl::Core::plan_text($plf), qr/MODIFICA: metric\.c_label en 1/, '... y MODIFICA lo cuenta');
+my ($pln,$cnu) = splan($tt, {}, $di2->(instances=>{ key=>['/boot'] }, c_label=>undef));
+is($pln->{actions}[0]{text}, "tda-00.local disk_mibhost '/boot' (iid 2): \"Disco /boot de tda-00\" -> (vacio)", 'null: quita el titulo');
+is(scalar(@{apply_plan($cnu,$pln)}), 0, '... aplicado');
+ok(! (grep { $_->{name} eq 'disk_mibhost-2' } @{$tt->{metrics}})[0]{c_label}, '... sin titulo');
+# c) a title without {instance}: for one instance, yes; for several, an error
+my ($pl1) = splan(instbase(), {}, $di2->(instances=>{ key=>['C:'] }, c_label=>'Disco del sistema'));
+is(scalar(@{$pl1->{errors}}).' '.scalar(grep { $_->{op} eq 'c_label' } @{$pl1->{actions}}), '0 1', 'titulo literal para una instancia: vale');
+like(join(' ',@{(splan(instbase(), {}, $di2->(instances=>{ all=>1 }, c_label=>'Disco')))[0]{errors}}),
+	qr/c_label sin \{instance\} para 3 instancias \('\/', '\/boot', 'C:'\): todas tendrian el mismo titulo/, 'titulo literal para varias: error');
+# d) a new device: its titles after its instances
+my $tn = instbase(); $tn->{snmp_offers} = { '10.0.0.150'=>[ 'disk_mibhost' ] };
+$tn->{device_inst}{13}{disk_mibhost} = { 7=>'USO DE DISCO / (snmp-01.local)', 8=>'USO DE DISCO /var (snmp-01.local)' };
+my ($pnn,$cnn) = splan($tn, {}, $nd, { kind=>'metric', device=>'snmp-01.local', subtype=>'disk_mibhost', instances=>{ all=>1 }, c_label=>'Disco {instance} de snmp-01' });
+like($pnn->{actions}[-1]{text}, qr/se buscan en el dispositivo tras el alta titulo "Disco \{instance\} de snmp-01"/, 'equipo nuevo: el plan dice el titulo');
+is(scalar(@{apply_plan($cnn,$pnn)}), 0, '... aplicado');
+is(join(' | ', map { "$_->{name}=$_->{c_label}" } sort { $a->{name} cmp $b->{name} } grep { $_->{id_dev}==13 && $_->{name} =~ /^disk/ } @{$tn->{metrics}}),
+	'disk_mibhost-7=Disco / de snmp-01 | disk_mibhost-8=Disco /var de snmp-01', '... cada instancia con su titulo');
+my $tn2 = instbase(); $tn2->{snmp_offers} = { '10.0.0.150'=>[ 'disk_mibhost' ] }; $tn2->{device_inst}{13}{disk_mibhost} = { 7=>'USO DE DISCO / (snmp-01.local)', 8=>'USO DE DISCO /var (snmp-01.local)' };
+my ($pnn2,$cnn2) = splan($tn2, {}, $nd, { kind=>'metric', device=>'snmp-01.local', subtype=>'disk_mibhost', instances=>{ all=>1 }, c_label=>'Disco' });
+like(join(' ',@{apply_plan($cnn2,$pnn2)}), qr/c_label sin \{instance\} para 2 instancias/, '... literal para varias: error en el apply');
+# e) the warning of a subtype without rule, once
+my $tw = instbase(); $tw->{cfg_snmp}{otro} = [300, 2, '', 'OTRO']; $tw->{assist}{12}{otro}=1;
+push @{$tw->{tpl}}, { id_template_metric=>71, id_dev=>12, subtype=>'otro', lapse=>300, id_dest=>12, rows=>[
+	{ iid=>'1', label=>'OTRO a (tda-00.local)', status=>'1', watch=>'0', mname=>'otro-1', hiid=>'p' }, { iid=>'2', label=>'OTRO b (tda-00.local)', status=>'1', watch=>'0', mname=>'otro-2', hiid=>'q' } ] };
+my ($pw) = splan($tw, {}, { kind=>'metric', device=>'tda-00.local', subtype=>'otro', instances=>{ key=>['a'] } }, { kind=>'metric', device=>'tda-00.local', subtype=>'otro', instances=>{ key=>['b'] } });
+is(scalar(grep { /no tiene regla de identidad/ } @{$pw->{warnings}}), 1, 'aviso de subtipo sin regla: una vez por subtipo');
+# f) export and profile: the titles of instances, with {instance}
+my $tx = xbase();
+$tx->{tpl}[1]{rows}[1]{status}='0';
+push @{$tx->{metrics}}, { id_metric=>603, id_dev=>12, name=>'disk_mibhost-2', status=>'0', c_label=>'Disco /boot de tda-00', watch=>'0' };
+(grep { $_->{name} eq 'disk_mibhost-1' } @{$tx->{metrics}})[0]{c_label} = 'Disco / de tda-00';
+my ($cx) = ctx($tx); my ($R) = CNMControl::Instances::rules();
+my $sx = (CNMControl::Export::snapshot($cx,'tda-00.local'))[0];
+my ($rx) = CNMControl::Export::build($sx, $R, 0);
+my $J = JSON->new->canonical(1);
+is(join(' | ', map { $J->encode($_) } grep { ($_->{subtype}||'') eq 'disk_mibhost' } @$rx),
+	'{"c_label":"Disco {instance} de tda-00","device":"tda-00.local","instances":{"key":["/","/boot"]},"kind":"metric","subtype":"disk_mibhost"} | '
+  .'{"c_label":"Disco C de tda-00","device":"tda-00.local","instances":{"key":["C:"]},"kind":"metric","subtype":"disk_mibhost","watch":"s_disk-1"}',
+	'export: las que siguen la plantilla, juntas con {instance}; la que no lleva su clave, sola y tal cual');
+my ($bx) = validate_state({ version=>1, resources=>$rx });
+my $px = make_plan($cx,$bx);
+is(scalar(@{$px->{actions}}).'/'.scalar(@{$px->{errors}}), '0/0', '... y aplicado al mismo dispositivo: sin cambios') or diag(join("\n", map { $_->{text} } @{$px->{actions}}), @{$px->{errors}});
+# Two instances with the same title that does not carry their key: one resource each
+my $ty = xbase(); $ty->{tpl}[1]{rows}[1]{status}='0';
+push @{$ty->{metrics}}, { id_metric=>603, id_dev=>12, name=>'disk_mibhost-2', status=>'0', c_label=>'Datos', watch=>'0' };
+(grep { $_->{name} eq 'disk_mibhost-1' } @{$ty->{metrics}})[0]{c_label} = 'Datos';
+my ($cy) = ctx($ty);
+my ($ry) = CNMControl::Export::build((CNMControl::Export::snapshot($cy,'tda-00.local'))[0], $R, 0);
+is(join(' | ', map { join(',',@{$_->{instances}{key}}).'='.$_->{c_label} } grep { ($_->{subtype}||'') eq 'disk_mibhost' && ! $_->{watch} } @$ry), '/=Datos | /boot=Datos',
+	'export: el mismo titulo literal en dos instancias, un recurso cada una');
+my ($by) = validate_state({ version=>1, resources=>$ry });
+is(scalar(@{make_plan($cy,$by)->{errors}}), 0, '... y el plan lo acepta');
+# Same title template, different monitors: one resource per monitor
+my $tv = xbase(); $tv->{tpl}[1]{rows}[1]{status}='0'; $tv->{tpl}[1]{rows}[1]{watch}='s_disk-1';
+push @{$tv->{metrics}}, { id_metric=>603, id_dev=>12, name=>'disk_mibhost-2', status=>'0', c_label=>undef, watch=>'s_disk-1' };
+my ($cv) = ctx($tv);
+my ($rv) = CNMControl::Export::build((CNMControl::Export::snapshot($cv,'tda-00.local'))[0], $R, 0);
+is(join(' | ', map { join(',',@{$_->{instances}{key}}).'='.($_->{watch}||'-') } grep { ($_->{subtype}||'') eq 'disk_mibhost' && ! $_->{c_label} } @$rv), '/=- | /boot=s_disk-1',
+	'export: sin titulo y con monitores distintos, un recurso por monitor');
+my ($rp) = CNMControl::Export::build($sx, $R, 1);
+is(join(' | ', map { $_->{c_label} } grep { ($_->{subtype}||'') eq 'disk_mibhost' } @$rp), 'Disco {instance} de {name} | Disco C de {name}', 'perfil: {instance} y {name}');
+my $prof = CNMControl::Export::profile($sx, $rp);
+my ($pp,$pe) = check_profile($J->decode($J->encode($prof)));
+is($pe, undef, '... perfil valido, con {instance} sin declararlo');
+my ($rows) = parse_inventory("name;ip\ntda-00;10.0.0.100\n", $pp, {});
+my ($rr) = expand($pp,$rows,'origen');
+is((grep { ($_->{subtype}||'') eq 'disk_mibhost' } @$rr)[0]{c_label}, 'Disco {instance} de tda-00', '... al expandir, {name} se sustituye y {instance} se queda');
+my ($bp) = validate_state({ version=>1, resources=>$rr });
+my ($cp) = ctx($tx); my $pp2 = make_plan($cp,$bp);
+is(scalar(@{$pp2->{actions}}).'/'.scalar(@{$pp2->{errors}}), '0/0', '... y con el origen como inventario: sin cambios') or diag(join("\n", map { $_->{text} } @{$pp2->{actions}}), @{$pp2->{errors}});
 }
 
 done_testing();

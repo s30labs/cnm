@@ -161,7 +161,11 @@ en `instances`, que dice qué instancias se quieren, no cuáles tiene otro equip
 - Se activan como la pestaña «Dispositivos» de una métrica en la consola: fila de la
   plantilla activa (con su monitor) y provisión en modo 0. Esa provisión revisa toda la
   plantilla del equipo y borra sus métricas en azul: el plan lo avisa.
-- `c_label` con instancias: todavía no.
+- **Títulos** (`c_label`): cada instancia es una métrica con su propio título.
+  `{instance}` se sustituye, en el plan, por la clave de cada instancia
+  (`"Disco {instance} de {name}"` → `Disco C: de tda-50`). Un título sin `{instance}`
+  para más de una instancia es un error: todas tendrían el mismo. En un perfil,
+  `{instance}` no es un parámetro: no se declara y se queda en el título hasta el plan.
 
 Las métricas de **latencia** se crean aunque el equipo no las ofrezca, con un aviso: un
 equipo que no responde a ping es justo lo que mide `disp_icmp`.
@@ -196,8 +200,9 @@ bin/cnm-control new profile servidor-tipo --from-device srv-01.local     # /cfg/
 
 Copian el tipo, `critic`, `status`, los campos de usuario, los perfiles organizativos y
 las métricas activas de su plantilla (latencia y SNMP) con su monitor; las instancias,
-por su clave, una lista por monitor. **No** copian `geodata`, vistas, títulos de
-instancias ni lo que rellena el motor. **La community no se escribe nunca**: el `export`
+por su clave, una lista por monitor y por título. **No** copian `geodata`, vistas ni lo
+que rellena el motor. El título de una instancia que lleva su clave pasa a `{instance}`;
+el que no la lleva va tal cual, en un recurso de esa sola instancia. **La community no se escribe nunca**: el `export`
 deja fuera SNMP (salvo versión 0) y el perfil no lo lleva; en el inventario van las
 columnas `version` y `community`. En el perfil, el título de una métrica lleva `{name}`,
 `{domain}` e `{ip}` en lugar de los del origen. Lo que no se puede copiar (una instancia

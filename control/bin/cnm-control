@@ -23,7 +23,7 @@ use CNMControl::Audit qw(audit_row audit_write);
 use CNMControl::Export;
 use CNMControl::Instances;
 
-my $VERSION     = '0.13';
+my $VERSION     = '0.14';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -79,7 +79,7 @@ $fpth[$#fpth] -h  : Ayuda
   antes de crear sus metricas). Las SNMP con instancias (discos, interfaces) llevan
   "instances": {"key": [...]}, {"all": true}, {"label_like": "..."} o {"iid": [...]}
   (README); solo se activan las elegidas, como la pestana Dispositivos de la consola, y
-  no se desactiva ninguna. Les pone o quita el monitor (watch; '-' en el
+  no se desactiva ninguna; en su titulo, {instance} es la clave de cada una. Les pone o quita el monitor (watch; '-' en el
   inventario lo quita), cambia c_label y asocia metricas a vistas estaticas.
   A las vistas que ya existen les pone o cambia el padre (una vista tiene un solo padre;
   cambiarlo es moverla), les anade usuarios y les cambia type, itil_type y global. A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP
@@ -100,7 +100,7 @@ $fpth[$#fpth] -h  : Ayuda
 
   export y new profile copian de un dispositivo: tipo, critic, status, campos de usuario,
   perfiles organizativos y las metricas activas de su plantilla (latencia y SNMP), con su
-  monitor; las instancias, por su clave. No copian geodata, vistas ni titulos de instancias.
+  monitor; las instancias, por su clave, y su titulo con {instance}. No copian geodata ni vistas.
   La community no se escribe nunca: en el perfil, version y community van en el inventario.
   Lo que no se puede copiar sale como AVISO. Un export aplicado con plan -f al mismo
   dispositivo, o el perfil con un inventario de ese dispositivo, tiene que dar (sin cambios).

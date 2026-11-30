@@ -39,7 +39,12 @@
 #	subtype-iid (REF-CNM-Provision-de-Metricas §2.3, §3.3). That provisioning goes over the whole
 #	template of the device and removes its metrics in blue (§3.4): the plan warns. The
 #	instances of a device created in the same state are only known in the apply, after it.
-#	c_label with instances: not yet.
+#	c_label with instances (decisions of 30-nov-2026, PROY-CNM-cnm-control-Diseno §4.6): every
+#	instance is a metric with its own title; "{instance}" in the title is replaced, in the
+#	plan, by the key of each instance ("Disco {instance} de {name}" -> "Disco C: de tda-50").
+#	A title without {instance} for more than one instance is an error: they would all look
+#	the same. The rest as without instances: a title of the profile is a default (a new
+#	metric, or one without title); null takes the title away.
 #	SNMP only on what the device offers (decision of 28-nov-2026): the subtype must be in its
 #	assistant (prov_default_metrics2device). For an existing device that is checked in the
 #	plan; a device with no assistant computed, or with SNMP version 0 (the engine skips SNMP
@@ -71,7 +76,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.50';
+$VERSION='0.51';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -127,11 +132,10 @@ my ($c,$r)=@_;
 			$sel{missing}='warn' if ($miss eq 'warn');
 		}
 		$i=\%sel;
-		return (undef,'c_label con instancias: todavia no (llegara con {instance} en la plantilla del titulo)')
-			if (exists $r->{c_label} && defined $r->{c_label} && ($r->{c_label} ne ''));
 	}
 	elsif (ref($i) || $i ne 'ALL') { return (undef,'instances: "ALL", {"all": true}, {"key": [...]}, {"label_like": "..."} o {"iid": [...]}'); }
 	$n{instances}=$i;
+	return (undef,'{instance} en el titulo de una metrica sin instancias') if ((! ref $i) && defined $r->{c_label} && ($r->{c_label} =~ /\{instance\}/));
 	if (exists $r->{c_label}) {
 		return (undef,'c_label tiene que ser texto o null') if (ref($r->{c_label}));
 		return (undef,'c_label de mas de 255 caracteres') if (defined $r->{c_label} && length($r->{c_label}) > 255);
@@ -419,15 +423,19 @@ my (@acc,@err);
 	if ($new) {
 		push @acc, { kind=>'metric', op=>'instance', ref=>$r->{device}, subtype=>$r->{subtype}, pending=>1, selector=>$sel, new_device=>1, type=>'snmp',
 						 descr=>$cur->{cat}{descr}, lapse=>$cur->{cat}{lapse}, views=>[ @{$r->{views}||[]} ], %w,
-						 text=>"$ref: instancias ($stext), se buscan en el dispositivo tras el alta$wtext" };
+						 (exists $r->{c_label} ? (set_label=>1, c_label=>$r->{c_label}) : ()),
+						 text=>"$ref: instancias ($stext), se buscan en el dispositivo tras el alta$wtext".(defined $r->{c_label} ? " titulo \"$r->{c_label}\"" : '') };
 		return (\@acc,[],$warn);
 	}
 	return ([], [ "no se pueden leer las instancias del dispositivo: $cur->{inst_error}" ], $warn) if ($cur->{inst_error});
 	my ($rules,$re) = CNMControl::Instances::rules();
 	return ([], [ "reglas de identidad de instancias: $re" ], $warn) if ($re);
 	my ($ch,$e,$wn) = CNMControl::Instances::select($cur->{inst}, $sel, $r->{subtype}, $cur->{cat}{descr}, $rules);
-	push @$warn, @$wn;
+	# "no regla" once per subtype in the plan, not once per resource
+	push @$warn, grep { ! (/no tiene regla de identidad/ && $ctx->{warned_rule}{$r->{subtype}}++) } @$wn;
 	return ([], $e, $warn) if (@$e);
+	my $le = _label_error($r, $ch);
+	return ([], [ $le ], $warn) if ($le);
 	my $id = $cur->{dev_ids}[0];
 	my $src = ($cur->{inst_source} eq 'equipo') ? ', leida del dispositivo' : '';
 	foreach my $i (@$ch) {
@@ -451,6 +459,17 @@ my (@acc,@err);
 							 text=>"$iref: watch ".(defined $before ? "'$before'" : '(sin monitor)').' -> '.(defined $r->{watch} ? "'$r->{watch}'" : '(sin monitor)').' (+ workset)' }
 				if (! $same);
 		}
+		# The title of the instance ({instance} = its key). A title of the profile does not
+		# replace one that the metric already has
+		if (exists $r->{c_label}) {
+			my $after = _instance_label($r->{c_label}, $i->{key});
+			my $before = ($m && $active && defined $m->{c_label} && ($m->{c_label} ne '')) ? $m->{c_label} : undef;
+			my $keep = ($r->{_label_default} && defined $before) ? 1 : 0;
+			my $same = ((! defined $before) && (! defined $after)) || (defined $before && defined $after && ($before eq $after));
+			push @acc, { kind=>'metric', op=>'c_label', ref=>$r->{device}, subtype=>$r->{subtype}, mname=>$i->{mname}, before=>$before, after=>$after,
+							 text=>"$iref: ".(defined $before ? "\"$before\"" : '(vacio)').' -> '.(defined $after ? "\"$after\"" : '(vacio)') }
+				if ((! $keep) && (! $same));
+		}
 		foreach my $v (@{$r->{views}||[]}) {
 			my $vi = $cur->{views}{$v};
 			next if ($vi && $m && $active && $i->{in_views}{$vi->{id}});
@@ -463,6 +482,18 @@ my (@acc,@err);
 		push @$warn, 'las instancias se activan como en la consola: el motor revisa toda la plantilla del dispositivo (modo 0) y borra sus metricas en azul';
 	}
 	return (\@acc,\@err,$warn);
+}
+
+# The title of an instance: {instance} is its key; null (undef) takes the title away
+sub _instance_label { my ($t,$key)=@_; return undef if ((! defined $t) || ($t eq '')); (my $x=$t) =~ s/\{instance\}/$key/g; return $x; }
+
+# A title without {instance} for more than one instance: they would all look the same
+sub _label_error {
+my ($r,$ch)=@_;
+	return '' if ((! defined $r->{c_label}) || ($r->{c_label} eq '') || ($r->{c_label} =~ /\{instance\}/) || (@$ch < 2));
+	my @k = map { $_->{key} } @$ch;
+	return "c_label sin {instance} para ".scalar(@k)." instancias (".join(', ', map { "'$_'" } @k[0 .. ($#k < 5 ? $#k : 5)]).(@k > 6 ? ', ...' : '')
+			."): todas tendrian el mismo titulo; usar {instance} (\"... {instance} ...\") o un recurso por instancia";
 }
 
 #----------------------------------------------------------------------------
@@ -511,10 +542,14 @@ my @err=();
 		my ($ch,$er,$wn) = CNMControl::Instances::select(\@list, $x->{selector}, $x->{subtype}, $x->{descr}, $rules);
 		push @{$ctx->{apply_warnings}}, map { "metric $x->{ref} $x->{subtype}: $_" } @$wn;
 		if (@$er) { push @late, map { "$x->{ref} $x->{subtype}: $_" } @$er; next; }
+		my $le = _label_error($x, $ch);
+		if ($le) { push @late, "$x->{ref} $x->{subtype}: $le"; next; }
 		foreach my $i (@$ch) {
 			push @exp, { kind=>'metric', op=>'instance', ref=>$x->{ref}, id_dev=>$x->{id_dev}, subtype=>$x->{subtype}, iid=>$i->{iid}, mname=>$i->{mname},
 							 label=>$i->{label}, lapse=>$x->{lapse}, ($x->{set_watch} ? (set_watch=>1, watch=>$x->{watch}) : ()) };
 			push @exp, map { +{ kind=>'metric', op=>'view+', ref=>$x->{ref}, id_dev=>$x->{id_dev}, subtype=>$x->{subtype}, mname=>$i->{mname}, view=>$_ } } @{$x->{views}||[]};
+			my $t = $x->{set_label} ? _instance_label($x->{c_label}, $i->{key}) : undef;
+			push @exp, { kind=>'metric', op=>'c_label', ref=>$x->{ref}, id_dev=>$x->{id_dev}, subtype=>$x->{subtype}, mname=>$i->{mname}, before=>undef, after=>$t } if (defined $t);
 		}
 	}
 	@act = ( (grep { ! (($_->{op} eq 'instance') && $_->{pending}) } @act), @exp );

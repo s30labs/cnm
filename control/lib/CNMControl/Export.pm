@@ -17,15 +17,17 @@
 #	Instances (SNMP cfg 2): always by key, one resource per monitor ({"all": true} would
 #	activate in another device what this one does not have). An instance whose key is empty,
 #	or shared with another instance of the same subtype, cannot be copied by identity: left
-#	out, with a warning. The titles of instances are left out (c_label with instances: not
-#	yet); the title of a metric without instances, in the profile, gets {name}.{domain},
-#	{ip} and {name} instead of the ones of the device, and stays as it is (with a warning)
-#	when the name is inside another word.
+#	out, with a warning. The title of an instance that carries its key gets {instance} in
+#	its place; instances with the same monitor and the same title (as a template) go in one
+#	resource. A title that does not carry its key goes as it is, in a resource of that one
+#	instance (decisions of 30-nov-2026, PROY-CNM-cnm-control-Diseno §4.6). In the profile,
+#	a title gets {name}.{domain}, {ip} and {name} instead of the ones of the device, and stays
+#	as it is (with a warning) when the name is inside another word.
 #	snapshot() reads the database; build() is pure.
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Export;
-$VERSION='0.10';
+$VERSION='0.20';
 use strict;
 use CNMControl::Instances;
 use CNMControl::Kind::Metric;
@@ -97,7 +99,6 @@ my (@res,@warn);
 	push @res, \%dev;
 
 	my %by=(); push @{$by{$_->{subtype}}}, $_ foreach (@{$s->{rows}||[]});
-	my $inst_titles=0;
 	foreach my $sub (sort keys %by) {
 		my @act = sort { _iid_cmp($a->{iid},$b->{iid}) } grep { "$_->{status}" eq '0' } @{$by{$sub}};
 		next if (! @act);
@@ -112,18 +113,35 @@ my (@res,@warn);
 			my %n=();
 			$_->{key} = (CNMControl::Instances::key($sub, CNMControl::Instances::text($_->{label},$cat->{descr}), $rules))[0] foreach (@{$by{$sub}});
 			$n{$_->{key}}++ foreach (@{$by{$sub}});
-			my %g=(); my @order=();
+			# Groups: same monitor and same title (a template with {instance}); a title that does
+			# not carry the key of its instance is a group of its own
+			my %g=(); my @order=(); my $solo=0;
 			foreach my $i (@act) {
 				if ($i->{key} eq '') { push @warn, "$sub: la instancia iid $i->{iid} (\"$i->{label}\") no tiene texto: no se puede copiar por clave"; next; }
 				if ($n{$i->{key}} > 1) { push @warn, "$sub: la clave '$i->{key}' corresponde a $n{$i->{key}} instancias del origen: no se copia por clave (iid $i->{iid})"; next; }
 				my $w = (defined $i->{watch} && ($i->{watch} ne '') && ($i->{watch} ne '0')) ? $i->{watch} : '';
-				push @order, $w if (! $g{$w});
-				push @{$g{$w}}, $i->{key};
-				$inst_titles++ if (defined $s->{c_label}{$i->{mname}});
+				my ($t,$own) = (undef,0);
+				if (defined (my $cl = $s->{c_label}{$i->{mname}})) {
+					if ($profile) {
+						my ($tt,$tw) = label_template($cl, $d);
+						push @warn, "$sub '$i->{key}': $tw" if ($tw);
+						$cl = $tt;
+					}
+					elsif ($cl =~ /[{}]/) { push @warn, "$sub '$i->{key}': el titulo \"$cl\" lleva llaves: no se copia"; $cl = undef; }
+					if (defined $cl) {
+						($t = $cl) =~ s/(?<![\w.\/\\:-])\Q$i->{key}\E(?![\w.\/\\:-])/{instance}/g;
+						$own = ($t eq $cl) ? 1 : 0;
+					}
+				}
+				my $gk = $own ? "solo\0".($solo++) : "$w\0".(defined $t ? $t : '');
+				if (! $g{$gk}) { push @order, $gk; $g{$gk} = { watch=>$w, c_label=>$t, keys=>[] }; }
+				push @{$g{$gk}{keys}}, $i->{key};
 			}
 			push @warn, "$sub no tiene regla de identidad: la clave es el texto entero de la instancia" if ((! $has) && %g);
-			foreach my $w (@order) {
-				push @res, { kind=>'metric', device=>$dref, subtype=>$sub, instances=>{ key=>$g{$w} }, ($w ne '' ? (watch=>$w) : ()) };
+			foreach my $gk (@order) {
+				my $x = $g{$gk};
+				push @res, { kind=>'metric', device=>$dref, subtype=>$sub, instances=>{ key=>$x->{keys} }, ($x->{watch} ne '' ? (watch=>$x->{watch}) : ()),
+								 (defined $x->{c_label} ? (c_label=>$x->{c_label}) : ()) };
 			}
 			next;
 		}
@@ -141,7 +159,6 @@ my (@res,@warn);
 		}
 		push @res, \%m;
 	}
-	push @warn, "$inst_titles titulos de instancias no se exportan (c_label con instancias: todavia no)" if ($inst_titles);
 	return (\@res, \@warn);
 }
 

@@ -33,6 +33,10 @@
 #	The domain of a device that comes from the default of the profile (no cell, no --set)
 #	is marked "_domain_default": an existing device found by its IP keeps its own domain
 #	(CNMControl::Kind::Device).
+#	{instance} is not a parameter: it is reserved for the title of a metric with instances
+#	and is left as it is, so that CNMControl::Kind::Metric puts the key of each instance in
+#	the plan (the instances are not known when the profile is expanded; decision of
+#	30-nov-2026, PROY-CNM-cnm-control-Diseno §4.6). It cannot be declared as a parameter.
 #	In a list, '|' separates elements: "users": ["{users}"] with users=noc|operador1
 #	gives two users (separator chosen by the project management, 26-nov-2026).
 #	Each row instantiates every resource of the profile. Resources repeated across rows
@@ -59,7 +63,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Profile;
-$VERSION='0.43';
+$VERSION='0.44';
 use strict;
 require Exporter;
 our @ISA = qw(Exporter);
@@ -68,6 +72,9 @@ our @EXPORT_OK = qw(check_profile parse_inventory expand read_file);
 # Attributes of a device that an inventory column may carry without a parameter
 our @DEVICE_ATTRS = qw(domain type critic status geodata version community org_profiles);
 my %DEVICE_ATTRS = map { $_=>1 } @DEVICE_ATTRS;
+
+# Reserved: the key of each instance in the title of a metric with instances
+our $INSTANCE = 'instance';
 
 my %PROFILE_KEYS = map { $_=>1 } qw(version descr parameters resources);
 my %PARAM_KEYS   = map { $_=>1 } qw(required default descr);
@@ -103,6 +110,7 @@ my ($p)=@_;
 		if ((ref($p->{resources}) ne 'ARRAY') || (! @{$p->{resources}}));
 	foreach my $n (sort keys %{$p->{parameters}}) {
 		return (undef,"perfil: nombre de parametro no valido '$n'") if ($n !~ /^[a-z][a-z0-9_]*$/);
+		return (undef,"perfil: '$n' es un nombre reservado (el titulo de cada instancia), no un parametro") if ($n eq $INSTANCE);
 		my $d=$p->{parameters}{$n};
 		return (undef,"perfil: el parametro '$n' tiene que ser un objeto") if (ref($d) ne 'HASH');
 		foreach my $k (keys %$d) { return (undef,"perfil: parametro '$n': clave desconocida '$k'") if (! $PARAM_KEYS{$k}); }
@@ -111,6 +119,7 @@ my ($p)=@_;
 	my %used=();
 	_walk($p->{resources}, sub { my $s=shift; $used{$1}=1 while ($s =~ /\{([^{}]*)\}/g); });
 	foreach my $u (sort keys %used) {
+		next if ($u eq $INSTANCE);
 		return (undef,"perfil: se usa {$u} y no esta en \"parameters\"") if (! exists $p->{parameters}{$u});
 	}
 	return ($p, undef);
@@ -294,7 +303,7 @@ my (@res,@err);
 				push @err, "inventario linea $f->{line}: columna c_label.$s, pero el perfil crea ".scalar(@m)." metricas $s en esta fila (tiene que ser 1)";
 				next;
 			}
-			my @unknown = grep { ! exists $f->{values}{$_} } ($f->{labels}{$s} =~ /\{([^{}]*)\}/g);
+			my @unknown = grep { ($_ ne $INSTANCE) && ! exists $f->{values}{$_} } ($f->{labels}{$s} =~ /\{([^{}]*)\}/g);
 			if (@unknown) {
 				push @err, "inventario linea $f->{line}: c_label.$s usa ".join(', ', map { "{$_}" } @unknown).", que no es un parametro del perfil";
 				next;
@@ -325,7 +334,7 @@ my ($x,$v)=@_;
 	if (ref($x) eq 'HASH') {
 		my %h=();
 		foreach my $k (keys %$x) {
-			next if ((defined $x->{$k}) && (! ref $x->{$k}) && ($x->{$k} =~ /^\{([^{}]*)\}$/) && ((! defined $v->{$1}) || ($v->{$1} eq '')));
+			next if ((defined $x->{$k}) && (! ref $x->{$k}) && ($x->{$k} =~ /^\{([^{}]*)\}$/) && ($1 ne $INSTANCE) && ((! defined $v->{$1}) || ($v->{$1} eq '')));
 			$h{$k}=_substitute($x->{$k},$v);
 		}
 		return \%h;
@@ -339,7 +348,7 @@ my ($x,$v)=@_;
 	}
 	return $x if ((! defined $x) || ref($x));		# JSON numbers and booleans, null
 	my $s=$x;
-	$s =~ s/\{([^{}]*)\}/defined $v->{$1} ? $v->{$1} : ''/ge;
+	$s =~ s/\{([^{}]*)\}/($1 eq $INSTANCE) ? "{$INSTANCE}" : (defined $v->{$1} ? $v->{$1} : '')/ge;
 	return $s;
 }
 
