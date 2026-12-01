@@ -5,7 +5,8 @@
 # difference with the onm database, shows it (plan) and applies it (apply).
 # Design: cnm-docs, 70-Proyectos/cnm-control/PROY-CNM-cnm-control-Diseno.
 # SKELETON v0.6: kinds view (create, update, parent, users), device (create, update) and latency metric
-# (provision, c_label, static views). No saved plan, no queue, no audit, no deletions.
+# (provision, c_label, static views). Saved plans (plan --save, apply --plan ID,
+# CNMControl::SavedPlan, PROY 5.1). No queue, no deletions.
 #-------------------------------------------------------------------------------------------
 BEGIN { $ENV{'MIBS'}='ALL'; }		# like plite: the engine loads SNMP modules
 use FindBin;
@@ -22,8 +23,12 @@ use CNMControl::Kind::Metric;
 use CNMControl::Audit qw(audit_row audit_write);
 use CNMControl::Export;
 use CNMControl::Instances;
+use CNMControl::SavedPlan qw(public_actions input_hash plan_hash new_id valid_id plans_dir save_plan load_plan check_plan
+							 compare_plan remove_plan purge_expired list_plans MAX_AGE_DEFAULT MAX_AGE_MIN MAX_AGE_MAX);
+use Sys::Hostname qw(hostname);
+use POSIX qw(strftime);
 
-my $VERSION     = '0.14';
+my $VERSION     = '0.15';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -37,9 +42,11 @@ Configuracion declarativa de CNM (esqueleto v$VERSION)
 (c) s30labs
 
 $fpth[$#fpth] plan   ENTRADA [--json] [--verbose] [--cid CID] [--no-assistant]  muestra lo que cambiaria; no escribe
+$fpth[$#fpth] plan   ENTRADA --save [--max-age HORAS] [...]       ademas, guarda el plan y da su identificador
 $fpth[$#fpth] apply  ENTRADA --confirm [--json] [--cid CID] [--no-assistant]  aplica el plan y lo comprueba
+$fpth[$#fpth] apply  ENTRADA --plan ID --confirm [...]          aplica ese plan guardado, si no ha cambiado nada
 $fpth[$#fpth] expand --profile P --inventory F.csv             imprime los recursos que resultan
-$fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type latency|snmp|xagent] | fields | types | profiles
+$fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type latency|snmp|xagent] | fields | types | profiles | plans
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
 $fpth[$#fpth] export --device D [-o FICHERO]                    el estado del dispositivo D (nombre.dominio o IP), para -f
 $fpth[$#fpth] new    profile NOMBRE --from-device D [-o FICHERO] [--force]
@@ -105,6 +112,13 @@ $fpth[$#fpth] -h  : Ayuda
   Lo que no se puede copiar sale como AVISO. Un export aplicado con plan -f al mismo
   dispositivo, o el perfil con un inventario de ese dispositivo, tiene que dar (sin cambios).
 
+  Plan guardado: plan --save guarda el plan en /store/data/support/$TOOL/state/plans/ y da su
+  identificador (AAAAMMDD-HHMMSS-xxxxxx). apply --plan ID, con la misma ENTRADA, lo aplica solo
+  si es de este equipo, de este cid y de esta version, no ha caducado (24 horas, o --max-age
+  HORAS al guardarlo, de 1 a 168), la ENTRADA es la misma y el plan calculado otra vez es igual
+  al guardado; si no, no aplica nada. Un plan se borra al empezar a aplicarlo (se aplica una
+  sola vez) y, caducado, al empezar cualquier plan o apply. La community no se guarda.
+  list plans muestra los que quedan.
   Codigo de salida: 0 bien; 1 error en el plan, al aplicar o al comprobar; 2 uso incorrecto.
 USAGE
 
@@ -113,11 +127,19 @@ my $cmd = shift @ARGS;
 if ((defined $cmd) && ($cmd =~ /^--?h(elp)?$/)) { print $USAGE; exit 0; }
 usage("falta la orden") if (! defined $cmd);
 my %o=();
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','output|o=s','force','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','output|o=s','force','save','plan=s','max-age=s','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
 usage("cid no valido") if ($CID !~ /^[\w\-]{1,20}$/);
+# Saved plans: --save only with plan, --plan only with apply (and --confirm), --max-age only with --save
+usage("--save solo vale con plan") if ($o{save} && ($cmd ne 'plan'));
+usage("--plan solo vale con apply") if ((defined $o{plan}) && ($cmd ne 'apply'));
+usage("apply --plan: falta --confirm") if ((defined $o{plan}) && (! $o{confirm}));
+usage("--max-age solo vale con plan --save") if ((defined $o{'max-age'}) && (! $o{save}));
+usage("--max-age: horas, de ".MAX_AGE_MIN." a ".MAX_AGE_MAX)
+	if ((defined $o{'max-age'}) && (($o{'max-age'} !~ /^\d+$/) || ($o{'max-age'} < MAX_AGE_MIN) || ($o{'max-age'} > MAX_AGE_MAX)));
+usage("--plan: identificador no valido (AAAAMMDD-HHMMSS-xxxxxx: cnm-control list plans)") if ((defined $o{plan}) && (! valid_id($o{plan})));
 
 if    ($cmd eq 'expand') { exit cmd_expand(); }
 elsif ($cmd eq 'list')   { exit cmd_list(shift @ARGS); }
@@ -298,21 +320,68 @@ sub cmd_expand {
 #----------------------------------------------------------------------------
 sub cmd_plan {
 my ($do_apply)=@_;
+	my $t_start = time();
+	my $saved_dir = saved_plans(0);		# removes the expired ones (decision G4)
 	my ($d,$origin)=input();
+	# apply --plan: the saved plan, before reading the database (PROY 5.1, steps 1 to 4)
+	my $saved;
+	if (defined $o{plan}) {
+		fail("no hay planes guardados (cnm-control list plans)") if (! -d $saved_dir);
+		my $e;
+		($saved,$e) = load_plan($saved_dir,$o{plan}); fail("apply --plan: $e") if ($e);
+		$e = check_plan($saved, tool_version=>$VERSION, host=>hostname(), cid=>$CID, now=>$t_start, input_hash=>input_hash($d));
+		fail("apply --plan $o{plan}: $e; no se ha aplicado nada") if ($e);
+		# --no-assistant changes what the apply does: it must be the one of the plan
+		fail("apply --plan $o{plan}: el plan se calculo ".($saved->{no_assistant} ? 'con' : 'sin')." --no-assistant y hay que darlo igual; no se ha aplicado nada")
+			if (($o{'no-assistant'} ? 1 : 0) != ($saved->{no_assistant} ? 1 : 0));
+	}
+	my $ih = ($o{save}) ? input_hash($d) : undef;		# before validate_state, as in apply --plan
 	my ($by_kind,$err,$der)=validate_state($d);
 	if (@$err) { output({ errors=>$err, derived=>$der, actions=>[], warnings=>[], unchanged=>0 }, $origin, 'validate'); return 1; }
+	# apply --plan: the lock is taken before computing the plan (step 5)
+	my ($state_dir,$lock);
+	if ($saved) { ($state_dir,$lock) = apply_lock(); }
 	my $ctx = context();
 	my $plan = make_plan($ctx,$by_kind);
-	output($plan, $origin, 'plan');
+	my $extra;
+	if ($o{save} && blocked($plan)) { $extra = { not_saved=>'el plan tiene errores' }; }
+	elsif ($o{save}) {
+		if (! @{$plan->{actions}}) { $extra = { not_saved=>'no hay cambios' }; }
+		else {
+			my $sd = saved_plans(1);
+			my $id = new_id($t_start);
+			my $acts = public_actions($plan);
+			my $rec = { format=>'cnm-control-plan', version=>1, id=>$id, tool_version=>$VERSION, host=>hostname(), cid=>$CID,
+						created=>$t_start, expires=>$t_start + 3600*(defined $o{'max-age'} ? $o{'max-age'} : MAX_AGE_DEFAULT),
+						origin=>$origin, no_assistant=>($o{'no-assistant'} ? JSON::true : JSON::false),
+						input_hash=>$ih, actions=>$acts, warnings=>$plan->{warnings}, plan_hash=>plan_hash($acts,$plan->{warnings}) };
+			my ($f,$e) = save_plan($sd,$rec);
+			if ($e) { output($plan, $origin, 'plan'); fail("plan --save: $e"); }
+			$extra = { saved_plan=>{ id=>$id, expires=>$rec->{expires} } };
+		}
+	}
+	output($plan, $origin, 'plan', $extra);
 	return 1 if (blocked($plan));
+	# apply --plan: the plan computed now must be the saved one (step 6)
+	if ($saved) {
+		my $acts = public_actions($plan);
+		my $dif = compare_plan($saved, $acts, $plan->{warnings});
+		if (@$dif) {
+			print STDERR "apply --plan $o{plan}: el plan ha caducado por contenido; ha cambiado desde que se calculo (".
+						strftime('%d-%m-%Y %H:%M', localtime($saved->{created})).
+						"). No se ha aplicado nada. '-' estaba en el plan guardado y ya no; '+' es nuevo:\n", map { "  $_\n" } @$dif;
+			return 1;
+		}
+	}
 	return 0 if (! $do_apply || ! @{$plan->{actions}});
 	usage("apply: falta --confirm; no se ha aplicado nada") if (! $o{confirm});
 
-	my $state_dir = eval { support_dir($TOOL,'state',1) }; fail("directorio de estado: $@") if ($@);
-	open(my $lock,'>',"$state_dir/apply.lock") or fail("no se puede abrir $state_dir/apply.lock: $!");
-	flock($lock, LOCK_EX|LOCK_NB) or fail("hay otro cnm-control aplicando (bloqueo $state_dir/apply.lock)");
+	($state_dir,$lock) = apply_lock() if (! $lock);
+	# apply --plan: the plan is used once; it is removed before writing (step 7)
+	if ($saved) { my $e = remove_plan($saved_dir,$o{plan}); fail("apply --plan $o{plan}: $e; no se ha aplicado nada") if ($e); }
 	my $run = eval { new_run_dir($TOOL,'apply') }; fail("directorio de la ejecucion: $@") if ($@);
-	write_json("$run/plan.json", { origin=>$origin, cid=>$CID, actions=>public_actions($plan), warnings=>$plan->{warnings} });
+	write_json("$run/plan.json", { origin=>$origin, cid=>$CID, actions=>public_actions($plan), warnings=>$plan->{warnings},
+										($saved ? (saved_plan=>$o{plan}, plan_hash=>$saved->{plan_hash}) : ()) });
 
 	# The engine writes to standard output: during apply it goes to the run directory
 	my $t0 = time();
@@ -329,7 +398,8 @@ my ($do_apply)=@_;
 	# Audit: one row in qactions, atype 24 (CNMControl::Audit). The apply is done: a failure
 	# here is a warning
 	my $ae = audit_write($ctx->{dbh}, audit_row(plan=>$plan, ok=>$ok, errors=>$e, pending=>scalar(@{$plan2->{actions}}), run=>$run,
-								origin=>$origin, user=>($ENV{SUDO_USER} || scalar(getpwuid($<)) || "uid $<"), t0=>$t0, t1=>time()));
+								origin=>$origin, user=>($ENV{SUDO_USER} || scalar(getpwuid($<)) || "uid $<"), t0=>$t0, t1=>time(),
+								saved_plan=>($saved ? $o{plan} : undef)));
 	push @{$ctx->{apply_warnings}}, "no se ha registrado la auditoria en qactions: $ae" if ($ae);
 	my $result = { applied=>($ok?JSON::true:JSON::false), apply_errors=>$e, apply_warnings=>($ctx->{apply_warnings}||[]),
 						pending=>public_actions($plan2), check_errors=>[ @{$plan2->{errors}}, @{$plan2->{derived}} ], run_dir=>$run };
@@ -343,14 +413,50 @@ my ($do_apply)=@_;
 	return $ok ? 0 : 1;
 }
 
-# Actions as they are written (--json, plan.json, result.json): without the resource, and
-# without the value of the SNMP community, before or after (the apply keeps it in memory)
-sub public_actions {
-my $p=shift;
-	return [ map { my %a=%$_; delete $a{resource};
-						if ($a{changes} && $a{changes}{community}) { $a{changes} = { %{$a{changes}}, community=>['****','****'] }; }
-						\%a } @{$p->{actions}} ];
+#----------------------------------------------------------------------------
+# apply.lock: one apply at a time (flock, without waiting)
+#----------------------------------------------------------------------------
+sub apply_lock {
+	my $state_dir = eval { support_dir($TOOL,'state',1) }; fail("directorio de estado: $@") if ($@);
+	open(my $lock,'>',"$state_dir/apply.lock") or fail("no se puede abrir $state_dir/apply.lock: $!");
+	flock($lock, LOCK_EX|LOCK_NB) or fail("hay otro cnm-control aplicando (bloqueo $state_dir/apply.lock)");
+	return ($state_dir,$lock);
 }
+
+#----------------------------------------------------------------------------
+# saved_plans($create) -> directory of the saved plans, after removing the expired ones.
+# Without $create, nothing is created; a problem is a warning (plan and apply without
+# --save or --plan go on). With $create (plan --save), it is an error.
+#----------------------------------------------------------------------------
+sub saved_plans {
+my ($create)=@_;
+	my $state = eval { support_dir($TOOL,'state',$create) };
+	if ($@) { fail("directorio de estado: $@") if ($create); print STDERR "AVISO  planes guardados: $@"; return ''; }
+	my ($dir,$e) = plans_dir($state,$create);
+	if ($e) { fail("planes guardados: $e") if ($create || defined $o{plan}); print STDERR "AVISO  planes guardados: $e\n"; return ''; }
+	return $dir if (! -d $dir);
+	my ($done,$errs) = purge_expired($dir,time());
+	print STDERR "AVISO  planes guardados: $_\n" foreach (@$errs);
+	return $dir;
+}
+
+#----------------------------------------------------------------------------
+# list plans: the saved plans that have not expired
+#----------------------------------------------------------------------------
+sub list_saved_plans {
+	my $dir = saved_plans(0);
+	my $l = ($dir && -d $dir) ? list_plans($dir) : [];
+	if (! @$l) { print "No hay planes guardados\n"; return 0; }
+	printf("%-23s %-16s %-16s %-8s %-8s %s\n", 'plan', 'creado', 'caduca', 'cid', 'acciones', 'origen');
+	foreach my $p (@$l) {
+		if ($p->{error}) { printf("%-23s NO VALIDO: %s\n", $p->{id}, $p->{error}); next; }
+		printf("%-23s %-16s %-16s %-8s %-8s %s\n", $p->{id}, strftime('%d-%m-%Y %H:%M', localtime($p->{created})),
+				strftime('%d-%m-%Y %H:%M', localtime($p->{expires})), $p->{cid}, $p->{actions}, $p->{origin});
+	}
+	return 0;
+}
+
+# public_actions: CNMControl::SavedPlan (the saved plan writes the same actions)
 
 sub write_json {
 my ($path,$data)=@_;
@@ -360,13 +466,17 @@ my ($path,$data)=@_;
 }
 
 sub output {
-my ($plan,$origin,$phase)=@_;
+my ($plan,$origin,$phase,$extra)=@_;
 	if ($o{json}) {
-		print JSON->new->canonical(1)->pretty->encode({ phase=>$phase, origin=>$origin, cid=>$CID, no_assistant=>($o{'no-assistant'} ? JSON::true : JSON::false),
+		print JSON->new->canonical(1)->pretty->encode({ %{$extra||{}}, phase=>$phase, origin=>$origin, cid=>$CID, no_assistant=>($o{'no-assistant'} ? JSON::true : JSON::false),
 			actions=>public_actions($plan), errors=>$plan->{errors}, derived_errors=>$plan->{derived},
 			blocked=>(blocked($plan)?JSON::true:JSON::false), warnings=>$plan->{warnings}, summary=>summary($plan) });
 	}
-	else { print "PLAN - $origin - cid=$CID".($o{'no-assistant'} ? ' - sin asistente' : '')."\n", plan_text($plan,$o{verbose}); }
+	else {
+		print "PLAN - $origin - cid=$CID".($o{'no-assistant'} ? ' - sin asistente' : '')."\n", plan_text($plan,$o{verbose});
+		print "PLAN GUARDADO $extra->{saved_plan}{id} (caduca ".strftime('%d-%m-%Y %H:%M', localtime($extra->{saved_plan}{expires})).")\n" if ($extra && $extra->{saved_plan});
+		print "PLAN NO GUARDADO: $extra->{not_saved}\n" if ($extra && $extra->{not_saved});
+	}
 }
 
 #----------------------------------------------------------------------------
@@ -415,9 +525,10 @@ sub list_profiles {
 
 sub cmd_list {
 my ($what)=@_;
-	usage("list: views | viewtypes | users | subtypes | fields | types | profiles") if (! defined $what);
-	usage("list: views | viewtypes | users | subtypes | fields | types | profiles") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles)$/);
+	usage("list: views | viewtypes | users | subtypes | fields | types | profiles | plans") if (! defined $what);
+	usage("list: views | viewtypes | users | subtypes | fields | types | profiles | plans") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans)$/);
 	return list_profiles() if ($what eq 'profiles');
+	return list_saved_plans() if ($what eq 'plans');
 	my $ctx = context(); my $dbh=$ctx->{dbh};
 	my @rows=(); my @head=();
 	if ($what eq 'views') {

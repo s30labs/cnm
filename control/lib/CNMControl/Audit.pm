@@ -20,7 +20,7 @@ use Exporter;
 use vars qw(@ISA @EXPORT_OK $VERSION);
 @ISA = qw(Exporter);
 @EXPORT_OK = qw(audit_row audit_write);
-$VERSION='0.10';
+$VERSION='0.11';
 
 # The same value as ATYPE_CNM_CONTROL in crawler/bin/ATypes.pm (checked by t/CTL_audit.t
 # where ATypes.pm is available)
@@ -34,6 +34,7 @@ use constant STAT_END => 3;
 #  errors  [ apply errors ], pending (actions still pending in the check)
 #  run     run directory (its base name makes the name unique: PRIMARY KEY (name))
 #  origin, user, t0, t1
+#  saved_plan  identifier of the saved plan (apply --plan), or undef
 #----------------------------------------------------------------------------
 sub audit_row {
 my (%a)=@_;
@@ -54,7 +55,7 @@ my (%a)=@_;
 		descr      => (length($descr) > 255) ? substr($descr,0,251).' ...' : $descr,
 		action     => 'cnm-control',
 		atype      => ATYPE_CNM_CONTROL,
-		params     => "run=$a{run};origin=$a{origin}",
+		params     => "run=$a{run};origin=$a{origin}".((defined $a{saved_plan}) ? ";plan=$a{saved_plan}" : ''),
 		auser      => substr($a{user},0,50),
 		date_store => $a{t0}, date_start => $a{t0}, date_end => $a{t1},
 		status     => STAT_END,
