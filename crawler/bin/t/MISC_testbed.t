@@ -202,9 +202,19 @@ is_deeply([map { $_->[1] } @{Testbed::Agent::table_rows({ %$cd, mode=>'complete'
 
 #--- Battery ------------------------------------------------------------------------
 my @CS = cases();
-is(scalar(@CS), 12, 'battery: 12 casos');
-is_deeply([map { $_->{id} } @CS], [1..12], 'battery: numerados del 1 al 12');
-is_deeply([map { $_->{id} } @{(select_cases(''))[0]}], [1..10,12], 'select_cases: por defecto, sin el exploratorio');
+is(scalar(@CS), 13, 'battery: 13 casos');
+is_deeply([map { $_->{id} } @CS], [1..13], 'battery: numerados del 1 al 13');
+is_deeply([map { $_->{id} } @{(select_cases(''))[0]}], [1..10,12,13], 'select_cases: por defecto, sin el exploratorio');
+# reorder-parallel (REG-CNM-Deuda 4.145): lo mismo que reorder, con dos provisiones a la vez
+{
+	my ($r7)  = grep { $_->{id} == 7 }  @CS;
+	my ($r13) = grep { $_->{id} == 13 } @CS;
+	is($r13->{name}, 'reorder-parallel', 'battery: el caso 13 es reorder-parallel');
+	is($r13->{parallel}, 2, 'reorder-parallel: dos provisiones a la vez');
+	is_deeply([ map { $r13->{$_} } qw(remap_check rrd_follow notice) ], [ map { $r7->{$_} } qw(remap_check rrd_follow notice) ], 'reorder-parallel: se evalua como reorder');
+	is_deeply($r13->{scenario}, $r7->{scenario}, 'reorder-parallel: el mismo escenario que reorder');
+	ok(! $r7->{parallel}, 'reorder sigue siendo una sola provision');
+}
 is_deeply([map { $_->{id} } @{(select_cases('11'))[0]}], [11], 'select_cases: el exploratorio, si se pide');
 ok(! grep({ Testbed::Agent::check_scenario($_->{scenario}) ne '' } @CS), 'battery: todos los escenarios son validos para el agente');
 my ($sel,$se) = select_cases('reorder,4');

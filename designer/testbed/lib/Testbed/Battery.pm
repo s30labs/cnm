@@ -31,10 +31,14 @@
 #	    (REG-CNM-Deuda 4.136): con PROV_GUARD a 1 se conservan su metrica y su c_label;
 #	    con 0 y 2 la metrica se borra, como siempre. La azul la pone el crawler: cnm-testbed
 #	    quita la fila del agente, espera a la azul y la vuelve a poner antes de provisionar.
+#	  - en el caso reorder-parallel, lo mismo que en reorder con dos provisiones del equipo a
+#	    la vez (parallel), como las puede lanzar actionsd (REG-CNM-Deuda 4.145): si las dos
+#	    intercambian los RRD, el segundo intercambio deshace el primero y cada fichero
+#	    acaba en su iid. Con el bloqueo por equipo, la segunda espera a la primera.
 # Set Tab=3
 #####################################################################################################
 package Testbed::Battery;
-$VERSION='1.03';
+$VERSION='1.04';
 use strict;
 require Exporter;
 our @ISA = qw(Exporter);
@@ -93,6 +97,10 @@ my @CASES = (
 	{ id=>12, name=>'blue-present',  what=>'azul en la fila 3, que la lectura trae bien',
 	  scenario=>{ mode=>'complete' }, blue_row=>3,
 	  today=>{ rows=>[1..5] }, guard=>{ rows=>[1..5] }, notice=>NOTICE_BLUE_KEPT },
+	# reorder con dos provisiones a la vez (REG-CNM-Deuda 4.145): se espera lo mismo que en reorder
+	{ id=>13, name=>'reorder-parallel', what=>'reorder con dos provisiones del equipo a la vez',
+	  scenario=>{ mode=>'reorder' }, remap_check=>1, rrd_follow=>1, parallel=>2,
+	  today=>{ rows=>[1..5] }, guard=>{ rows=>[1..5] }, notice=>undef },
 );
 
 #----------------------------------------------------------------------------

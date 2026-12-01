@@ -77,6 +77,7 @@ use ProvisionLite::Retire qw(retire_metrics);
 use ProvisionLite::ProvGuard qw(guard_mode remap_enabled guard_decide valid_iids read_ok_mnames split_blues_read_ok
                                 GUARD_OFF GUARD_ON GUARD_WATCH);
 use ProvisionLite::RrdRemap qw(swap_plan rrd_swap rename2_supported);
+use ProvisionLite::DeviceLock qw(device_lock);
 use SupportDir qw(support_dir);
 use ProvisionLite::disk_mibhost;
 use ProvisionLite::traffic_mibii_if;
@@ -862,6 +863,7 @@ my $store_flag=1;
 	# -------------------------------------------------------------------------------------
 	my $cnt=0;
 	my $total_devices = scalar(@DEVICES);
+	my @BUSY=();	# Equipos que no se provisionan porque otra provision los tiene (REG-CNM-Deuda 4.145)
 	foreach my $device (@DEVICES) {
 		$cnt++;
 		my $ID_DEV=0;
@@ -1041,6 +1043,26 @@ my $store_flag=1;
 
 		}
 		else { $ID_DEV=$device->{'id_dev'} }
+		#--------------------------------------------------------------------------------
+		# Bloqueo por equipo (REG-CNM-Deuda 4.145; PROY-CNM-Provision-Concurrente 3.1).
+		# Dos provisiones del mismo equipo no se solapan: desde aqui (antes de la foto de
+		# la plantilla) hasta que se escribe la plantilla. La segunda espera, como mucho
+		# 120 s; si no, el equipo no se provisiona. $DEVLOCK es de este cuerpo del bucle:
+		# el bloqueo se suelta al acabar el equipo, por el final, por un next o por un die.
+		#--------------------------------------------------------------------------------
+		my $DEVLOCK = device_lock({ 'cid'=>$cid, 'id_dev'=>$ID_DEV,
+			'on_wait'=>sub { $self->log('info',"prov_do_set_device_metric::[INFO] ID_DEV=$ID_DEV ESPERA: otra provision del equipo en curso"); } });
+		if ($DEVLOCK->{'state'} eq 'busy') {
+			$self->log('warning',"prov_do_set_device_metric::[WARN] ID_DEV=$ID_DEV OCUPADO: $DEVLOCK->{'msg'}. No se provisiona");
+			push @BUSY, "$device->{'ip'} (ID_DEV=$ID_DEV)";
+			next;
+		}
+		elsif ($DEVLOCK->{'state'} ne 'ok') {
+			$self->log('warning',"prov_do_set_device_metric::[WARN] ID_DEV=$ID_DEV SIN BLOQUEO: $DEVLOCK->{'msg'}. Se provisiona sin bloqueo");
+		}
+		elsif ($DEVLOCK->{'waited'} > 0) {
+			$self->log('info',"prov_do_set_device_metric::[INFO] ID_DEV=$ID_DEV BLOQUEO tras esperar $DEVLOCK->{'waited'} s");
+		}
 
 		#--------------------------------------------------------------------------------
 		# Si no responde a snmp se eliminan dela plantilla las mmetricas snmp
@@ -1748,9 +1770,11 @@ print Dumper(\@TEMPLATE);
    $STORE->consolidate_work_tables($dbh);
 
 	
+	if (scalar @BUSY) {
+		$self->rcstr("[WARN] Equipo ocupado: otra provision en curso. No se ha provisionado: ".join(', ',@BUSY)."\n",0);
+	}
 	$self->rcstr("END\n",0);
-	$self->rc(0);
-			
+	$self->rc((scalar @BUSY) ? 1 : 0);
 }
 
 
