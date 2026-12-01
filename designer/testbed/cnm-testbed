@@ -981,8 +981,18 @@ my ($st,$dev,$base,$c,$mode,$remap)=@_;
 	my $id = $st->{'id_dev'};
 	# 1. Punto de partida: escenario completo, sin azules y foto "base"
 	write_scenario({ mode=>'complete', rows=>$st->{'rows'}, cut_at=>2, drop=>[], delay=>0 });
-	base_without_blues($id, $base);
-	wait_testbed_rrds($id) if ($c->{'rrd_follow'});
+	# Las azules del caso anterior pueden llegar tambien mientras se esperan los RRD: se
+	# miran otra vez justo antes del caso. Si solo son de la tabla, se espera y se vuelve a
+	# "base" (hasta 3 veces); si hay otras, o siguen, se para.
+	foreach my $try (1..3) {
+		base_without_blues($id, $base);
+		wait_testbed_rrds($id) if ($c->{'rrd_follow'});
+		my $blue = blue_alerts($id);
+		last if (! @$blue);
+		my (undef,$other) = split_blues([ map { $_->[0] } @$blue ]);
+		die "hay alertas azules en el equipo: ".blue_text($blue)."\n" if ((@$other) || ($try == 3));
+		step("  azules de la tabla de prueba justo antes del caso (".blue_text($blue)."): se espera y se vuelve a \"base\"");
+	}
 	# 2. Escenario del caso (blue-present: antes, la fila en azul)
 	raise_blue($st,$id,$c->{'blue_row'}) if ($c->{'blue_row'});
 	write_scenario($c->{'scenario'});
