@@ -125,12 +125,15 @@ ESCENARIOS DE LA TABLA (agent)
 BATERIA (battery)
   Para cada valor de PROV_GUARD (--guard, por defecto 0,2,1) y cada caso (--case, por
   numero o nombre; por defecto todos): vuelve a la foto "base", pone el escenario,
-  escribe PROV_GUARD en $FILE_CONF, provisiona (plite -r ID -t 0), deja $FILE_CONF como
-  estaba (tambien si falla o se interrumpe), hace la foto y la compara con lo esperado.
+  escribe PROV_GUARD en $FILE_CONF, provisiona (plite -r ID -t 0; en reorder-parallel,
+  dos a la vez), deja $FILE_CONF como estaba (tambien si falla o se interrumpe), hace la
+  foto y la compara con lo esperado.
   Al terminar vuelve a "base". Resultado en runs/FECHA-session/battery-FECHA/.
   Antes de cada caso mira las alertas azules del equipo (cualquier contador): la provision
   borraria esas metricas. Si solo son de la tabla de prueba (el crawler la leyo durante un
-  corte), espera hasta 400 s a que el crawler las quite; si hay otras, se detiene.
+  corte), espera hasta 400 s a que el crawler las quite; si hay otras, se detiene. Las
+  mira otra vez despues de volver a "base", porque pueden llegar tarde: si son de la
+  tabla, espera y vuelve a "base" una vez mas.
   PROV_GUARD: 0 lo de siempre; 1 la salvaguarda actua; 2 observacion (avisa en qactions
   y hace lo de siempre). Con 0 y 2 se espera lo mismo en la plantilla.
   PROV_REMAP_BY_LABEL no se toca: el caso reorder espera segun el valor que tenga.
@@ -249,6 +252,33 @@ my ($id,@args)=@_;
 	my $log = "$RUN/log/plite-".strftime('%Y%m%d-%H%M%S',localtime()).".log";
 	my $rc = run_cmd("$PLITE -r $id @args", $log, $PLITE, '-r', $id, @args);
 	die "plite ha devuelto $rc; ver $log\n" if ($rc != 0);
+}
+
+# Varias provisiones del mismo equipo a la vez, como las puede lanzar actionsd
+# (REG-CNM-Deuda 4.145). Cada una con su log; falla si alguna no devuelve 0.
+sub plite_parallel {
+my ($id,$n,@args)=@_;
+	my $stamp = strftime('%Y%m%d-%H%M%S',localtime());
+	my %log=();
+	foreach my $k (1..$n) {
+		my $log = "$RUN/log/plite-$stamp-$k.log";
+		step("  \$ $PLITE -r $id @args   (a la vez, $k de $n; salida en $log)");
+		next if ($DRY);
+		my $pid = fork();
+		die "fork: $!\n" if (! defined $pid);
+		if ($pid == 0) {
+			open(STDOUT,'>>',$log); open(STDERR,'>&',\*STDOUT);
+			exec($PLITE,'-r',$id,@args) or exit 127;
+		}
+		$log{$pid}=$log;
+	}
+	my @bad=();
+	foreach my $pid (sort keys %log) {
+		waitpid($pid,0);
+		my $rc = $? >> 8;
+		push @bad, "$log{$pid} ($rc)" if ($rc != 0);
+	}
+	die "plite ha devuelto error: ".join(', ',@bad)."\n" if (@bad);
 }
 
 sub monitor_key { my $subtype=shift; return "s_$subtype-".substr(md5_hex("cnm-testbed $subtype"),0,8); }
@@ -926,16 +956,32 @@ my ($st,$id,$row)=@_;
 	}
 }
 
+# Punto de partida de cada caso: "base" y sin azules. Las azules de la tabla de prueba
+# pueden llegar despues de wait_testbed_blues: el crawler leyo la tabla durante el corte del
+# caso anterior y notificationsd las escribe mas tarde. Si aparecen al volver a "base" y son
+# solo de la tabla, se espera a que el crawler las quite y se vuelve a "base" (una vez); si
+# hay otras, o siguen, se para.
+sub base_without_blues {
+my ($id,$base)=@_;
+	wait_testbed_blues($id);
+	die "no se puede volver a la foto base\n" if (restore_base($id, $base) != 0);
+	my $blue = blue_alerts($id);
+	return if (! @$blue);
+	my ($mine,$other) = split_blues([ map { $_->[0] } @$blue ]);
+	die "hay alertas azules en el equipo: ".blue_text($blue)."\n" if (@$other);
+	step("  azules de la tabla de prueba al volver a \"base\" (".blue_text($blue)."): se espera y se vuelve a \"base\"");
+	wait_testbed_blues($id);
+	die "no se puede volver a la foto base\n" if (restore_base($id, $base) != 0);
+	$blue = blue_alerts($id);
+	die "hay alertas azules en el equipo: ".blue_text($blue)."\n" if (@$blue);
+}
+
 sub run_case {
 my ($st,$dev,$base,$c,$mode,$remap)=@_;
 	my $id = $st->{'id_dev'};
 	# 1. Punto de partida: escenario completo, sin azules y foto "base"
 	write_scenario({ mode=>'complete', rows=>$st->{'rows'}, cut_at=>2, drop=>[], delay=>0 });
-	wait_testbed_blues($id);
-	my $rrc = restore_base($id, $base);
-	die "no se puede volver a la foto base\n" if ($rrc != 0);
-	my $blue = blue_alerts($id);
-	die "hay alertas azules en el equipo: ".blue_text($blue)."\n" if (@$blue);
+	base_without_blues($id, $base);
 	wait_testbed_rrds($id) if ($c->{'rrd_follow'});
 	# 2. Escenario del caso (blue-present: antes, la fila en azul)
 	raise_blue($st,$id,$c->{'blue_row'}) if ($c->{'blue_row'});
@@ -947,7 +993,11 @@ my ($st,$dev,$base,$c,$mode,$remap)=@_;
 	guard_set($mode);
 	step("  $FILE_CONF: PROV_GUARD = $mode");
 	my $err = '';
-	eval { plite($id, '-t', 0, ($c->{'force'} ? ('-F') : ())); };
+	my @pargs = ('-t', 0, ($c->{'force'} ? ('-F') : ()));
+	eval {
+		if ($c->{'parallel'}) { plite_parallel($id, $c->{'parallel'}, @pargs); }
+		else { plite($id, @pargs); }
+	};
 	$err = $@ if ($@);
 	guard_restore();
 	step("  $FILE_CONF como estaba");
@@ -991,7 +1041,8 @@ sub cmd_battery {
 							: "ucd_cpu_usage ".($x->{'ucd'} ? 'se queda' : 'se pierde');
 				my $n = ($m eq '0') ? 'sin avisos' : ((defined $c->{'notice'}) ? "aviso \"$c->{'notice'}\"" : 'sin avisos');
 				printf("  PROV_GUARD %s  %2d %-14s %s%s; se espera: %s, %s\n", $m, $c->{'id'}, $c->{'name'}, scenario_line($c->{'scenario'}),
-					($c->{'force'} ? ' -F' : '').($c->{'restart'} ? ' (reinicio de snmpd)' : ''), $want, $n);
+					($c->{'force'} ? ' -F' : '').($c->{'restart'} ? ' (reinicio de snmpd)' : '')
+					.($c->{'parallel'} ? " ($c->{'parallel'} provisiones a la vez)" : ''), $want, $n);
 			}
 		}
 		return 0;
