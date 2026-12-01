@@ -21,6 +21,7 @@ use Schedule::Cron;
 use LWP::Simple;
 use ProvisionLite;
 use ProvisionLite::AuditLoop;
+use Crawler::Actions::Coalesce qw(coalesce_plan);
 use Crawler::Transport;
 use Audit;
 use Stdout;
@@ -1222,6 +1223,10 @@ my ($self,$dbh)=@_;
 
 #SELECT q.id_qactions,q.name,q.descr,q.action,q.atype,q.cmd,q.task,IFNULL(a.name,'') FROM qactions q LEFT JOIN cfg_monitor_apps a ON (a.aname=q.task) WHERE (q.task='custom_072d101d' or q.task='setmetric');
 
+	# Provisiones repetidas en la cola: se ejecuta una (REG-CNM-Deuda 4.145, S2). Antes del
+	# LIMIT, para que las repetidas no ocupen los huecos.
+	$self->coalesce_setmetric($dbh,$TNOW);
+
 	my $num_cpus=$self->num_cpus();
 
 	$sql='SELECT q.id_qactions,q.name,q.descr,q.action,q.atype,q.cmd,q.params,q.format,q.task,q.id_proxy,IFNULL(a.name,"") FROM qactions q LEFT JOIN cfg_monitor_apps a ON (a.aname=q.task) WHERE status in ('.STAT_READY.") and date_start<=$TNOW LIMIT $num_cpus";
@@ -1684,6 +1689,43 @@ my ($self,$dbh,$id_qactions,$rc,$rcstr)=@_;
 	$self->log('info',"_end_action:: id_qactions=$id_qactions CLOSE DB (rx=$rx)");
 }
 
+
+#----------------------------------------------------------------------------
+# coalesce_setmetric
+# Agrupa las provisiones (setmetric en modo 0) que esperan en la cola con los mismos
+# parametros: se queda la mas antigua y las demas se dan por terminadas, agrupadas en ella
+# (REG-CNM-Deuda 4.145; PROY-CNM-Provision-Concurrente 3.2). Las reglas, en
+# Crawler::Actions::Coalesce. Solo mira las que esperan (status=0): nunca agrupa con una
+# en curso. El UPDATE lleva status=0 para no pisar una que haya cambiado entretanto.
+# Devuelve el numero de acciones agrupadas.
+#----------------------------------------------------------------------------
+sub coalesce_setmetric  {
+my ($self,$dbh,$tnow)=@_;
+
+	my $store=$self->store();
+	my $sql='SELECT id_qactions,task,action,cmd,format,id_proxy,params FROM qactions WHERE status='.STAT_READY." AND task='setmetric' AND date_start<=$tnow ORDER BY id_qactions";
+	my $rres=$store->get_from_db_cmd($dbh,$sql,'');
+	return 0 if ((! defined $rres) || (ref($rres) ne 'ARRAY'));
+
+	my @rows = map { { 'id_qactions'=>$_->[0], 'task'=>$_->[1], 'action'=>$_->[2], 'cmd'=>$_->[3], 'format'=>$_->[4], 'id_proxy'=>$_->[5], 'params'=>$_->[6] } } @$rres;
+	my $plan = coalesce_plan(\@rows);
+	my $total=0;
+	foreach my $g (@$plan) {
+		my $keep=$g->{'keep'};
+		my $ids=join(',', @{$g->{'merged'}});
+		my $t=time;
+		my %d=( 'status'=>STAT_END, 'rc'=>0, 'rcstr'=>"Agrupada en la accion $keep: la provision se hace una sola vez (REG-CNM-Deuda 4.145)", 'date_start'=>$t, 'date_end'=>$t );
+		my $rv=$store->update_db($dbh,'qactions',\%d,'id_qactions IN ('.$ids.') AND status='.STAT_READY);
+		if ($libSQL::err) {
+			$self->log('warning',"coalesce_setmetric::[WARN] ERROR AL AGRUPAR EN $keep ($ids): ($libSQL::err) $libSQL::errstr");
+			next;
+		}
+		# rv: filas cambiadas; puede ser menos que las del plan si alguna empezo entretanto
+		$total += ((defined $rv) && ($rv =~ /^\d+$/)) ? $rv : 0;
+		$self->log('info',"coalesce_setmetric::[INFO] AGRUPADAS EN $keep: $ids (rv=$rv)");
+	}
+	return $total;
+}
 
 #----------------------------------------------------------------------------
 # set_run_status
