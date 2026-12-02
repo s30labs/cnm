@@ -22,6 +22,7 @@ use LWP::Simple;
 use ProvisionLite;
 use ProvisionLite::AuditLoop;
 use Crawler::Actions::Coalesce qw(coalesce_plan);
+use Crawler::Actions::Robust qw(pid_alive lost_actions action_result one_line);
 use Crawler::Transport;
 use Audit;
 use Stdout;
@@ -461,15 +462,23 @@ my ($self,$lapse,$range)=@_;
 		$self->sanity_check($TNOW,$range,$sanity_lapse);
      	$self->time_ref($TNOW);
 
-      my $child=fork;
-      if ($child==0) {
+      # log_pull in a child. If fork fails, this pass goes without it; the child always ends
+      # with exit, even if something dies (REG-CNM-Deuda 4.148, b and j)
+      my $child=$self->_fork();
+      if (! defined $child) {
+         $self->log('warning',"do_task::[WARN] fork de log_pull: $! (REG-CNM-Deuda 4.148)");
+      }
+      elsif ($child==0) {
+         $dbh->{InactiveDestroy}=1 if (ref($dbh));
+         eval {
+            my $child_dbh=$store->fork_db($dbh);
+            $self->dbh($child_dbh);
+            $store->dbh($child_dbh);
 
-         my $child_dbh=$store->fork_db($dbh);
-         $self->dbh($child_dbh);
-         $store->dbh($child_dbh);
-
-         $self->log_pull($child_dbh);
-         $store->close_db($child_dbh);
+            $self->log_pull($child_dbh);
+            $store->close_db($child_dbh);
+         };
+         if ($@) { $self->log('warning',"do_task::[WARN] log_pull: ".one_line($@,400)); }
          exit;
       }
 		
@@ -490,6 +499,10 @@ my ($self,$lapse,$range)=@_;
 				$self->register_devices($dbh);
 
 				$self->task2action($dbh,undef);
+
+				# Actions in status 1 whose process no longer exists (REG-CNM-Deuda 4.148, a).
+				# Only actionsd does it: notificationsd and actions also call actions_manager.
+				$self->reap_lost_actions($dbh);
 
 				$self->actions_manager($dbh);
 
@@ -1229,7 +1242,7 @@ my ($self,$dbh)=@_;
 
 	my $num_cpus=$self->num_cpus();
 
-	$sql='SELECT q.id_qactions,q.name,q.descr,q.action,q.atype,q.cmd,q.params,q.format,q.task,q.id_proxy,IFNULL(a.name,"") FROM qactions q LEFT JOIN cfg_monitor_apps a ON (a.aname=q.task) WHERE status in ('.STAT_READY.") and date_start<=$TNOW LIMIT $num_cpus";
+	$sql='SELECT q.id_qactions,q.name,q.descr,q.action,q.atype,q.cmd,q.params,q.format,q.task,q.id_proxy,IFNULL(a.name,"") FROM qactions q LEFT JOIN cfg_monitor_apps a ON (a.aname=q.task) WHERE status in ('.STAT_READY.") and date_start<=$TNOW ORDER BY q.date_start, q.id_qactions LIMIT $num_cpus";
 	$rres=$store->get_from_db_cmd($dbh,$sql,'');
 
 
@@ -1242,119 +1255,225 @@ my ($self,$dbh)=@_;
 	my $lastcmd = $store->lastcmd();
 	$self->log('debug',"actions_manager::[DEBUG] Busco acciones con date<=$TNOW (SQL=$lastcmd)");
 
+	# Each action (REG-CNM-Deuda 4.148):
+	# - it is taken only if this process changes it from status 0 to 1 (c): notificationsd and
+	#   actions also call actions_manager;
+	# - an error before the fork closes it with rc 1 and the loop goes on (a);
+	# - if fork fails, it goes back to status 0 and this pass ends (b);
+	# - every child ends with exit, even if something dies (j);
+	# - an internal action always ends with a rc (f), and does not compute the path of the
+	#   results, which only the external ones use (i).
 	foreach my $l (@$rres) {
 
+		my %dbdata=( 'id_qactions'=>$l->[0], 'name'=>$l->[1], 'descr'=>$l->[2], 'action'=>$l->[3], 'atype'=>$l->[4], 'cmd'=>$l->[5], 'params'=>$l->[6], 'format'=>$l->[7], 'task'=>$l->[8], 'id_proxy'=>$l->[9], 'app_name'=>$l->[10] );
 
-#		eval {
+		$self->log('info',"actions_manager::[INFO] ACTION ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ACTION=$dbdata{action} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} PARAMS=$dbdata{params} FORMAT=$dbdata{format} TASK=$dbdata{task} ID_PROXY=$dbdata{id_proxy} app_name=$dbdata{app_name}");
 
-			my %dbdata=( 'id_qactions'=>$l->[0], 'name'=>$l->[1], 'descr'=>$l->[2], 'action'=>$l->[3], 'atype'=>$l->[4], 'cmd'=>$l->[5], 'params'=>$l->[6], 'format'=>$l->[7], 'task'=>$l->[8], 'id_proxy'=>$l->[9], 'app_name'=>$l->[10] );
+		if (! $self->set_run_status($dbh,$dbdata{'id_qactions'})) {
+			$self->log('info',"actions_manager::[INFO] ACTION ID=$dbdata{id_qactions} ya no esta en cola (la ha tomado otro proceso o ha cambiado): no se lanza");
+			next;
+		}
 
-			$self->log('info',"actions_manager::[INFO] ACTION ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ACTION=$dbdata{action} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} PARAMS=$dbdata{params} FORMAT=$dbdata{format} TASK=$dbdata{task} ID_PROXY=$dbdata{id_proxy} app_name=$dbdata{app_name}");
-
-			$self->set_run_status($dbh,$dbdata{'id_qactions'});
-		
-      	#-------------------------------------------------------------------------------
-			my ($rc,$rcstr)=(undef,undef);
-		
-			$self->action_descr($dbdata{descr});
-	     	my $r=$self->_params2cmd($dbh,$dbdata{task},$dbdata{params},\%GLOBALP);
-			my $script=$dbdata{'cmd'};
-			my $params=$r->{'args'};
-  			my $f=$self->_get_results_filepath(\%dbdata);
-
-			my $tag=$dbdata{action};
-									
-			# -------------------------------------------------------------	
-			# 1. ACCIONES INTERNAS
-			# -------------------------------------------------------------	
-			if (exists $ACTION_CODE_INTERNAL{$dbdata{'task'}}) {
-
-            $dbdata{'file'}=$f;
-
-            my $child=fork;
-            if ($child==0) {
-
-               my $child_dbh=$store->fork_db($dbh);
-               $prov->dbh($child_dbh);
-               $store->dbh($child_dbh);
-
-               eval {
-                  ($rc,$rcstr) = &{$ACTION_CODE_INTERNAL{$dbdata{'task'}}}($self,$prov,$child_dbh,$store,\%dbdata);
-               };
-               if ($@) {
-                   $self->log('warning',"actions_manager::[WARN] [$tag] ERROR EN TASK $dbdata{'task'} ($@)");
-               }
-
-					$self->log('info',"actions_manager::[**FML**] ***END INTERNAL PID=$$*** [$tag] TASK=$dbdata{'task'} rc=$rc rcstr=$rcstr");
-               $self->_end_action($child_dbh,$dbdata{'id_qactions'},$rc,$rcstr);
-               #$store->close_db($dbh);
-               exit;
-            }
-
-				$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
-
-            $self->log('info',"actions_manager::[INFO] ***START INTERNAL PID=$child*** [$tag] TASK=$dbdata{task} ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} PARAMS=$dbdata{params} FORMAT=$dbdata{format} FILE=$f");
-
-			}
-
-			# -------------------------------------------------------------	
-			# ACCIONES EXTERNAS
-			# -------------------------------------------------------------	
-			else {
-
-				# Prepara el comando a ejecutar 
-				# 1. Con las credenciales que requiera
-				# 2. Segun el tipo de proxy
-				# 3. Expande las IPs en caso de que sea necesarip 
-				#my $vcmd = $self->_preparecmd($dbh,$dbdata{'action'},$dbdata{'task'},$script,$params);
-
-				# -------------------------------------------------------------	
-				# 2. EXTERNA (daemon) 
-				# -------------------------------------------------------------	
-			   if ($self->role() eq 'daemon') {
-
-	            my $child=fork;
-  		         if ($child==0) {
-
-     		        	my $child_dbh=$store->fork_db($dbh);
-						$res=$self->_start_external_cmd($script,$params,\%dbdata,$f,$tag,$child_dbh);
-						$self->log('info',"actions_manager::[**FML**] ***END EXTERNAL PID=$$*** [$tag] TASK=$dbdata{'task'} res=$res");
-						exit;
-					}
-
-					$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
-
-	            $self->log('info',"actions_manager::[INFO] ***START EXTERNAL PID=$child*** [$tag] TASK=$dbdata{task} ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
-
-           	}
-				# -------------------------------------------------------------	
-				# 3. EXTERNA (comando) 
-				# -------------------------------------------------------------	
-				else {
-					my $child=fork;
-
-               if ($child==0) {
-
-				      open(STDOUT,">/dev/null");
-      				open(STDERR,">&STDOUT");
-
-						my $child_dbh=$store->fork_db($dbh);
-						$res=$self->_start_external_cmd($script,$params,\%dbdata,$f,$tag,$child_dbh);
-						$self->log('info',"actions_manager::[**FML**] ***END EXTERNAL PID=$$*** [$tag] TASK=$dbdata{'task'} res=$res");
-						exit;
-					}
-	
-					$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
-
-               $self->log('info',"actions_manager::[INFO] ***START EXTERNAL PID=$child*** [$tag] TASK=$dbdata{task} ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
-					return $f;
-				}
-			} #else
-		
-#     	};
-#     	if ($@) {  $self->log('warning',"actions_manager::[WARN] ***ERROR** ($@)"); }
-
+		my $ret;
+		my $stop=0;
+		eval {
+			($ret,$stop) = $self->_launch_action($dbh,\%dbdata,\%GLOBALP,$prov,$store);
+		};
+		if ($@) {
+			my $e=one_line($@,400);
+			$self->log('warning',"actions_manager::[WARN] ACTION ID=$dbdata{id_qactions} no se ha podido lanzar: $e");
+			$self->close_action($dbh,$dbdata{'id_qactions'},1,"[ERROR] No se ha podido lanzar la accion: $e (REG-CNM-Deuda 4.148)",$$);
+			next;
+		}
+		return $ret if (defined $ret);
+		last if ($stop);
 	}
+	return '';
+
+}
+
+
+#----------------------------------------------------------------------------
+# _launch_action($dbh,\%dbdata,\%GLOBALP,$prov,$store) -> ($ret,$stop)
+#	Launches one action that is already in status 1 (set_run_status). The body of the old
+#	loop of actions_manager, with REG-CNM-Deuda 4.148 b, f, i and j.
+#	$ret: what actions_manager returns (the external one of the role cmd, as before).
+#	$stop: 1 if fork failed (the action goes back to status 0 and this pass ends).
+#	A die here (before the fork) is handled by actions_manager.
+#----------------------------------------------------------------------------
+sub _launch_action {
+my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
+
+	my %dbdata=%$dbdata;
+	my ($rc,$rcstr)=(undef,undef);
+	my $res='';
+
+	$self->action_descr($dbdata{descr});
+	my $r=$self->_params2cmd($dbh,$dbdata{task},$dbdata{params},$GLOBALP);
+	my $script=$dbdata{'cmd'};
+	my $params=$r->{'args'};
+	my $tag=$dbdata{action};
+	my $internal=$self->internal_actions();
+
+	# -------------------------------------------------------------
+	# 1. ACCIONES INTERNAS
+	# Sin ruta de resultados: no la usan (REG-CNM-Deuda 4.148, i)
+	# -------------------------------------------------------------
+	if (exists $internal->{$dbdata{'task'}}) {
+
+		my $f='';
+		$dbdata{'file'}=$f;
+		$self->url_info('');
+
+		my $child=$self->_fork();
+		if (! defined $child) { return (undef, $self->_fork_failed($dbh,\%dbdata)); }
+		if ($child==0) {
+
+			$dbh->{InactiveDestroy}=1 if (ref($dbh));
+			eval {
+				my $child_dbh=$store->fork_db($dbh);
+				$prov->dbh($child_dbh);
+				$store->dbh($child_dbh);
+
+				eval {
+					($rc,$rcstr) = &{$internal->{$dbdata{'task'}}}($self,$prov,$child_dbh,$store,\%dbdata);
+				};
+				my $err=$@;
+				if ($err) {
+					$self->log('warning',"actions_manager::[WARN] [$tag] ERROR EN TASK $dbdata{'task'} (".one_line($err,400).")");
+				}
+				($rc,$rcstr) = action_result($rc,$rcstr,$err);
+
+				$self->log('info',"actions_manager::[**FML**] ***END INTERNAL PID=$$*** [$tag] TASK=$dbdata{'task'} rc=$rc rcstr=$rcstr");
+				$self->_end_action($child_dbh,$dbdata{'id_qactions'},$rc,$rcstr);
+			};
+			if ($@) { $self->log('warning',"actions_manager::[WARN] [$tag] hijo de la accion $dbdata{id_qactions}: ".one_line($@,400)); }
+			exit;
+		}
+
+		$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
+
+		$self->log('info',"actions_manager::[INFO] ***START INTERNAL PID=$child*** [$tag] TASK=$dbdata{task} ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} PARAMS=$dbdata{params} FORMAT=$dbdata{format} FILE=$f");
+		return (undef,0);
+	}
+
+	# -------------------------------------------------------------
+	# ACCIONES EXTERNAS
+	# -------------------------------------------------------------
+	my $f=$self->_get_results_filepath(\%dbdata);
+
+	# -------------------------------------------------------------
+	# 2. EXTERNA (daemon)
+	# -------------------------------------------------------------
+	if ($self->role() eq 'daemon') {
+
+		my $child=$self->_fork();
+		if (! defined $child) { return (undef, $self->_fork_failed($dbh,\%dbdata)); }
+		if ($child==0) {
+
+			$dbh->{InactiveDestroy}=1 if (ref($dbh));
+			eval {
+				my $child_dbh=$store->fork_db($dbh);
+				$res=$self->_start_external_cmd($script,$params,\%dbdata,$f,$tag,$child_dbh);
+				$self->log('info',"actions_manager::[**FML**] ***END EXTERNAL PID=$$*** [$tag] TASK=$dbdata{'task'} res=$res");
+			};
+			if ($@) { $self->log('warning',"actions_manager::[WARN] [$tag] hijo de la accion $dbdata{id_qactions}: ".one_line($@,400)); }
+			exit;
+		}
+
+		$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
+
+		$self->log('info',"actions_manager::[INFO] ***START EXTERNAL PID=$child*** [$tag] TASK=$dbdata{task} ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
+		return (undef,0);
+	}
+
+	# -------------------------------------------------------------
+	# 3. EXTERNA (comando)
+	# -------------------------------------------------------------
+	my $child=$self->_fork();
+	if (! defined $child) { return (undef, $self->_fork_failed($dbh,\%dbdata)); }
+	if ($child==0) {
+
+		$dbh->{InactiveDestroy}=1 if (ref($dbh));
+		eval {
+			open(STDOUT,">/dev/null");
+			open(STDERR,">&STDOUT");
+
+			my $child_dbh=$store->fork_db($dbh);
+			$res=$self->_start_external_cmd($script,$params,\%dbdata,$f,$tag,$child_dbh);
+			$self->log('info',"actions_manager::[**FML**] ***END EXTERNAL PID=$$*** [$tag] TASK=$dbdata{'task'} res=$res");
+		};
+		if ($@) { $self->log('warning',"actions_manager::[WARN] [$tag] hijo de la accion $dbdata{id_qactions}: ".one_line($@,400)); }
+		exit;
+	}
+
+	$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
+
+	$self->log('info',"actions_manager::[INFO] ***START EXTERNAL PID=$child*** [$tag] TASK=$dbdata{task} ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
+	return ($f,0);
+}
+
+#----------------------------------------------------------------------------
+# _fork: fork, in a method so that the tests can make it fail
+# internal_actions: the table of internal actions, in a method for the tests
+#----------------------------------------------------------------------------
+sub _fork { return fork(); }
+sub internal_actions { return \%ACTION_CODE_INTERNAL; }
+
+#----------------------------------------------------------------------------
+# _fork_failed($dbh,\%dbdata) -> 1
+#	fork has failed: the action goes back to status 0 (it was taken by this process) and
+#	actions_manager stops launching in this pass (REG-CNM-Deuda 4.148, b)
+#----------------------------------------------------------------------------
+sub _fork_failed {
+my ($self,$dbh,$dbdata)=@_;
+
+	my $e="$!";
+	my $store=$self->store();
+	my $rv=$store->update_db($dbh,'qactions',{'status'=>STAT_READY,'pid'=>undef},"id_qactions=$dbdata->{id_qactions} AND status=".STAT_RUN);
+	$self->log('warning',"actions_manager::[WARN] ACTION ID=$dbdata->{id_qactions} fork ha fallado ($e): vuelve a la cola y no se lanzan mas en esta vuelta (rv=".(defined $rv ? $rv : 'undef').")");
+	return 1;
+}
+
+#----------------------------------------------------------------------------
+# close_action($dbh,$id_qactions,$rc,$rcstr,$pid)
+#	Ends an action in status 1 that will not end by itself: status 3, rc and rcstr. Only
+#	if it is still in status 1 and, with $pid, if it still has that pid; without $pid
+#	(undef), if it has no pid. -1 = do not look at the pid. Returns the rows changed.
+#----------------------------------------------------------------------------
+sub close_action {
+my ($self,$dbh,$id,$rc,$rcstr,$pid)=@_;
+
+	my $store=$self->store();
+	my $where="id_qactions=$id AND status=".STAT_RUN;
+	if (! defined $pid) { $where.=" AND (pid IS NULL OR pid<=1)"; }
+	elsif ($pid =~ /^\d+$/) { $where.=" AND pid=$pid"; }
+	my $rv=$store->update_db($dbh,'qactions',{'status'=>STAT_END,'rc'=>$rc,'rcstr'=>$rcstr,'date_end'=>time},$where);
+	return (defined $rv) ? 0+$rv : 0;
+}
+
+#----------------------------------------------------------------------------
+# reap_lost_actions($dbh)
+#	Actions in status 1 whose process no longer exists: they end with rc 1 and
+#	"Interrumpida" (REG-CNM-Deuda 4.148, a). No time limit: a process that is alive is
+#	never touched. Only actionsd calls it (do_task).
+#----------------------------------------------------------------------------
+my %SEEN_NOPID=();
+sub reap_lost_actions {
+my ($self,$dbh)=@_;
+
+	my $store=$self->store();
+	my $rres=$store->get_from_db_cmd($dbh,'SELECT id_qactions,pid FROM qactions WHERE status='.STAT_RUN,'');
+	return 0 if (ref($rres) ne 'ARRAY');
+	my $lost=lost_actions($rres,\%SEEN_NOPID,\&pid_alive);
+	my $n=0;
+	foreach my $x (@$lost) {
+		my $rcstr="[ERROR] Interrumpida: $x->{why}; se cierra sin resultado (REG-CNM-Deuda 4.148)";
+		my $rv=$self->close_action($dbh,$x->{id},1,$rcstr,$x->{pid});
+		$self->log('warning',"reap_lost_actions::[WARN] ACTION ID=$x->{id} $x->{why}: ".($rv ? 'cerrada' : 'ya no estaba en curso'));
+		$n++ if ($rv);
+	}
+	return $n;
 }
 
 
@@ -1734,12 +1853,18 @@ my ($self,$dbh,$tnow)=@_;
 sub set_run_status  {
 my ($self,$dbh,$id_qactions)=@_;
 
+	# Only from status 0 to 1, and it says if this process has done it: notificationsd and
+	# actions also call actions_manager (REG-CNM-Deuda 4.148, c). The pid is the one of
+	# this process until the child writes its own (_update_action_pid): an action in
+	# status 1 always has a process that answers for it.
    my $store=$self->store();
    my %d=();
    $d{'status'}=STAT_RUN;
-   my $rv=$store->update_db($dbh,'qactions',\%d,"id_qactions=$id_qactions");
+   $d{'pid'}=$$;
+   $d{'date_start'}=time;
+   my $rv=$store->update_db($dbh,'qactions',\%d,"id_qactions=$id_qactions AND status=".STAT_READY);
 
-#	$self->log('debug',"set_run_status::[DEBUG] (rv=$rv) cmd=$libSQL::cmd DBH=$dbh");
+	return ((defined $rv) && ($rv == 1)) ? 1 : 0;
 }
 
 
