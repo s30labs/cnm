@@ -238,12 +238,15 @@ is($rc, 1, 'apply --plan caducado -> 1');
 like($o, qr/no hay plan $PID/, 'apply --plan caducado: ya no esta');
 ok(! -e "$ppd/$PID.json", 'apply --plan caducado: se ha borrado al empezar');
 
-# A good plan passes steps 1 to 4, and the lock is taken before reading the database (step 5).
+# A good plan passes steps 1 to 4, and the lock is taken before reading the database (step 5,
+# apply --sync).
 # Without the engine or a database, the program stops in context(). On an appliance it reads
 # the database (only reads) and stops in step 6: the saved actions of this test are not the
 # ones of any real plan. Either way it does not apply, and the plan is still there.
+# With --sync (in this process): without it, apply queues the job and the lock is taken by
+# run-job (PROY 5.2; t/CTL_queue.t).
 saved();
-($rc,$o) = run('apply','-f',$sf,'--plan',$PID,'--confirm');
+($rc,$o) = run('apply','-f',$sf,'--plan',$PID,'--confirm','--sync');
 isnt($rc, 0, 'apply --plan bueno, sin plan real que aplicar -> distinto de 0');
 unlike($o, qr/es de cnm-control|es del equipo|es del cid|fecha futura|ha caducado \(|ENTRADA no es la del plan|no hay plan|--no-assistant y hay/,
 	'apply --plan bueno: pasa las comprobaciones de los pasos 1 a 4');
@@ -255,7 +258,7 @@ ok(-e "$ppd/$PID.json", 'apply --plan bueno: el plan no se borra si no se llega 
 {
 	use Fcntl qw(:flock);
 	open(my $lk,'>',"$root/cnm-control/state/apply.lock"); flock($lk, LOCK_EX);
-	($rc,$o) = run('apply','-f',$sf,'--plan',$PID,'--confirm');
+	($rc,$o) = run('apply','-f',$sf,'--plan',$PID,'--confirm','--sync');
 	is($rc, 1, 'apply --plan con otro apply en marcha -> 1');
 	like($o, qr/hay otro cnm-control aplicando/, 'apply --plan con otro apply en marcha: el mensaje');
 	close($lk);

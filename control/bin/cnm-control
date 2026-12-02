@@ -6,7 +6,8 @@
 # Design: cnm-docs, 70-Proyectos/cnm-control/PROY-CNM-cnm-control-Diseno.
 # SKELETON v0.6: kinds view (create, update, parent, users), device (create, update) and latency metric
 # (provision, c_label, static views). Saved plans (plan --save, apply --plan ID,
-# CNMControl::SavedPlan, PROY 5.1). No queue, no deletions.
+# CNMControl::SavedPlan, PROY 5.1). apply in the queue of actionsd, with --wait, status and
+# run-job (CNMControl::Queue, PROY 5.2); apply --sync, in this process. No deletions.
 #-------------------------------------------------------------------------------------------
 BEGIN { $ENV{'MIBS'}='ALL'; }		# like plite: the engine loads SNMP modules
 use FindBin;
@@ -25,10 +26,12 @@ use CNMControl::Export;
 use CNMControl::Instances;
 use CNMControl::SavedPlan qw(public_actions input_hash plan_hash new_id valid_id plans_dir save_plan load_plan check_plan
 							 compare_plan remove_plan purge_expired list_plans MAX_AGE_DEFAULT MAX_AGE_MIN MAX_AGE_MAX);
+use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result read_result out_path purge_queue
+						queue_row queue_write row_state wait_row actionsd_running actionsd_pids engine_has_queue WAIT_MAX_DEFAULT WAIT_MAX_MAX);
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.15';
+my $VERSION     = '0.16';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -43,8 +46,11 @@ Configuracion declarativa de CNM (esqueleto v$VERSION)
 
 $fpth[$#fpth] plan   ENTRADA [--json] [--verbose] [--cid CID] [--no-assistant]  muestra lo que cambiaria; no escribe
 $fpth[$#fpth] plan   ENTRADA --save [--max-age HORAS] [...]       ademas, guarda el plan y da su identificador
-$fpth[$#fpth] apply  ENTRADA --confirm [--json] [--cid CID] [--no-assistant]  aplica el plan y lo comprueba
+$fpth[$#fpth] apply  ENTRADA --confirm [--cid CID] [--no-assistant]  lo deja en la cola de actionsd y vuelve
+$fpth[$#fpth] apply  ENTRADA --confirm --wait [--wait-max SEG]   ademas, espera a que termine (3600 s como mucho)
+$fpth[$#fpth] apply  ENTRADA --confirm --sync [--json]           lo aplica en este proceso, sin la cola
 $fpth[$#fpth] apply  ENTRADA --plan ID --confirm [...]          aplica ese plan guardado, si no ha cambiado nada
+$fpth[$#fpth] status ID                                          estado de un apply en la cola y su salida
 $fpth[$#fpth] expand --profile P --inventory F.csv             imprime los recursos que resultan
 $fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type latency|snmp|xagent] | fields | types | profiles | plans
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
@@ -119,7 +125,15 @@ $fpth[$#fpth] -h  : Ayuda
   al guardado; si no, no aplica nada. Un plan se borra al empezar a aplicarlo (se aplica una
   sola vez) y, caducado, al empezar cualquier plan o apply. La community no se guarda.
   list plans muestra los que quedan.
-  Codigo de salida: 0 bien; 1 error en el plan, al aplicar o al comprobar; 2 uso incorrecto.
+  Cola: apply --confirm calcula y muestra el plan y, si hay cambios, lo deja en la cola de
+  actionsd (una fila en qactions, la de la auditoria) y escribe ENCOLADA ID; actionsd lo
+  aplica en su siguiente vuelta (60 s) con cnm-control run-job ID, uno detras de otro. Con
+  --wait espera, muestra la salida y termina con su resultado; status ID lo consulta despues.
+  Lo encolado lleva una copia de la ENTRADA en /store/data/support/$TOOL/state/queue/ (con
+  la community: solo root, y se borra al empezar a aplicarlo). --sync aplica en este proceso,
+  como antes de la cola (para cuando actionsd no esta en marcha o no merece la pena).
+  Codigo de salida: 0 bien (o encolada); 1 error en el plan, al aplicar o al comprobar;
+  2 uso incorrecto; 3 --wait o status: todavia no ha terminado.
 USAGE
 
 my @ARGS = @ARGV;
@@ -127,7 +141,7 @@ my $cmd = shift @ARGS;
 if ((defined $cmd) && ($cmd =~ /^--?h(elp)?$/)) { print $USAGE; exit 0; }
 usage("falta la orden") if (! defined $cmd);
 my %o=();
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','output|o=s','force','save','plan=s','max-age=s','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -140,6 +154,18 @@ usage("--max-age solo vale con plan --save") if ((defined $o{'max-age'}) && (! $
 usage("--max-age: horas, de ".MAX_AGE_MIN." a ".MAX_AGE_MAX)
 	if ((defined $o{'max-age'}) && (($o{'max-age'} !~ /^\d+$/) || ($o{'max-age'} < MAX_AGE_MIN) || ($o{'max-age'} > MAX_AGE_MAX)));
 usage("--plan: identificador no valido (AAAAMMDD-HHMMSS-xxxxxx: cnm-control list plans)") if ((defined $o{plan}) && (! valid_id($o{plan})));
+# Queue: --sync, --wait and --wait-max only with apply; --wait-max only with --wait; --json of an
+# apply that is queued, only with --sync (the queue writes text)
+usage("--$_ solo vale con apply") foreach (grep { (defined $o{$_}) && ($cmd ne 'apply') } qw(sync wait wait-max));
+usage("--sync y --wait no van juntos: --sync ya espera") if ($o{sync} && $o{wait});
+usage("--wait-max solo vale con --wait") if ((defined $o{'wait-max'}) && (! $o{wait}));
+usage("--wait-max: segundos, de 1 a ".WAIT_MAX_MAX)
+	if ((defined $o{'wait-max'}) && (($o{'wait-max'} !~ /^\d+$/) || ($o{'wait-max'} < 1) || ($o{'wait-max'} > WAIT_MAX_MAX)));
+usage("--json con apply --confirm necesita --sync (la cola escribe texto)") if (($cmd eq 'apply') && $o{confirm} && $o{json} && (! $o{sync}));
+
+# run-job (actionsd): fail and usage leave the result of the job before they end
+my $RUNJOB;
+my $LAST_MSG = '';
 
 if    ($cmd eq 'expand') { exit cmd_expand(); }
 elsif ($cmd eq 'list')   { exit cmd_list(shift @ARGS); }
@@ -148,11 +174,13 @@ elsif ($cmd eq 'export') { exit cmd_export(); }
 elsif ($cmd eq 'new')    { exit cmd_new(@ARGS); }
 elsif ($cmd eq 'plan')   { exit cmd_plan(0); }
 elsif ($cmd eq 'apply')  { exit cmd_plan(1); }
+elsif ($cmd eq 'status') { exit cmd_status(shift @ARGS); }
+elsif ($cmd eq 'run-job') { exit cmd_run_job(shift @ARGS); }
 else  { usage("orden desconocida '$cmd'"); }
 
 #===================================================================================================
-sub usage { my $m=shift; print STDERR "$m\n\n$USAGE"; exit 2; }
-sub fail  { my $m=shift; print STDERR "$m\n"; exit 1; }
+sub usage { my $m=shift; print STDERR "$m\n\n$USAGE"; job_end(1,"ERROR: $m") if ($RUNJOB); exit 2; }
+sub fail  { my $m=shift; print STDERR "$m\n"; job_end(1,"ERROR: $m") if ($RUNJOB); exit 1; }
 # An input that cannot be read is reported like any other error of the plan (same header,
 # same RESUMEN line, same --json), and exits with 1
 sub input_error {
@@ -319,10 +347,12 @@ sub cmd_expand {
 
 #----------------------------------------------------------------------------
 sub cmd_plan {
-my ($do_apply)=@_;
+my ($do_apply,$job)=@_;
 	my $t_start = time();
 	my $saved_dir = saved_plans(0);		# removes the expired ones (decision G4)
-	my ($d,$origin)=input();
+	queue_files(0) if (! $job);			# removes the old ones (PROY 5.2)
+	# run-job: the ENTRADA is the copy in the job
+	my ($d,$origin) = $job ? ($job->{state}, $job->{origin}) : input();
 	# apply --plan: the saved plan, before reading the database (PROY 5.1, steps 1 to 4)
 	my $saved;
 	if (defined $o{plan}) {
@@ -337,10 +367,11 @@ my ($do_apply)=@_;
 	}
 	my $ih = ($o{save}) ? input_hash($d) : undef;		# before validate_state, as in apply --plan
 	my ($by_kind,$err,$der)=validate_state($d);
-	if (@$err) { output({ errors=>$err, derived=>$der, actions=>[], warnings=>[], unchanged=>0 }, $origin, 'validate'); return 1; }
-	# apply --plan: the lock is taken before computing the plan (step 5)
+	if (@$err) { output({ errors=>$err, derived=>$der, actions=>[], warnings=>[], unchanged=>0 }, $origin, 'validate'); $LAST_MSG='ERROR: la entrada tiene errores'; return 1; }
+	# apply --plan: the lock is taken before computing the plan (step 5). Queued (without
+	# --sync), it is taken by run-job; run-job waits for it (one job after the other)
 	my ($state_dir,$lock);
-	if ($saved) { ($state_dir,$lock) = apply_lock(); }
+	if ($saved && ($o{sync} || $job)) { ($state_dir,$lock) = apply_lock($job ? 3600 : 0); }
 	my $ctx = context();
 	my $plan = make_plan($ctx,$by_kind);
 	my $extra;
@@ -361,7 +392,7 @@ my ($do_apply)=@_;
 		}
 	}
 	output($plan, $origin, 'plan', $extra);
-	return 1 if (blocked($plan));
+	if (blocked($plan)) { $LAST_MSG='ERROR: el plan tiene errores; no se ha aplicado nada'; return 1; }
 	# apply --plan: the plan computed now must be the saved one (step 6)
 	if ($saved) {
 		my $acts = public_actions($plan);
@@ -370,13 +401,17 @@ my ($do_apply)=@_;
 			print STDERR "apply --plan $o{plan}: el plan ha caducado por contenido; ha cambiado desde que se calculo (".
 						strftime('%d-%m-%Y %H:%M', localtime($saved->{created})).
 						"). No se ha aplicado nada. '-' estaba en el plan guardado y ya no; '+' es nuevo:\n", map { "  $_\n" } @$dif;
+			$LAST_MSG="ERROR: el plan guardado $o{plan} ha caducado por contenido; no se ha aplicado nada";
 			return 1;
 		}
 	}
-	return 0 if (! $do_apply || ! @{$plan->{actions}});
+	if (! $do_apply || ! @{$plan->{actions}}) { $LAST_MSG='OK: sin cambios'; return 0; }
 	usage("apply: falta --confirm; no se ha aplicado nada") if (! $o{confirm});
 
-	($state_dir,$lock) = apply_lock() if (! $lock);
+	# Without --sync, apply leaves it in the queue of actionsd (PROY 5.2)
+	return enqueue($ctx,$plan,$d,$origin) if ((! $o{sync}) && (! $job));
+
+	($state_dir,$lock) = apply_lock($job ? 3600 : 0) if (! $lock);
 	# apply --plan: the plan is used once; it is removed before writing (step 7)
 	if ($saved) { my $e = remove_plan($saved_dir,$o{plan}); fail("apply --plan $o{plan}: $e; no se ha aplicado nada") if ($e); }
 	my $run = eval { new_run_dir($TOOL,'apply') }; fail("directorio de la ejecucion: $@") if ($@);
@@ -396,11 +431,16 @@ my ($do_apply)=@_;
 	my $plan2 = make_plan($ctx2,$by_kind);
 	my $ok = (! @$e) && (! @{$plan2->{actions}}) && (! blocked($plan2));
 	# Audit: one row in qactions, atype 24 (CNMControl::Audit). The apply is done: a failure
-	# here is a warning
-	my $ae = audit_write($ctx->{dbh}, audit_row(plan=>$plan, ok=>$ok, errors=>$e, pending=>scalar(@{$plan2->{actions}}), run=>$run,
-								origin=>$origin, user=>($ENV{SUDO_USER} || scalar(getpwuid($<)) || "uid $<"), t0=>$t0, t1=>time(),
-								saved_plan=>($saved ? $o{plan} : undef)));
-	push @{$ctx->{apply_warnings}}, "no se ha registrado la auditoria en qactions: $ae" if ($ae);
+	# here is a warning. A job (run-job) already has its row, the one of the queue: actionsd
+	# writes in it rc and rcstr (the same rcstr, from the result of the job)
+	my $arow = audit_row(plan=>$plan, ok=>$ok, errors=>$e, pending=>scalar(@{$plan2->{actions}}), run=>$run,
+								origin=>$origin, user=>($job ? $job->{user} : ($ENV{SUDO_USER} || scalar(getpwuid($<)) || "uid $<")), t0=>$t0, t1=>time(),
+								saved_plan=>($saved ? $o{plan} : undef));
+	$LAST_MSG = $arow->{rcstr};
+	if (! $job) {
+		my $ae = audit_write($ctx->{dbh}, $arow);
+		push @{$ctx->{apply_warnings}}, "no se ha registrado la auditoria en qactions: $ae" if ($ae);
+	}
 	my $result = { applied=>($ok?JSON::true:JSON::false), apply_errors=>$e, apply_warnings=>($ctx->{apply_warnings}||[]),
 						pending=>public_actions($plan2), check_errors=>[ @{$plan2->{errors}}, @{$plan2->{derived}} ], run_dir=>$run };
 	write_json("$run/result.json", $result);
@@ -417,10 +457,150 @@ my ($do_apply)=@_;
 # apply.lock: one apply at a time (flock, without waiting)
 #----------------------------------------------------------------------------
 sub apply_lock {
+my ($wait)=@_;		# seconds to wait for it (run-job); 0, without waiting
 	my $state_dir = eval { support_dir($TOOL,'state',1) }; fail("directorio de estado: $@") if ($@);
 	open(my $lock,'>',"$state_dir/apply.lock") or fail("no se puede abrir $state_dir/apply.lock: $!");
-	flock($lock, LOCK_EX|LOCK_NB) or fail("hay otro cnm-control aplicando (bloqueo $state_dir/apply.lock)");
+	my $until = time() + ($wait || 0);
+	while (! flock($lock, LOCK_EX|LOCK_NB)) {
+		fail("hay otro cnm-control aplicando (bloqueo $state_dir/apply.lock)".($wait ? " desde hace mas de $wait s" : '')) if (time() >= $until);
+		sleep(1);
+	}
 	return ($state_dir,$lock);
+}
+
+#----------------------------------------------------------------------------
+# Queue (CNMControl::Queue, PROY 5.2)
+#----------------------------------------------------------------------------
+# queue_files($create) -> directory of the queue, after removing the old files. Without
+# $create, nothing is created; a problem is a warning. With $create, an error.
+sub queue_files {
+my ($create)=@_;
+	my $state = eval { support_dir($TOOL,'state',$create) };
+	if ($@) { fail("directorio de estado: $@") if ($create); print STDERR "AVISO  cola: $@"; return ''; }
+	my ($dir,$e) = queue_dir($state,$create);
+	if ($e) { fail("cola: $e") if ($create); print STDERR "AVISO  cola: $e\n"; return ''; }
+	return $dir if (! -d $dir);
+	my ($done,$errs) = purge_queue($dir,time());
+	print STDERR "AVISO  cola: $_\n" foreach (@$errs);
+	return $dir;
+}
+
+sub user_name { return ($ENV{SUDO_USER} || scalar(getpwuid($<)) || "uid $<"); }
+
+# enqueue: the job (with the ENTRADA) and its row in qactions; with --wait, it waits
+sub enqueue {
+my ($ctx,$plan,$d,$origin)=@_;
+	# The engine must have the internal action cnm-control (PROY 5.2): without it, actionsd
+	# would end the row with rc 0 without applying anything
+	my $engine = '/opt/crawler/bin/Crawler/Actions.pm';
+	fail("el motor no tiene la accion cnm-control ($engine): no se ha encolado nada; use --sync") if (! engine_has_queue($engine));
+	my $mt = (stat($engine))[9];
+	foreach my $p (@{actionsd_pids()}) {
+		my $st = (stat("/proc/$p"))[9];
+		print STDERR "AVISO  actionsd (pid $p) arranco antes del ultimo cambio de $engine: si no tiene la accion cnm-control, hay que reiniciarlo\n"
+			if ((defined $st) && (defined $mt) && ($st < $mt));
+	}
+	my $qd = queue_files(1);
+	my $now = time();
+	my $id = new_id($now);
+	my $job = { format=>'cnm-control-job', version=>1, id=>$id, tool_version=>$VERSION, host=>hostname(), cid=>$CID,
+				created=>$now, no_assistant=>($o{'no-assistant'} ? JSON::true : JSON::false), origin=>$origin,
+				plan=>$o{plan}, input_hash=>input_hash($d), state=>$d, user=>user_name() };
+	my $e = save_job($qd,$job); fail("no se ha podido encolar: $e") if ($e);
+	my $row = queue_row(id=>$id, plan=>$plan, origin=>$origin, saved_plan=>$o{plan}, user=>user_name(), now=>$now);
+	$e = queue_write($ctx->{dbh}, $row);
+	if ($e) { remove_job($qd,$id); fail("no se ha podido encolar (qactions): $e; no se ha aplicado nada"); }
+	my ($qid) = $ctx->{dbh}->selectrow_array("SELECT id_qactions FROM qactions WHERE name=?", undef, $row->{name});
+	print "ENCOLADA $id (accion ".(defined $qid ? $qid : '?')."): cnm-control status $id\n";
+	print STDERR "AVISO  actionsd no esta en marcha: la accion espera en la cola hasta que arranque\n" if (! actionsd_running());
+	return 0 if (! $o{wait});
+	return wait_job($ctx->{dbh}, $qd, $id, (defined $o{'wait-max'} ? $o{'wait-max'} : WAIT_MAX_DEFAULT));
+}
+
+# The row of a job: { status, rc, rcstr, ... } or undef
+sub job_row {
+my ($dbh,$id)=@_;
+	return $dbh->selectrow_hashref("SELECT id_qactions,status,rc,rcstr,date_store,date_start,date_end FROM qactions WHERE name=?", undef, "cnm-control-$id");
+}
+
+# --wait: until the row ends; then its output and its result
+sub wait_job {
+my ($dbh,$qd,$id,$max)=@_;
+	my ($row,$timeout) = wait_row(fetch=>sub { job_row($dbh,$id) }, max=>$max, step=>2,
+									seen=>sub { print "ESPERANDO: $_[0]\n" if ($_[0] ne 'terminada'); });
+	fail("no hay accion de cola para $id en qactions") if (! $row);
+	if ($timeout) {
+		print "SIN TERMINAR tras $max s: ".row_state($row->{status})." (cnm-control status $id)\n";
+		return 3;
+	}
+	return job_report($qd,$id,$row);
+}
+
+# The output of the job, if it is still there, and its result
+sub job_report {
+my ($qd,$id,$row)=@_;
+	my $f = $qd ? out_path($qd,$id) : '';
+	if ($f && -f $f && open(my $fh,'<',$f)) { print while (<$fh>); close($fh); }
+	print "ACCION TERMINADA: rc=$row->{rc} ".(defined $row->{rcstr} ? $row->{rcstr} : '')."\n";
+	return ($row->{rc} eq '0') ? 0 : 1;
+}
+
+#----------------------------------------------------------------------------
+# status ID: the row of the job and, when it has ended, its output
+#----------------------------------------------------------------------------
+sub cmd_status {
+my ($id)=@_;
+	usage("status: falta el identificador (el de ENCOLADA)") if (! defined $id);
+	usage("status: identificador no valido '$id' (AAAAMMDD-HHMMSS-xxxxxx)") if (! valid_id($id));
+	my $qd = queue_files(0);
+	my $ctx = context();
+	my $row = job_row($ctx->{dbh},$id);
+	fail("no hay accion de cola para $id en qactions") if (! $row);
+	my $when = sub { my $t=shift; return ($t ? strftime('%d-%m-%Y %H:%M:%S', localtime($t)) : '-'); };
+	print "ACCION $id (id_qactions $row->{id_qactions}): ".row_state($row->{status}).
+			" - encolada ".$when->($row->{date_store}).", inicio ".$when->($row->{date_start}).", fin ".$when->($row->{date_end})."\n";
+	return 3 if ("$row->{status}" ne '3');
+	return job_report($qd,$id,$row);
+}
+
+#----------------------------------------------------------------------------
+# run-job ID: what actionsd runs (internal action cnm-control). Reads the job, removes it,
+# applies it as apply --sync (with the lock, waiting for it) and leaves its output and its
+# result (rc and rcstr) in the queue, for actionsd and for --wait and status.
+#----------------------------------------------------------------------------
+sub job_end {
+my ($rc,$msg)=@_;
+	my $j=$RUNJOB; $RUNJOB=undef;
+	my $e = write_result($j->{dir},$j->{id},$rc,$msg);
+	print STDERR "run-job $j->{id}: no se ha podido escribir el resultado: $e\n" if ($e);
+}
+
+sub cmd_run_job {
+my ($id)=@_;
+	usage("run-job: identificador no valido") if ((! defined $id) || (! valid_id($id)));
+	my $qd = queue_files(0);
+	fail("run-job $id: no hay cola") if ((! $qd) || (! -d $qd));
+	$RUNJOB = { dir=>$qd, id=>$id };
+	# Its output, in the queue (for --wait and status)
+	my $f = out_path($qd,$id);
+	my $old = umask(077);
+	open(STDOUT,'>',$f) or fail("run-job $id: no se puede escribir $f: $!");
+	open(STDERR,'>&',\*STDOUT);
+	umask($old);
+	$| = 1;
+	my ($job,$e) = load_job($qd,$id);
+	fail("run-job $id: $e") if ($e);
+	# The job is used once: it is removed before anything else (it carries the community)
+	$e = remove_job($qd,$id); fail("run-job $id: $e") if ($e);
+	fail("run-job $id: el trabajo es del equipo $job->{host} y este es ".hostname()) if ($job->{host} ne hostname());
+	fail("run-job $id: el trabajo es de cnm-control $job->{tool_version} y este es $VERSION: hay que encolarlo otra vez") if ($job->{tool_version} ne $VERSION);
+	fail("run-job $id: cid no valido") if ($job->{cid} !~ /^[\w\-]{1,20}$/);
+	$CID = $job->{cid};
+	%o = (confirm=>1, ($job->{no_assistant} ? ('no-assistant'=>1) : ()), (defined $job->{plan} ? (plan=>$job->{plan}) : ()));
+	print "TRABAJO $id - ".strftime('%d-%m-%Y %H:%M:%S', localtime($job->{created}))." - $job->{user}\n";
+	my $rc = cmd_plan(1,$job);
+	job_end($rc, $LAST_MSG);
+	return $rc;
 }
 
 #----------------------------------------------------------------------------

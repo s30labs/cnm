@@ -9,7 +9,7 @@ español, sin tildes.
 
 **Estado:** tipos de recurso (`kind`) `view` (alta, padre, usuarios), `device` (alta y modificación) y
 `metric` (latencia y SNMP, con y sin instancias: provisión, monitor, `c_label` y asociación a
-vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un dispositivo. Plan guardado (`plan --save`, `apply --plan ID`). Sin cola ni borrados.
+vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un dispositivo. Plan guardado (`plan --save`, `apply --plan ID`). Cola de `actionsd` (`apply`, `--wait`, `status`; `--sync`). Sin borrados.
 
 ## Estructura
 
@@ -23,6 +23,7 @@ vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un
   lib/CNMControl/Export.pm          un dispositivo como estado (export) o como perfil
   lib/CNMControl/Engine.pm          trabajo del motor compartido (workset, leer instancias)
   lib/CNMControl/SavedPlan.pm       planes guardados: huellas, caducidad, guardar, leer y borrar
+  lib/CNMControl/Queue.pm           la cola: trabajos, resultados, fila de qactions, espera
   rules/instance-keys.json          reglas de identidad de las instancias, por subtipo
   profiles/                         perfiles del producto (los de la instalación van en
                                     /cfg/cnm-control/profiles; con el mismo nombre, manda ese)
@@ -106,6 +107,9 @@ cnm-control plan  -f estado.json --json
 cnm-control plan  --profile icmp-basic --inventory tiendas.csv --save
 cnm-control list  plans
 cnm-control apply --profile icmp-basic --inventory tiendas.csv --plan 20261201-195600-a1b2c3 --confirm
+cnm-control apply --profile icmp-basic --inventory tiendas.csv --confirm --wait
+cnm-control status 20261202-150000-a1b2c3
+cnm-control apply --profile icmp-basic --inventory tiendas.csv --confirm --sync
 ```
 
 **Plan guardado** (`cnm-docs`, `PROY-CNM-cnm-control-Diseno` §5.1). `plan --save` guarda el
@@ -115,6 +119,18 @@ del mismo equipo, `cid` y versión de `cnm-control`, no ha caducado (24 horas, o
 `--max-age HORAS` al guardarlo), la ENTRADA es la misma y el plan calculado otra vez es
 igual al guardado. Un plan se borra al empezar a aplicarlo y, caducado, al empezar
 cualquier `plan` o `apply`. La comunidad SNMP no se guarda en ninguna forma.
+
+**Cola** (`PROY-CNM-cnm-control-Diseno` §5.2). `apply --confirm` calcula y muestra el plan y, si
+hay cambios, lo deja en la cola de `actionsd`: una fila en `qactions` (`task` `cnm-control`,
+`atype` 24, la de la auditoría) y una copia de la ENTRADA en
+`/store/data/support/cnm-control/state/queue/<id>.json` (0600, con la comunidad mientras espera;
+se borra al empezar a aplicarlo). Escribe `ENCOLADA <id>` y vuelve. `actionsd` lo aplica en su
+siguiente vuelta con la acción interna `cnm-control` (`cnm-control run-job <id>`), uno detrás de
+otro; la salida y el resultado quedan en `state/queue/<id>.out` y `.result` 24 horas.
+`--wait [--wait-max SEG]` espera (3600 s por defecto) y termina con su resultado, o con 3 si no ha
+terminado; `status <id>` lo consulta después. `--sync` aplica en este proceso, como antes. Para
+encolar, el motor tiene que tener la acción interna `cnm-control`; si no, `apply` falla y pide
+`--sync`.
 
 A un dispositivo creado en el `apply` se le calcula el asistente (aplicaciones y
 métricas disponibles) al darlo de alta; sus métricas se crean después, comprobadas contra
