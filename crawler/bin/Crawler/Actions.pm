@@ -23,6 +23,7 @@ use ProvisionLite;
 use ProvisionLite::AuditLoop;
 use Crawler::Actions::Coalesce qw(coalesce_plan);
 use Crawler::Actions::Robust qw(pid_alive lost_actions action_result one_line);
+use SupportDir ();
 use Crawler::Transport;
 use Audit;
 use Stdout;
@@ -47,6 +48,8 @@ my %ACTION_CODE_INTERNAL = (
    'setmetric' => \&int_setmetric,
    'clone' => \&int_clone,
    'delmetricdata' => \&int_delmetricdata,
+	# apply de cnm-control en la cola (PROY-CNM-cnm-control-Diseno 5.2)
+   'cnm-control' => \&int_cnmcontrol,
 );
 
 #----------------------------------------------------------------------------
@@ -2392,6 +2395,42 @@ my ($self,$prov,$dbh,$store,$dbdata)=@_;
 
 }
 
+
+#----------------------------------------------------------------------------
+# int_cnmcontrol: an apply of cnm-control in the queue (PROY-CNM-cnm-control-Diseno 5.2).
+#	params: job=<id>[;origin=...][;plan=...]. Runs cnm-control run-job <id> (a list, without a
+#	shell) and returns the rc and rcstr that it leaves in state/queue/<id>.result of the tool.
+#	Only actionsd runs it: notificationsd and actions never take the queue (REG-CNM-Deuda
+#	4.148 k). $CNMCONTROL_BIN: a variable so that the tests can give another program.
+#----------------------------------------------------------------------------
+our $CNMCONTROL_BIN = '/opt/cnm/control/bin/cnm-control';
+sub int_cnmcontrol   {
+my ($self,$prov,$dbh,$store,$dbdata)=@_;
+
+	my $p = (defined $dbdata->{'params'}) ? $dbdata->{'params'} : '';
+	my ($id) = ($p =~ /^job=(\d{8}-\d{6}-[0-9a-f]{6})(?:;|$)/);
+	return (1, '[ERROR] cnm-control: parametros no validos (job=AAAAMMDD-HHMMSS-xxxxxx)') if (! $id);
+	return (1, "[ERROR] cnm-control: no existe $CNMCONTROL_BIN") if (! -f $CNMCONTROL_BIN);
+	my $qd = eval { SupportDir::support_dir('cnm-control','state',0) };
+	return (1, '[ERROR] cnm-control: '.one_line($@,200)) if ($@);
+	$qd .= '/queue';
+
+	# actions_manager ignores SIGCHLD and its children inherit it: without this, system
+	# returns -1 and the exit code is lost (REG-CNM-Deuda 4.148 h)
+	local $SIG{CHLD} = 'DEFAULT';
+	my $r = system($^X, $CNMCONTROL_BIN, 'run-job', $id);
+	my $exit = ($r == -1) ? -1 : ($? >> 8);
+
+	my $f = "$qd/$id.result";
+	if (open(my $fh,'<',$f)) {
+		my $t = do { local $/; <$fh> }; close($fh);
+		my $res = eval { JSON->new->decode($t) };
+		if ((ref($res) eq 'HASH') && (defined $res->{'rc'}) && ($res->{'rc'} =~ /^-?\d+$/)) {
+			return ($res->{'rc'}, (defined $res->{'rcstr'}) ? $res->{'rcstr'} : '');
+		}
+	}
+	return (1, "[ERROR] cnm-control run-job $id no ha dejado resultado (salida $exit)");
+}
 
 #----------------------------------------------------------------------------
 # int_clone
