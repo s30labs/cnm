@@ -5,7 +5,8 @@
 #	Self-contained: it does not need the database, actionsd or cnm-testbed. It runs the real
 #	actions_manager and reap_lost_actions of Crawler::Actions against a qactions in memory
 #	(shared with the children through a file), with internal test actions and a fork that
-#	can fail. Real processes for the recovery: sleep alive and finished.
+#	can fail. Real processes for the recovery: sleep alive and finished. And the role cmd
+#	(notificationsd, actions): it only runs its own actions, born taken (4.148 k).
 #
 #	cd /opt/crawler/bin && perl t/CNM_actions_robust.t
 #-------------------------------------------------------------------------------------------
@@ -51,6 +52,7 @@ sub _match {	# the WHERE that Crawler::Actions writes
 }
 sub update_db {
 	my ($s,$dbh,$table,$d,$where)=@_;
+	return 1 if ($table ne 'qactions');		# cfg_task_configured, from task2action
 	return $s->_with(sub {
 		my $st=shift; my $n=0;
 		# another process takes the action between the SELECT and the UPDATE
@@ -76,6 +78,13 @@ sub get_from_db_cmd {
 		@r=@r[0..$lim-1] if (@r>$lim);
 		return [ map { [ @$_{qw(id_qactions name descr action atype cmd params format task id_proxy)}, '' ] } @r ];
 	}
+	if ($sql =~ /FROM qactions q .*WHERE q\.name IN \(([^)]*)\) AND q\.status=1( AND q\.pid=(\d+))? ORDER BY q\.date_start, q\.id_qactions$/) {
+		my ($in,$haspid,$pid)=($1,$2,$3); my %n=map { s/'//g; $_=>1 } split(/,/,$in);
+		my @r=sort { ($a->{date_start}<=>$b->{date_start}) || ($a->{id_qactions}<=>$b->{id_qactions}) }
+				grep { $n{$_->{name}} && ($_->{status}==1) && ((! $haspid) || ((defined $_->{pid}) && ($_->{pid}==$pid))) } @{$s->state()->{rows}};
+		return [ map { [ @$_{qw(id_qactions name descr action atype cmd params format task id_proxy)}, '' ] } @r ];
+	}
+	if ($sql =~ /FROM qactions q / && $sql !~ /WHERE status in \(0\)/) { die "fake: consulta de la cola no conocida: $sql"; }
 	if ($sql =~ /^SELECT id_qactions,pid FROM qactions WHERE status=1$/) {
 		return [ map { [ $_->{id_qactions}, $_->{pid} ] } grep { $_->{status}==1 } @{$s->state()->{rows}} ];
 	}
@@ -84,9 +93,28 @@ sub get_from_db_cmd {
 sub get_from_db {
 	my ($s,$dbh,$what,$table,$where)=@_;
 	my $st=$s->state();
+	if ($table eq 'cfg_task_configured c, cfg_monitor_apps s') {		# task2action
+		my @r=();
+		foreach my $c (@{$st->{cfg}||[]}) {
+			next if (($where =~ /c\.id_cfg_task_configured=(\d+)/) && ($c->[0]!=$1));
+			next if (($where =~ /atype<10/) && ($c->[8]>=10));
+			next if (($where =~ /atype>=10/) && ($c->[8]<10));
+			push @r, $c;
+		}
+		return \@r;
+	}
 	foreach my $t (keys %{$st->{dies}}) { die "fallo de prueba en _params2cmd ($t)\n" if ($where =~ /a\.aname='\Q$t\E'/); }
 	return [];
 }
+sub insert_to_db {
+	my ($s,$dbh,$table,$d)=@_;
+	die "fake: insert en $table" if ($table ne 'qactions');
+	return $s->_with(sub { my $st=shift; my $id=1000+scalar(@{$st->{rows}});
+		push @{$st->{rows}}, { rc=>0, rcstr=>'', pid=>undef, date_start=>0, %$d, id_qactions=>$id }; return 1; });
+}
+sub delete_from_db { return 1; }
+sub error { return 0; }
+sub errorstr { return ''; }
 sub fork_db { my ($s,$dbh)=@_; die "fallo de prueba en fork_db\n" if ($s->state()->{fork_db_dies}); return $dbh; }
 sub close_db { return 1; }
 sub lastcmd { return ''; }
@@ -288,6 +316,62 @@ $store->add(id_qactions=>18, task=>'custom_x', date_start=>$T);
 @FILEPATH=();
 cycle(); ok(wait_end(18), 'externa: termina');
 is_deeply(\@FILEPATH, [18], 'externa: con su ruta de resultados, como antes');
+
+# 11. Role cmd (notificationsd, actions): only its own actions, born taken (4.148 k)
+my $cmdact=Crawler::Actions->new('cfg'=>{}, 'log_level'=>'info', 'role'=>'cmd');
+$cmdact->store($store);
+$cmdact->provision(FakeProv->new());
+$cmdact->time_ref(time());
+$store->add(id_qactions=>30, task=>'custom_ajena', date_start=>$T-50);
+$store->add(id_qactions=>31, task=>'t_ok', date_start=>$T-49);
+#            id  name     descr   frec date   cron task      done atype subtype  params cmd ipparam subtype format exec iptab script        id_proxy role     user
+my @cfg=([500,'mia','prueba','U',$T-10,'',  'app_mia',0,   0,    'app_mia','',    '', '',     'app_mia',0,   1,   0,    'mia.pl',     1,      'active','u'],
+		 [501,'otra','prueba','U',$T-10,'', 'app_otra',0,  0,    'app_otra','',   '', '',     'app_otra',0,  1,   0,    'otra.pl',    1,      'active','u']);
+$store->set(cfg=>\@cfg);
+my $own=$cmdact->task2action(bless({},'FakeDBH'),500);
+is(ref($own), 'ARRAY', 'cmd: task2action devuelve sus acciones');
+is(scalar(@$own), 1, 'cmd: una, la de su tarea');
+my ($mine)=grep { $_->{name} eq $own->[0] } @{$store->state()->{rows}};
+is_deeply([ $mine->{status}, $mine->{pid} ], [1,$$], 'cmd: nace tomada, con el pid de este proceso');
+ok($mine->{date_start} >= $T, 'cmd: con date_start');
+my $res=$cmdact->actions_manager(bless({},'FakeDBH'),$own);
+if ($$ != $PARENT) { POSIX::_exit(0); }
+ok(wait_end($mine->{id_qactions}), 'cmd: su accion termina');
+like($res, qr/res-$mine->{id_qactions}$/, 'cmd: devuelve la ruta de su propio fichero');
+sleep 1;
+is_deeply([ $store->row(30)->{status}, $store->row(31)->{status} ], [0,0], 'cmd: no toca la cola de actionsd');
+ok(! grep({ $_==31 } ran()), 'cmd: no ejecuta un setmetric ajeno (interna)');
+is($cmdact->actions_manager(bless({},'FakeDBH'),undef), '', 'cmd: sin acciones suyas, no lanza nada');
+is($cmdact->actions_manager(bless({},'FakeDBH'),[]), '', 'cmd: con la lista vacia, tampoco');
+sleep 1;
+is_deeply([ $store->row(30)->{status}, $store->row(31)->{status} ], [0,0], 'cmd: la cola sigue intacta');
+
+# The name of an action of another process, in the list: not run
+$store->add(id_qactions=>32, task=>'custom_otra', date_start=>$T, status=>1, pid=>$alive, name=>'x');
+$store->_with(sub { foreach my $r (@{$_[0]{rows}}) { $r->{name}='abcdef01' if ($r->{id_qactions}==32); } });
+$cmdact->actions_manager(bless({},'FakeDBH'),['abcdef01']); sleep 1;
+is_deeply([ $store->row(32)->{status}, $store->row(32)->{pid} ], [1,$alive], 'cmd: una accion de otro proceso, aunque este en la lista, no la lanza');
+$store->_with(sub { foreach my $r (@{$_[0]{rows}}) { $r->{status}=3 if ($r->{id_qactions}==32); } });
+
+# actionsd does not take the actions born taken; it takes the ones of its queue
+my $own2=$cmdact->task2action(bless({},'FakeDBH'),501);
+my ($m2)=grep { $_->{name} eq $own2->[0] } @{$store->state()->{rows}};
+cycle(); ok(wait_end(30,31), 'daemon: la cola de actionsd, como siempre');
+is($store->row($m2->{id_qactions})->{status}, 1, 'daemon: no toma la que nacio tomada por otro proceso');
+
+# fork fails in role cmd: the action is closed, not handed to actionsd
+$FORKS=0; $FORK_FAIL=1;
+$cmdact->actions_manager(bless({},'FakeDBH'),$own2); $FORK_FAIL=0;
+is_deeply([ $store->row($m2->{id_qactions})->{status}, $store->row($m2->{id_qactions})->{rc} ], [3,1], 'cmd: si fork falla, la accion se cierra con rc 1 (no pasa a actionsd)');
+like($store->row($m2->{id_qactions})->{rcstr}, qr/fork ha fallado/, 'cmd: con el motivo');
+
+# The owner dies before launching it: the recovery closes it
+my $kid=fork(); if (! $kid) { $cmdact->task2action(bless({},'FakeDBH'),500); POSIX::_exit(0); }
+sleep 2;
+my ($orph)=grep { ($_->{task} eq 'app_mia') && ($_->{status}==1) } @{$store->state()->{rows}};
+ok($orph && ($orph->{pid}==$kid), 'cmd: el dueno muere: su accion queda tomada por un proceso muerto');
+reap();
+is_deeply([ $store->row($orph->{id_qactions})->{status}, $store->row($orph->{id_qactions})->{rc} ], [3,1], 'cmd: la recuperacion la cierra');
 
 ok(! -e $ESCAPED, 'ningun hijo ha vuelto al bucle del padre');
 kill 'KILL', $alive;

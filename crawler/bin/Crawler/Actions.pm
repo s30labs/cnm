@@ -968,7 +968,11 @@ $self->log('info',"task2action::[**FML**] SELECT $what FROM $table WHERE $where"
 
 	# ------------------------------------------------------------------------
 	# Si no hay tareas para ejecutar termina
-	if (scalar(@$rres) == 0) { return; }
+	# Returns the names of the actions that this process has to run itself (role cmd:
+	# notificationsd and actions). They are inserted already taken: status 1, with the pid of
+	# this process, so that nobody else takes them (REG-CNM-Deuda 4.148, k).
+	my @own=();
+	if (scalar(@$rres) == 0) { return \@own; }
 
 	# ------------------------------------------------------------------------
    foreach my $l (@$rres) {
@@ -1067,7 +1071,15 @@ $self->log('warning',"task2action::*****FML***** DESCR=$conf{'descr'} file=$f");
 		}
 		# Se almacena la accion en qactions (situacion normal)
 		else {
+			# Role cmd: the action is born taken by this process (REG-CNM-Deuda 4.148, k)
+			my $owned = (($self->role() ne 'daemon') && ($action{'status'} == STAT_READY)) ? 1 : 0;
+			if ($owned) {
+				$action{'status'}=STAT_RUN;
+				$action{'pid'}=$$;
+				$action{'date_start'}=$TNOW;
+			}
 			$store->insert_to_db($dbh,'qactions',\%action);
+			push @own, $action{'name'} if ($owned && (! $store->error()));
 		}
 
 		$error=$store->error();
@@ -1141,6 +1153,7 @@ $self->log('info',"task2action:: TAREA PERIODICA - Siguiente ejecucion: $conf{'d
    	}
 	}
 	
+	return \@own;
 }
 
 #----------------------------------------------------------------------------
@@ -1207,7 +1220,7 @@ my ($self,$timeref)=@_;
 # SELECT id_qactions,name,descr,action,atype,cmd,params FROM qactions WHERE status in (0) and date_start<=xxxx;
 #----------------------------------------------------------------------------
 sub actions_manager  {
-my ($self,$dbh)=@_;
+my ($self,$dbh,$own)=@_;
 
 	my $res='';
    my $store=$self->store();
@@ -1236,14 +1249,27 @@ my ($self,$dbh)=@_;
 
 #SELECT q.id_qactions,q.name,q.descr,q.action,q.atype,q.cmd,q.task,IFNULL(a.name,'') FROM qactions q LEFT JOIN cfg_monitor_apps a ON (a.aname=q.task) WHERE (q.task='custom_072d101d' or q.task='setmetric');
 
-	# Provisiones repetidas en la cola: se ejecuta una (REG-CNM-Deuda 4.145, S2). Antes del
-	# LIMIT, para que las repetidas no ocupen los huecos.
-	$self->coalesce_setmetric($dbh,$TNOW);
+	# Role cmd (notificationsd, actions): only the actions that task2action has just
+	# inserted for this process, already taken (status 1, its pid). Never the queue of
+	# actionsd (REG-CNM-Deuda 4.148, k).
+	my $daemon = ($self->role() eq 'daemon') ? 1 : 0;
+	my $cols='SELECT q.id_qactions,q.name,q.descr,q.action,q.atype,q.cmd,q.params,q.format,q.task,q.id_proxy,IFNULL(a.name,"") FROM qactions q LEFT JOIN cfg_monitor_apps a ON (a.aname=q.task)';
+	if (! $daemon) {
+		my @names = grep { /^[0-9a-f]{8}$/ } @{ (ref($own) eq 'ARRAY') ? $own : [] };
+		return '' if (! @names);
+		$sql=$cols.' WHERE q.name IN ('.join(',', map { "'$_'" } @names).') AND q.status='.STAT_RUN." AND q.pid=$$ ORDER BY q.date_start, q.id_qactions";
+		$rres=$store->get_from_db_cmd($dbh,$sql,'');
+	}
+	else {
+		# Provisiones repetidas en la cola: se ejecuta una (REG-CNM-Deuda 4.145, S2). Antes del
+		# LIMIT, para que las repetidas no ocupen los huecos.
+		$self->coalesce_setmetric($dbh,$TNOW);
 
-	my $num_cpus=$self->num_cpus();
+		my $num_cpus=$self->num_cpus();
 
-	$sql='SELECT q.id_qactions,q.name,q.descr,q.action,q.atype,q.cmd,q.params,q.format,q.task,q.id_proxy,IFNULL(a.name,"") FROM qactions q LEFT JOIN cfg_monitor_apps a ON (a.aname=q.task) WHERE status in ('.STAT_READY.") and date_start<=$TNOW ORDER BY q.date_start, q.id_qactions LIMIT $num_cpus";
-	$rres=$store->get_from_db_cmd($dbh,$sql,'');
+		$sql=$cols.' WHERE status in ('.STAT_READY.") and date_start<=$TNOW ORDER BY q.date_start, q.id_qactions LIMIT $num_cpus";
+		$rres=$store->get_from_db_cmd($dbh,$sql,'');
+	}
 
 
 #	my $what='id_qactions,name,descr,action,atype,cmd,params,format,task,id_proxy';
@@ -1269,7 +1295,7 @@ my ($self,$dbh)=@_;
 
 		$self->log('info',"actions_manager::[INFO] ACTION ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ACTION=$dbdata{action} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} PARAMS=$dbdata{params} FORMAT=$dbdata{format} TASK=$dbdata{task} ID_PROXY=$dbdata{id_proxy} app_name=$dbdata{app_name}");
 
-		if (! $self->set_run_status($dbh,$dbdata{'id_qactions'})) {
+		if ($daemon && (! $self->set_run_status($dbh,$dbdata{'id_qactions'}))) {
 			$self->log('info',"actions_manager::[INFO] ACTION ID=$dbdata{id_qactions} ya no esta en cola (la ha tomado otro proceso o ha cambiado): no se lanza");
 			next;
 		}
@@ -1430,6 +1456,12 @@ my ($self,$dbh,$dbdata)=@_;
 
 	my $e="$!";
 	my $store=$self->store();
+	# Role cmd: the action is of this process; it is not handed to actionsd (4.148, k)
+	if ($self->role() ne 'daemon') {
+		my $n=$self->close_action($dbh,$dbdata->{id_qactions},1,"[ERROR] fork ha fallado ($e): no se ha lanzado (REG-CNM-Deuda 4.148)",$$);
+		$self->log('warning',"actions_manager::[WARN] ACTION ID=$dbdata->{id_qactions} fork ha fallado ($e): se cierra con rc 1 (n=$n)");
+		return 1;
+	}
 	my $rv=$store->update_db($dbh,'qactions',{'status'=>STAT_READY,'pid'=>undef},"id_qactions=$dbdata->{id_qactions} AND status=".STAT_RUN);
 	$self->log('warning',"actions_manager::[WARN] ACTION ID=$dbdata->{id_qactions} fork ha fallado ($e): vuelve a la cola y no se lanzan mas en esta vuelta (rv=".(defined $rv ? $rv : 'undef').")");
 	return 1;

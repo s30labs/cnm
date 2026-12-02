@@ -1664,8 +1664,9 @@ my ($self,$dbh)=@_;
 
 		my $id_task = $x->{'id_task'};
 		my $id_alert = $x->{'id_alert'};
-   	$actions->task2action($dbh,$id_task);
-   	my $res=$actions->actions_manager($dbh);
+   	# Only its own actions, never the queue of actionsd (REG-CNM-Deuda 4.148, k)
+   	my $own=$actions->task2action($dbh,$id_task);
+   	my $res=$actions->actions_manager($dbh,$own);
 		$self->log('info',"manage_app_notifications:: EJECUTADA id_task=$id_task res=$res ");
 
       my %response=( 'id_alert'=>$id_alert,  'type'=>'2',
