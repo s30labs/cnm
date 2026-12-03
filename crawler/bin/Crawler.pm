@@ -1044,6 +1044,52 @@ my ($self,$lapse) = @_;
 }
 
 #----------------------------------------------------------------------------
+# Secrets in the log (PROY-CNM-Syslog-Motor-Plan, phase 1)
+#	log_secret(@values): registers values (passwords, keys) that must never reach
+#	the log. The registry is per process and the children inherit it with fork.
+#	It is empty unless a module registers something, so a process that registers
+#	nothing logs exactly as before.
+#	_log_mask($msg): $msg with every registered value replaced by ****. A value of
+#	4 characters or more is masked wherever it appears; a shorter one only as a
+#	whole token, so that a 1-character password does not mangle every line.
+#	The longest values go first, so that a value inside another does not leave
+#	half of the longer one visible.
+#----------------------------------------------------------------------------
+my %LOG_SECRETS=();
+my $LOG_SECRETS_RE;
+
+sub log_secret {
+my ($self,@v)=@_;
+
+	my $n=0;
+	foreach my $s (@v) {
+		next if ((! defined $s) || ref($s) || ($s eq ''));
+		next if (exists $LOG_SECRETS{$s});
+		$LOG_SECRETS{$s}=1;
+		$n++;
+	}
+	$LOG_SECRETS_RE=undef if ($n);
+	return $n;
+}
+
+sub _log_mask {
+my ($msg)=@_;
+
+	return $msg if ((! defined $msg) || (! %LOG_SECRETS));
+	if (! defined $LOG_SECRETS_RE) {
+		my @alt = map { (length($_)>=4) ? quotemeta($_) : '(?<!\w)'.quotemeta($_).'(?!\w)' }
+			sort { (length($b) <=> length($a)) || ($a cmp $b) } keys %LOG_SECRETS;
+		my $re = join('|',@alt);
+		$LOG_SECRETS_RE = qr/(?:$re)/;
+	}
+	$msg =~ s/$LOG_SECRETS_RE/****/g;
+	return $msg;
+}
+
+# Only for the tests
+sub _log_secrets_clear { %LOG_SECRETS=(); $LOG_SECRETS_RE=undef; }
+
+#----------------------------------------------------------------------------
 # log
 #----------------------------------------------------------------------------
 sub log  {
@@ -1059,6 +1105,8 @@ my ($self,$level,@arg) = @_;
 	if ( $LOG_PRIORITY{$level} < $LOG_PRIORITY{$level_cfg} ) {return;}
 
    my $v=join('',@arg);
+   # Registered secrets never reach the log (PROY-CNM-Syslog-Motor-Plan, phase 1)
+   $v=_log_mask($v) if (%LOG_SECRETS);
    return if ($v eq $LOGMSG_1);
    $LOGMSG_1=$v;
 
@@ -1069,7 +1117,7 @@ my ($self,$level,@arg) = @_;
   # my $t="\[$secs:$microsecs\]";
   # my $msg = join('',$t,@arg) || "Registro de log";
 
-   my $msg = join('',@arg) || "Registro de log";
+   my $msg = $v || "Registro de log";
 
    my ($pack,$filename,$line) = caller;
    $msg .= " ($filename $line)\n" unless $msg =~ /\n$/;

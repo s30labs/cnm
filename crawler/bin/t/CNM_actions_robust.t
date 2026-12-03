@@ -226,6 +226,8 @@ is_deeply([ map { $store->row($_)->{rc} } 1..3 ], [0,0,0], 'normal: rc 0');
 is($store->row(1)->{rcstr}, 'bien', 'normal: rcstr de la accion');
 is_deeply([ sort { $a <=> $b } ran() ], [1,2,3], 'normal: cada una, una vez');
 is_deeply(\@FILEPATH, [], 'internas: sin ruta de resultados (4.148 i)');
+is(scalar(grep { /^info actions_manager:: LANZADA ID=[123] NAME=t-[123] TASK=t_ok tipo=interna PID=\d+$/ } @LOG), 3, 'traza: LANZADA de cada una, en info (PROY-CNM-Syslog-Motor-Plan)');
+is(scalar(grep { /^info .*ACTION ID=[123] NAME=/ } @LOG), 0, 'traza: el detalle de la accion, en debug');
 
 # 2. Another process takes it between the SELECT and the UPDATE
 $store->add(id_qactions=>4, task=>'t_ok', date_start=>$T);

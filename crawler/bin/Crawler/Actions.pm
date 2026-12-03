@@ -580,10 +580,12 @@ my ($self,$dbh)=@_;
 
 
    my $rres=$store->get_device2log($dbh);
+	# The passwords never reach the log, not even in debug (column 14 is c.pwd)
+	$self->log_secret(map { $_->[14] } @$rres);
 
 my $aux=Dumper($rres);
 $aux=~s/\n/\. /g;
-$self->log('info',"do_task::[INFO] log_pull >>> rres=$aux");
+$self->log('debug',"do_task::[DEBUG] log_pull >>> rres=$aux");
 	
 	foreach my $l (@$rres) {
 
@@ -597,7 +599,7 @@ $self->log('info',"do_task::[INFO] log_pull >>> rres=$aux");
 		if (defined $cred_port) { push @vcredentials, "-port=$cred_port"; }
 		my $credentials = join (' ', @vcredentials);
 
-      $self->log('info',"do_task::[INFO] log_pull >>> START_TASK $cred_type-$ip-$logfile (id_dev=$id_dev name=$name todb=$todb script=$script last_access=$last_access last_line=$last_line parser=$parser cred_name=$cred_name credentials=$credentials)");
+      $self->log('debug',"do_task::[DEBUG] log_pull >>> START_TASK $cred_type-$ip-$logfile (id_dev=$id_dev name=$name todb=$todb script=$script last_access=$last_access last_line=$last_line parser=$parser cred_name=$cred_name user=".($cred_user // '').")");
 
 		#fml por ahora comentado
 		#if ($tnow-$last_access <= $PULL_TIME) { next; }
@@ -655,10 +657,10 @@ $self->log('info',"do_task::[INFO] log_pull >>> rres=$aux");
          my ($filename, $share, $suffix) = fileparse($logfile);
 			$share=~s/\/*(\S+)\/*/$1/;
          my $remote = CNMScripts::CIFS->new( 'host'=>$ip, 'credentials'=>$credentials, 'share'=>$share );
-         $self->log('info',"do_task::[INFO] log_pull >>> **DEBUG** cifs: ip=$ip credentials=$credentials logfile=$logfile share=$share remote=$remote");
+         $self->log('debug',"do_task::[DEBUG] log_pull >>> cifs: ip=$ip logfile=$logfile share=$share remote=$remote");
          my $mount_point = $remote->connect();
 
-         $self->log('info',"do_task::[INFO] log_pull >>> **DEBUG** cifs: ip=$ip mount_point=$mount_point");
+         $self->log('debug',"do_task::[DEBUG] log_pull >>> cifs: ip=$ip mount_point=$mount_point");
 
          my $script1 = '/opt/crawler/bin/libexec/linux_log_parser.pl';
 			my $mounted_file = $mount_point.'/'.$filename;
@@ -667,7 +669,7 @@ $self->log('info',"do_task::[INFO] log_pull >>> rres=$aux");
 			if ($remote->err_num()!=0) {$stderr = $remote->err_str(); }
 			elsif (defined $mount_point) {
 
-         	$self->log('info',"do_task::[INFO] log_pull >>> cifs: $script1 $params");
+         	$self->log('debug',"do_task::[DEBUG] log_pull >>> cifs: $script1 $params");
 				my $cmd = `$script1 $params`;
    			capture sub { $rc=system($cmd); } => \$stdout, \$stderr;
 
@@ -715,12 +717,12 @@ $self->log('info',"do_task::[INFO] log_pull >>> rres=$aux");
 				$condition = " Logfile = '$logfile' "; ;
 			   my $last_time = $wmi->time2date($last_line);
    			$condition .= "AND TimeGenerated>'$last_time'";
-				$self->log('info',"do_task::[INFO] log_pull wmi wmi=$wmi condition=$condition");
+				$self->log('debug',"do_task::[DEBUG] log_pull wmi wmi=$wmi condition=$condition");
 
 				$evlines = $wmi->get_wmi_lines("\"SELECT * from Win32_NTLogEvent Where $condition\"");
 
 				my $nl = scalar(@$evlines);
-				$self->log('info',"do_task::[INFO]++++ log_pull LINES=$nl wmi wmi=$wmi condition=$condition");
+				$self->log('debug',"do_task::[DEBUG] log_pull LINES=$nl wmi wmi=$wmi condition=$condition");
 			}
 
 			if ($wmi->err_num() != 0) {
@@ -808,7 +810,8 @@ $self->log('debug',"do_task::[INFO] log_pull STORE LINE >>> $nl");
 
       my $n1=scalar @lines;
       my $n2=scalar @new_lines;
-     	$self->log('info',"do_task::[INFO] log_pull END_TASK OK $cred_type-$ip-$logfile RESULT=$n1|$n2 ($parser)");
+     	# One line per file (PROY-CNM-Syslog-Motor-Plan, phase 1); the error, if any, has its own warning above
+     	$self->log('info',"log_pull:: $cred_type-$ip-$logfile ".($error ? 'ERROR' : 'OK')." lineas=$n1 nuevas=$n2 parser=$parser");
 
 #		# Se almacena en el fichero local de CNM		
 #		if ($n2>0) {
@@ -839,7 +842,7 @@ $self->log('debug',"do_task::[INFO] log_pull STORE LINE >>> $nl");
 
 $aux=Dumper(\%update_data);
 $aux=~s/\n/\. /g;
-$self->log('info',"do_task::[INFO] ***FML*** log_pull >>> update_data=$aux");
+$self->log('debug',"do_task::[DEBUG] log_pull >>> update_data=$aux");
 
 		$store->set_device2log($dbh,\%update_data);
 
@@ -954,7 +957,7 @@ my ($self,$dbh,$id_task)=@_;
    my $rres=$store->get_from_db($dbh,$what,$table,$where);
 
 
-$self->log('info',"task2action::[**FML**] SELECT $what FROM $table WHERE $where");
+$self->log('debug',"task2action::[DEBUG] SELECT $what FROM $table WHERE $where");
 
 
    $error=$store->error();
@@ -1021,7 +1024,7 @@ $self->log('info',"task2action::[**FML**] SELECT $what FROM $table WHERE $where"
 			next;
 		}
 
-		$self->log('info',"task2action::[DEBUG] TAREA CONFIGURADA ID=$conf{'id_cfg_task_configured'} N=$conf{'name'} PARAMS=$conf{params} atype=$conf{'atype'} subtype=$conf{'subtype'} task=$conf{'task'} iptab=$iptab role_in_db=$cnm_role_in_db cnm_role=$cnm_role cnm_user=$cnm_user");
+		$self->log('debug',"task2action::[DEBUG] TAREA CONFIGURADA ID=$conf{'id_cfg_task_configured'} N=$conf{'name'} PARAMS=$conf{params} atype=$conf{'atype'} subtype=$conf{'subtype'} task=$conf{'task'} iptab=$iptab role_in_db=$cnm_role_in_db cnm_role=$cnm_role cnm_user=$cnm_user");
 
 		if ($iptab) {
 
@@ -1032,7 +1035,7 @@ $self->log('info',"task2action::[**FML**] SELECT $what FROM $table WHERE $where"
 				#next;
 			}
 			else {
-				$self->log('info',"task2action::[**FML**] TAREA $conf{'subtype'} CON DISPOSITIVOS ASOCIADOS (@{$Crawler::Actions::TASK2IP{$conf{'subtype'}}}) ($conf{'descr'})");
+				$self->log('debug',"task2action::[DEBUG] TAREA $conf{'subtype'} CON DISPOSITIVOS ASOCIADOS (@{$Crawler::Actions::TASK2IP{$conf{'subtype'}}}) ($conf{'descr'})");
 			}
 		}
 
@@ -1065,9 +1068,10 @@ $self->log('info',"task2action::[**FML**] SELECT $what FROM $table WHERE $where"
       my $f=$self->_get_results_filepath( \%action);
 		$action{'file'}=$f;
 
-$self->log('warning',"task2action::*****FML***** DESCR=$conf{'descr'} file=$f");
+$self->log('debug',"task2action::[DEBUG] DESCR=$conf{'descr'} file=$f");
 
 		# Si hay un restore en curso no almaceno en qactions
+		my ($owned,$inserted)=(0,0);
 		my $nr = $self->check_running_restore();
 		if (($script eq 'linux_app_restore_passive_from_active.pl') && ($nr>0)) {
 			$self->log('info',"task2action:: RESTORE EN CURSO");
@@ -1075,14 +1079,15 @@ $self->log('warning',"task2action::*****FML***** DESCR=$conf{'descr'} file=$f");
 		# Se almacena la accion en qactions (situacion normal)
 		else {
 			# Role cmd: the action is born taken by this process (REG-CNM-Deuda 4.148, k)
-			my $owned = (($self->role() ne 'daemon') && ($action{'status'} == STAT_READY)) ? 1 : 0;
+			$owned = (($self->role() ne 'daemon') && ($action{'status'} == STAT_READY)) ? 1 : 0;
 			if ($owned) {
 				$action{'status'}=STAT_RUN;
 				$action{'pid'}=$$;
 				$action{'date_start'}=$TNOW;
 			}
 			$store->insert_to_db($dbh,'qactions',\%action);
-			push @own, $action{'name'} if ($owned && (! $store->error()));
+			$inserted = ($store->error()) ? 0 : 1;
+			push @own, $action{'name'} if ($owned && $inserted);
 		}
 
 		$error=$store->error();
@@ -1094,7 +1099,11 @@ $self->log('warning',"task2action::*****FML***** DESCR=$conf{'descr'} file=$f");
       else {
          $lastcmd = $store->lastcmd();
 			$lastcmd =~  s/\n/ /g;
-			$self->log('info',"task2action::[DEBUG] T->action NAME=$action{'name'} ACTION=$action{'action'} CMD=$action{'cmd'}  PARAMS=$action{'params'} (SQL=$lastcmd)");
+			# Trace of an action, line 1 of 3: ENCOLADA, LANZADA, TERMINADA (PROY-CNM-Syslog-Motor-Plan, phase 1)
+			if ($inserted && ($action{'status'} != STAT_END)) {
+				$self->log('info',"task2action:: ENCOLADA NAME=$action{'name'} TASK=$action{'task'} ACTION=$action{'action'} ATYPE=$action{'atype'} DESCR=$action{'descr'}".(($owned) ? " (la lanza este proceso, PID=$$)" : ''));
+			}
+			$self->log('debug',"task2action::[DEBUG] T->action NAME=$action{'name'} ACTION=$action{'action'} CMD=$action{'cmd'}  PARAMS=$action{'params'} (SQL=$lastcmd)");
       }
 
 		# Es tarea de TEST ==> SE BORRA
@@ -1112,7 +1121,7 @@ $self->log('warning',"task2action::*****FML***** DESCR=$conf{'descr'} file=$f");
 
 			$lastcmd = $store->lastcmd();
 			$lastcmd =~  s/\n/ /g;
-$self->log('info',"task2action::[DEBUG] BORRO T $action{action} y params=$action{params} (SQL=$lastcmd)");
+$self->log('debug',"task2action::[DEBUG] BORRO T $action{action} y params=$action{params} (SQL=$lastcmd)");
 		}
 		# No es tarea de TEST
 		else {
@@ -1120,7 +1129,7 @@ $self->log('info',"task2action::[DEBUG] BORRO T $action{action} y params=$action
 			if ($conf{'frec'} ne 'U') {
 				if ($conf{'exec'}==1) { $conf{'date'}=$date; }
 				else { $conf{'date'}=$self->get_next_date($crontime); }
-$self->log('info',"task2action:: TAREA PERIODICA - Siguiente ejecucion: $conf{'date'} (exec=$conf{'exec'})");
+$self->log('debug',"task2action::[DEBUG] TAREA PERIODICA - Siguiente ejecucion: $conf{'date'} (exec=$conf{'exec'})");
 
 			}
 			# Tarea unica
@@ -1296,7 +1305,7 @@ my ($self,$dbh,$own)=@_;
 
 		my %dbdata=( 'id_qactions'=>$l->[0], 'name'=>$l->[1], 'descr'=>$l->[2], 'action'=>$l->[3], 'atype'=>$l->[4], 'cmd'=>$l->[5], 'params'=>$l->[6], 'format'=>$l->[7], 'task'=>$l->[8], 'id_proxy'=>$l->[9], 'app_name'=>$l->[10] );
 
-		$self->log('info',"actions_manager::[INFO] ACTION ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ACTION=$dbdata{action} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} PARAMS=$dbdata{params} FORMAT=$dbdata{format} TASK=$dbdata{task} ID_PROXY=$dbdata{id_proxy} app_name=$dbdata{app_name}");
+		$self->log('debug',"actions_manager::[DEBUG] ACTION ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ACTION=$dbdata{action} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} PARAMS=$dbdata{params} FORMAT=$dbdata{format} TASK=$dbdata{task} ID_PROXY=$dbdata{id_proxy} app_name=$dbdata{app_name}");
 
 		if ($daemon && (! $self->set_run_status($dbh,$dbdata{'id_qactions'}))) {
 			$self->log('info',"actions_manager::[INFO] ACTION ID=$dbdata{id_qactions} ya no esta en cola (la ha tomado otro proceso o ha cambiado): no se lanza");
@@ -1364,6 +1373,7 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 				$prov->dbh($child_dbh);
 				$store->dbh($child_dbh);
 
+				my $t0=[gettimeofday];
 				eval {
 					($rc,$rcstr) = &{$internal->{$dbdata{'task'}}}($self,$prov,$child_dbh,$store,\%dbdata);
 				};
@@ -1373,8 +1383,8 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 				}
 				($rc,$rcstr) = action_result($rc,$rcstr,$err);
 
-				$self->log('info',"actions_manager::[**FML**] ***END INTERNAL PID=$$*** [$tag] TASK=$dbdata{'task'} rc=$rc rcstr=$rcstr");
-				$self->_end_action($child_dbh,$dbdata{'id_qactions'},$rc,$rcstr);
+				$self->log('debug',"actions_manager::[DEBUG] END INTERNAL PID=$$ [$tag] TASK=$dbdata{'task'} rc=$rc rcstr=$rcstr");
+				$self->_end_action($child_dbh,$dbdata{'id_qactions'},$rc,$rcstr,{'t0'=>$t0,'name'=>$dbdata{'name'},'task'=>$dbdata{'task'}});
 			};
 			if ($@) { $self->log('warning',"actions_manager::[WARN] [$tag] hijo de la accion $dbdata{id_qactions}: ".one_line($@,400)); }
 			exit;
@@ -1382,7 +1392,8 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 
 		$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
 
-		$self->log('info',"actions_manager::[INFO] ***START INTERNAL PID=$child*** [$tag] TASK=$dbdata{task} ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} PARAMS=$dbdata{params} FORMAT=$dbdata{format} FILE=$f");
+		# Trace of an action, line 2 of 3
+		$self->log('info',"actions_manager:: LANZADA ID=$dbdata{id_qactions} NAME=$dbdata{name} TASK=$dbdata{task} tipo=interna PID=$child");
 		return (undef,0);
 	}
 
@@ -1404,7 +1415,7 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 			eval {
 				my $child_dbh=$store->fork_db($dbh);
 				$res=$self->_start_external_cmd($script,$params,\%dbdata,$f,$tag,$child_dbh);
-				$self->log('info',"actions_manager::[**FML**] ***END EXTERNAL PID=$$*** [$tag] TASK=$dbdata{'task'} res=$res");
+				$self->log('debug',"actions_manager::[DEBUG] END EXTERNAL PID=$$ [$tag] TASK=$dbdata{'task'} res=$res");
 			};
 			if ($@) { $self->log('warning',"actions_manager::[WARN] [$tag] hijo de la accion $dbdata{id_qactions}: ".one_line($@,400)); }
 			exit;
@@ -1412,7 +1423,9 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 
 		$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
 
-		$self->log('info',"actions_manager::[INFO] ***START EXTERNAL PID=$child*** [$tag] TASK=$dbdata{task} ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
+		# Trace of an action, line 2 of 3
+		$self->log('info',"actions_manager:: LANZADA ID=$dbdata{id_qactions} NAME=$dbdata{name} TASK=$dbdata{task} tipo=externa PID=$child");
+		$self->log('debug',"actions_manager::[DEBUG] START EXTERNAL PID=$child [$tag] ID=$dbdata{id_qactions} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
 		return (undef,0);
 	}
 
@@ -1430,7 +1443,7 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 
 			my $child_dbh=$store->fork_db($dbh);
 			$res=$self->_start_external_cmd($script,$params,\%dbdata,$f,$tag,$child_dbh);
-			$self->log('info',"actions_manager::[**FML**] ***END EXTERNAL PID=$$*** [$tag] TASK=$dbdata{'task'} res=$res");
+			$self->log('debug',"actions_manager::[DEBUG] END EXTERNAL PID=$$ [$tag] TASK=$dbdata{'task'} res=$res");
 		};
 		if ($@) { $self->log('warning',"actions_manager::[WARN] [$tag] hijo de la accion $dbdata{id_qactions}: ".one_line($@,400)); }
 		exit;
@@ -1438,7 +1451,9 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 
 	$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
 
-	$self->log('info',"actions_manager::[INFO] ***START EXTERNAL PID=$child*** [$tag] TASK=$dbdata{task} ID=$dbdata{id_qactions} NAME=$dbdata{name} DESCR=$dbdata{descr} ATYPE=$dbdata{atype} CMD=$dbdata{cmd} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
+	# Trace of an action, line 2 of 3
+	$self->log('info',"actions_manager:: LANZADA ID=$dbdata{id_qactions} NAME=$dbdata{name} TASK=$dbdata{task} tipo=externa PID=$child");
+	$self->log('debug',"actions_manager::[DEBUG] START EXTERNAL PID=$child [$tag] ID=$dbdata{id_qactions} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
 	return ($f,0);
 }
 
@@ -1447,6 +1462,9 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 # internal_actions: the table of internal actions, in a method for the tests
 #----------------------------------------------------------------------------
 sub _fork { return fork(); }
+
+# _nbytes($text): size in bytes of what a script returned (for TERMINADA)
+sub _nbytes { my ($t)=@_; return 0 if (! defined $t); use bytes; return length($t); }
 sub internal_actions { return \%ACTION_CODE_INTERNAL; }
 
 #----------------------------------------------------------------------------
@@ -1681,7 +1699,7 @@ my ($self,$dbh,$aname,$params,$globalp)=@_;
 
 my $aux=Dumper($global);
 $aux=~s/\n/\. /g;
-$self->log('info',"_params2cmd::[INFO] global>>> $aux");
+$self->log('debug',"_params2cmd::[DEBUG] global>>> $aux");
 
 	my $store=$self->store();
    my $what='s.script,s.prefix,a.value,s.param_type';
@@ -1698,7 +1716,7 @@ $self->log('info',"_params2cmd::[INFO] global>>> $aux");
 		$script = $l->[0];
 		my ($prefix,$value,$param_type)=($l->[1],$l->[2],$l->[3]);
 
-   $self->log('info',"_params2cmd::[**FML**] script=$script **PREVIO** value=$value");
+   $self->log('debug',"_params2cmd::[DEBUG] script=$script PREVIO value=$value");
 
 		# Si existen variables globales, se sustituyen.
 		#if (exists $global->{'var'}->[0]->{$value}) { $value=$global->{'var'}->[0]->{$value}; }
@@ -1707,11 +1725,11 @@ $self->log('info',"_params2cmd::[INFO] global>>> $aux");
       $value =~ s/^"(.*)"$/$1/g;
       if ($value =~ /\S+\s+\S+/) { $value = '"'.$value.'"';
 
-   $self->log('info',"_params2cmd::[**FML**] script=$script **ESPACIOS** value=$value");
+   $self->log('debug',"_params2cmd::[DEBUG] script=$script ESPACIOS value=$value");
 }
 else {
 
-$self->log('info',"_params2cmd::[**FML**] script=$script **SIN ESPACIOS** value=$value");
+$self->log('debug',"_params2cmd::[DEBUG] script=$script SIN ESPACIOS value=$value");
 }
 
 
@@ -1724,8 +1742,8 @@ $self->log('info',"_params2cmd::[**FML**] script=$script **SIN ESPACIOS** value=
 	}
 
 	my $args = join(' ', @params2cmd);
-	$self->log('info',"_params2cmd::[**FML**] script=$script args=$args (aname=$aname)");
-	$self->log('info',"_params2cmd::[**FML**] **DEBUG** SELECT s.script,s.prefix,a.value,s.param_type FROM cfg_script_param s, cfg_app_param a WHERE s.script=a.script and a.hparam=s.hparam and a.aname='$aname' and a.enable=1 order by s.position");
+	$self->log('debug',"_params2cmd::[DEBUG] script=$script args=$args (aname=$aname)");
+	$self->log('debug',"_params2cmd::[DEBUG] SELECT s.script,s.prefix,a.value,s.param_type FROM cfg_script_param s, cfg_app_param a WHERE s.script=a.script and a.hparam=s.hparam and a.aname='$aname' and a.enable=1 order by s.position");
  
    return {'script'=>$script, 'args'=>$args};
 }
@@ -1800,7 +1818,7 @@ my ($self,$dbh,$id_qactions,$pid)=@_;
 	my $rv=$store->update_db($dbh,'qactions',{'pid'=>$pid, 'date_start'=>$tnow },"id_qactions=$id_qactions");
 
    if ($libSQL::err) {
-      $self->log('info',"_update_action_pid::[ERROR BD] ($libSQL::err) $libSQL::errstr");
+      $self->log('warning',"_update_action_pid::[ERROR BD] ($libSQL::err) $libSQL::errstr");
    }
 }
 
@@ -1810,7 +1828,7 @@ my ($self,$dbh,$id_qactions,$pid)=@_;
 # Almacena el estado de finalizado de la accion
 #----------------------------------------------------------------------------
 sub _end_action  {
-my ($self,$dbh,$id_qactions,$rc,$rcstr)=@_;
+my ($self,$dbh,$id_qactions,$rc,$rcstr,$info)=@_;
 
 	my $store=$self->store();
 	my %d=();
@@ -1824,13 +1842,13 @@ my ($self,$dbh,$id_qactions,$rc,$rcstr)=@_;
 	# Cuando la tarea sea muy larga y haya expirado el timeout (p.ej. una auditoria de red)
 	if (! defined $dbh) {
 		$dbh=$store->open_db();
-		$self->log('info',"_end_action:: id_qactions=$id_qactions RECONNECT DB DBH=$dbh");
+		$self->log('debug',"_end_action:: id_qactions=$id_qactions RECONNECT DB DBH=$dbh");
 	}
    my $rv=$store->update_db($dbh,'qactions',\%d,"id_qactions=$id_qactions");
 
 	# Si la accion fuera muy larga puede ser necesqaria una reconexion a la BBDD por timeout
    if ($libSQL::err) {
-		$self->log('info',"_end_action::[ERROR BD] ($libSQL::err) $libSQL::errstr");
+		$self->log('warning',"_end_action::[ERROR BD] ($libSQL::err) $libSQL::errstr");
       $dbh=$store->open_db();
       $self->dbh($dbh);
       if ($libSQL::err) { $self->log('warning',"_end_action::[ERROR BD] NEW DBH ($libSQL::err) $libSQL::errstr"); }
@@ -1838,9 +1856,17 @@ my ($self,$dbh,$id_qactions,$rc,$rcstr)=@_;
    	$store->update_db($dbh,'qactions',\%d,"id_qactions=$id_qactions");
    }
 
-	$self->log('info',"_end_action:: id_qactions=$id_qactions rc=$rc rcstr=$rcstr (rv=$rv) cmd=$libSQL::cmd DBH=$dbh");
+	$self->log('debug',"_end_action:: id_qactions=$id_qactions rc=$rc rcstr=$rcstr (rv=$rv) cmd=$libSQL::cmd DBH=$dbh");
 	my $rx=$store->close_db($dbh);
-	$self->log('info',"_end_action:: id_qactions=$id_qactions CLOSE DB (rx=$rx)");
+	$self->log('debug',"_end_action:: id_qactions=$id_qactions CLOSE DB (rx=$rx)");
+
+	# Trace of an action, line 3 of 3. A rc other than 0 is an anomaly: warning.
+	$info = {} if (ref($info) ne 'HASH');
+	my $dur = (ref($info->{'t0'}) eq 'ARRAY') ? sprintf('%.1fs',tv_interval($info->{'t0'})) : '-';
+	my $out = (defined $info->{'out'}) ? $info->{'out'} : '-';
+	my $who = (defined $info->{'name'}) ? " NAME=$info->{'name'} TASK=".($info->{'task'} // '') : '';
+	$self->log((($rc // 1) == 0) ? 'info' : 'warning',
+		"_end_action:: TERMINADA ID=$id_qactions$who rc=".($rc // 'undef')." dur=$dur salida=$out rcstr=".one_line($rcstr,200));
 }
 
 
@@ -2030,6 +2056,8 @@ my ($self,$script,$params,$dbdata,$f,$tag,$dbh)=@_;
 
 	my ($rc,$rcstr);
 	my $FOUT;
+	my $t0=[gettimeofday];
+	my $out_bytes=0;
 
 
   	my $xagent=$self->xagent();
@@ -2043,6 +2071,8 @@ my ($self,$script,$params,$dbdata,$f,$tag,$dbh)=@_;
    $xagent->get_proxy_credentials($id_proxy,$proxies);
 
 	my $exec_vector=$xagent->exec_vector();
+	# Neither the proxy password nor its passphrase reach the log (Xagent logs the CMD)
+	$self->log_secret($exec_vector->{'proxy_pwd'}, $exec_vector->{'proxy_passphrase'});
 
    my($filename, $directories, $suffix) = fileparse($f);
 	$directories=~s/^(.+)\/$/$1/;
@@ -2058,6 +2088,11 @@ my ($self,$script,$params,$dbdata,$f,$tag,$dbh)=@_;
 	}
 
 	my $credentials = $store->get_device_credentials($dbh);
+	# The device passwords are put into the params (and Xagent logs them in SCRIPT_START):
+	# they are registered so that they never reach the log, at any level.
+	foreach my $ip (keys %$credentials) {
+		$self->log_secret(map { $credentials->{$ip}->{$_} } grep { /pwd/ } keys %{$credentials->{$ip}});
+	}
 
 	# El resultado viene sin formato
 	# -----------------------------------------------------------------------
@@ -2090,11 +2125,12 @@ my ($self,$script,$params,$dbdata,$f,$tag,$dbh)=@_;
 			}
    		$xagent->exec_vector($exec_vector);
 
-			$self->log('info',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP RAW IP=$ip CMD=$file_script $exec_vector->{'params'} file=$f format=$format");
+			$self->log('debug',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP RAW IP=$ip CMD=$file_script $exec_vector->{'params'} file=$f format=$format");
 			my $out_cmd=$xagent->execScript();
 			$stdout=join("\n", @$out_cmd);
 
 			my $stdout_utf8 = encode('utf8', $stdout);
+			$out_bytes += _nbytes($stdout_utf8);
 
 			$all_data{$ip}={'data'=>$stdout_utf8, 'ts'=>$ts};
 		}
@@ -2112,7 +2148,7 @@ my ($self,$script,$params,$dbdata,$f,$tag,$dbh)=@_;
 
 			my $timedate=$self->time2date($all_data{$ip}->{'ts'});
 
-$self->log('info',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP RAW ip=$ip data=$all_data{$ip}->{'data'}");
+$self->log('debug',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP RAW ip=$ip data=$all_data{$ip}->{'data'}");
 
 			my $R1='<row id="'.$cnt.'"><cell>'.$timedate.'</cell><cell>'.$ip.'</cell><cell style="word-break: break-all"><![CDATA['.$all_data{$ip}->{'data'}.']]></cell></row>'."\n";
 
@@ -2155,22 +2191,23 @@ $self->log('info',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP RAW ip=
 	         if (exists $credentials->{$ip}) {
    	         foreach my $v (keys %{$credentials->{$ip}}) {
 						if ($v=~/pwd/) { $credentials->{$ip}->{$v} = "'".$credentials->{$ip}->{$v}."'"; }
-         			$self->log('info',"_start_external_cmd:: [$tag] **DEBUG** IP=$ip v=$v VALOR=$credentials->{$ip}->{$v}  ($exec_vector->{'params'})");
+         			$self->log('debug',"_start_external_cmd:: [$tag] IP=$ip v=$v");
 						my $k="\\".$v;
       	         $exec_vector->{'params'}=~s/$k/$credentials->{$ip}->{$v}/;
          	   }
          	}
          	$xagent->exec_vector($exec_vector);
 
-         	$self->log('warning',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP JSON IP=$ip CMD=$file_script $exec_vector->{'params'}");
+         	$self->log('debug',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP JSON IP=$ip CMD=$file_script $exec_vector->{'params'}");
 	         my $out_cmd=$xagent->execScript();
    	      $stdout=join("\n", @$out_cmd);
+				$out_bytes += _nbytes($stdout);
 
          	($data, $col_map) = split (/\n/, $stdout);
 				$all_data{$ip}=$data;				
 
-         	$self->log('warning',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP JSON data=$data");
-         	$self->log('warning',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP JSON col_map=$col_map");
+         	$self->log('debug',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP JSON data=$data");
+         	$self->log('debug',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP JSON col_map=$col_map");
 
 			}
 
@@ -2188,12 +2225,12 @@ $self->log('info',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP RAW ip=
 			if (! $rc) {
 				$self->log('warning',"_start_external_cmd:: [$tag] **ERROR AL MOVER*** $finuse -> $f ($!) ID=$id_qactions");
 			}
-$self->log('warning',"_start_external_cmd:: [$tag] **DEBUG*** $finuse -> $f ($!) ID=$id_qactions");
+$self->log('debug',"_start_external_cmd:: [$tag] $finuse -> $f ID=$id_qactions");
 
       };
       if ($@) {
 			$@ =~s/\n/\.\./;
-         $self->log('warning',"_start_external_cmd:: [$tag] ID=$id_qactions **ERROR** ($@) EXEC APP JSON file=$f data=$data  CMD=$file_script $exec_vector->{'params'} (params=$params)");
+         $self->log('warning',"_start_external_cmd:: [$tag] ID=$id_qactions **ERROR** ($@) EXEC APP JSON file=$f data=".one_line($data,400)."  CMD=$file_script $exec_vector->{'params'} (params=$params)");
 			if (-f $finuse) { 
 				$rc=move($finuse,$f);
          	if (! $rc) {
@@ -2236,10 +2273,11 @@ $self->log('warning',"_start_external_cmd:: [$tag] **DEBUG*** $finuse -> $f ($!)
          $xagent->exec_vector($exec_vector);
 
          $stdout=$xagent->execScript();
+         $out_bytes += _nbytes((ref($stdout) eq 'ARRAY') ? join("\n",@$stdout) : $stdout);
 
          my $res_xml = encode('utf8', $stdout);
 
-			$self->log('info',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP SIFORMAT IP=$ip cmd=$file_script $exec_vector->{'params'}  file=$f format=$format");
+			$self->log('debug',"_start_external_cmd:: [$tag] ID=$id_qactions EXEC APP SIFORMAT IP=$ip cmd=$file_script $exec_vector->{'params'}  file=$f format=$format");
 			
 			# Si ya existe el fichero de resultados con datos
 			#if ( (-f $f) && (-s $f >0) ) {
@@ -2322,9 +2360,9 @@ $self->log('warning',"_start_external_cmd:: [$tag] **DEBUG*** $finuse -> $f ($!)
 	
   	#($rc,$rcstr)=(0,"file://$f");
   	($rc,$rcstr)=(0,"APLICACION: $app_name");
-   $self->_end_action(undef,$id_qactions,$rc,$rcstr);
+   $self->_end_action(undef,$id_qactions,$rc,$rcstr,{'t0'=>$t0,'out'=>$out_bytes,'name'=>$dbdata->{'name'},'task'=>$dbdata->{'task'}});
 
-	$self->log('info',"_start_external_cmd:: ***END EXTERNAL PID=$$*** [$tag] ID=$id_qactions rc=$rc rcstr=$rcstr");
+	$self->log('debug',"_start_external_cmd:: END EXTERNAL PID=$$ [$tag] ID=$id_qactions rc=$rc rcstr=$rcstr");
 
 	$self->dispath_notifications($dbh,$tag,$f);
 
