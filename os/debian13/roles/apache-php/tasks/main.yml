@@ -156,6 +156,20 @@
   notify:
    - restart apache2
 
+# Zona horaria de PHP, desde cnm_timezone (la misma que fija el rol base en el
+# sistema). En conf.d y no en php.ini, como el endurecimiento. Sin date.timezone,
+# el PHP 8.4 de Debian 13 usa UTC y el 7.4 de Debian 11 la deduce del sistema
+# (Europe/Berlin con CET). Referencia: cnm-docs REG-CNM-Deuda 4.154.
+- name: PHP Apache timezone (conf.d/99-cnm-timezone.ini)
+  template: src=php-cnm-timezone.ini.j2 dest=/etc/php/8.4/apache2/conf.d/99-cnm-timezone.ini owner=root group=root mode=0644
+  tags: apache-php
+  notify:
+   - restart apache2
+
+- name: PHP CLI timezone (conf.d/99-cnm-timezone.ini)
+  template: src=php-cnm-timezone.ini.j2 dest=/etc/php/8.4/cli/conf.d/99-cnm-timezone.ini owner=root group=root mode=0644
+  tags: apache-php
+
 # Comprueba el valor EFECTIVO con la configuracion que carga Apache, no la del
 # CLI. Falla si php no se ejecuta (rc) y si la directiva no se reconoce
 # (var_export devuelve false): un vacio no puede pasar por correcto.
@@ -168,6 +182,23 @@
   register: upload_progress
   changed_when: false
   failed_when: upload_progress.rc != 0 or upload_progress.stdout not in ["'0'", "''"]
+  tags: apache-php
+
+# Zona horaria EFECTIVA de PHP, con la configuracion de Apache y con la del CLI.
+# Con un date.timezone invalido PHP cae a UTC: el valor no coincide y falla.
+# El -d session.save_handler=files, por lo mismo que en la tarea anterior.
+- name: Verify PHP timezone for Apache
+  shell: PHP_INI_SCAN_DIR=/etc/php/8.4/apache2/conf.d php -d session.save_handler=files -c /etc/php/8.4/apache2/php.ini -r 'echo date_default_timezone_get();'
+  register: php_tz_apache
+  changed_when: false
+  failed_when: php_tz_apache.rc != 0 or php_tz_apache.stdout != cnm_timezone
+  tags: apache-php
+
+- name: Verify PHP timezone for CLI
+  shell: php -r 'echo date_default_timezone_get();'
+  register: php_tz_cli
+  changed_when: false
+  failed_when: php_tz_cli.rc != 0 or php_tz_cli.stdout != cnm_timezone
   tags: apache-php
 
 

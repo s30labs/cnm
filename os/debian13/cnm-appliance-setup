@@ -139,6 +139,7 @@ my $CNM_VARS = <<"CNMVARS";
 
 key: gpl
 ntpserver: pool.ntp.org
+cnm_timezone: Europe/Madrid
 mtu: 1450
 ansible_python_interpreter: /usr/bin/python3
 

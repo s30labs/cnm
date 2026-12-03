@@ -3,6 +3,23 @@
 - include_vars: /cfg/cnm_vars.yml
   tags: base
 
+# Zona horaria del sistema, desde cnm_timezone (group_vars/all o
+# /cfg/cnm_vars.yml). La misma variable fija la de PHP en el rol apache-php:
+# si divergen, la consola pinta las graficas con desfase (PHP en UTC frente al
+# sistema en Europe/Madrid, medido en wwcnmprd03 el 3-dic-2026).
+# timedatectl set-timezone falla con una zona que no existe: no hay valor
+# invalido que pase. Referencia: cnm-docs REG-CNM-Deuda 4.154.
+- name: Read system timezone
+  command: timedatectl show -p Timezone --value
+  register: cnm_tz_system
+  changed_when: false
+  tags: base
+
+- name: Set system timezone ({{ cnm_timezone }})
+  command: timedatectl set-timezone {{ cnm_timezone }}
+  when: cnm_tz_system.stdout != cnm_timezone
+  tags: base
+
 # Add specified repository into sources list.
 #- name: Se asigna repositorio
 #  apt_repository: repo="{{ cnm_apt_repo }}" state=present

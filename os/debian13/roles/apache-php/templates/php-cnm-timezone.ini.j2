@@ -1,0 +1,15 @@
+; ------------------------------------------------------------------------------
+; CNM · zona horaria de PHP
+;
+; Lo genera el rol apache-php desde la variable cnm_timezone (group_vars/all o
+; /cfg/cnm_vars.yml), la misma que fija el rol base en el sistema. Se instala en
+; conf.d de Apache y del CLI con el prefijo 99- para que prevalezca sobre php.ini.
+;
+; Sin date.timezone, el PHP 8.4 de Debian 13 usa UTC y la consola pinta las
+; graficas con desfase (wwcnmprd03, 3-dic-2026).
+;
+; Referencia: cnm-docs REG-CNM-Deuda 4.154
+; ------------------------------------------------------------------------------
+
+[Date]
+date.timezone = {{ cnm_timezone }}

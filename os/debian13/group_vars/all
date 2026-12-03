@@ -13,6 +13,12 @@ key: gpl
 
 #ntpserver: pool.ntp.org
 
+# Zona horaria del appliance: la fija el rol base en el sistema y el rol
+# apache-php en PHP (date.timezone). Una sola variable para los dos, para que
+# no puedan divergir. Se cambia en /cfg/cnm_vars.yml.
+# Referencia: cnm-docs REG-CNM-Deuda 4.154.
+cnm_timezone: Europe/Madrid
+
 db_server: localhost
 db_user: onm
 db_pwd: onm1234
