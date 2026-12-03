@@ -850,6 +850,13 @@ class CNM_DB_Error
             return self::MARIADB_TO_PEAR[$nativeCode];
         }
 
+        // Un error nunca puede devolver un codigo que se evalue como 0.
+        // PDO da el SQLSTATE ('HY000', '42S22'...) y en PHP 7 'HY000' != 0 es
+        // falso: el llamador trataba el error como exito. -1 = DB_ERROR (PEAR).
+        if (!is_numeric($this->code) || (int) $this->code == 0) {
+            return '-1';
+        }
+
         return $this->code;
     }
 

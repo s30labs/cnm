@@ -1216,7 +1216,7 @@ mysql> select * from device2credential;
          // ---------------------------------------------------------------------------------------
          // Crear nueva tarea
          // mod_tareas_detalle.php
-         'new_task_configured'=>"INSERT INTO cfg_task_configured (name,frec,date,cron,subtype,atype,task,role,user) VALUES ('__NAME__','__FREC__','__DATE__','__CRON__','__SUBTYPE__',12,'__TASK__','__ROLE__','__USER__')",
+         'new_task_configured'=>"INSERT INTO cfg_task_configured (name,frec,date,cron,subtype,atype,task,role,user,params) VALUES ('__NAME__','__FREC__','__DATE__','__CRON__','__SUBTYPE__',12,'__TASK__','__ROLE__','__USER__','')",
          // ---------------------------------------------------------------------------------------
          // Modificar una tarea
          // mod_tareas_detalle.php
