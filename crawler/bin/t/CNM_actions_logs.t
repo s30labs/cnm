@@ -192,6 +192,17 @@ $a=mk('info');
 ok(grep({ /TERMINADA ID=83 rc=0 dur=- salida=- rcstr=sin info/ } @l), 'TERMINADA: sin datos de la accion, con lo que hay');
 
 #-------------------------------------------------------------------------------------------
+# 4b. create_store (Crawler.pm): the password of the database does not reach the log
+#-------------------------------------------------------------------------------------------
+Crawler::_log_secrets_clear();
+my $DBPWD='Db-Pwd-0038';
+$a=Crawler::Actions->new('cfg'=>{'db_server'=>['localhost'],'db_name'=>['onm'],'db_user'=>['onm'],'db_pwd'=>[$DBPWD],'host_name'=>['h']}, 'log_level'=>'debug', 'role'=>'cmd');
+$a->log_mode(2);
+@l=capture(sub { $a->create_store(); });
+ok(grep({ /^create_store:: hidx db_server=localhost db_name=onm db_user=onm \(/ } @l), 'create_store: la linea sale, con servidor, base y usuario ('.join(' | ',@l).')');
+is(scalar(grep { /\Q$DBPWD\E|db_pwd=/ } @l), 0, 'create_store: sin la clave de la base de datos');
+
+#-------------------------------------------------------------------------------------------
 # 5. The WAIT line carries the volume of the cycle
 #-------------------------------------------------------------------------------------------
 $a=mk('info');

@@ -796,7 +796,8 @@ my $self = shift;
 	my $log_level = $self->log_level();
 
 
-$self->log('info',"create_store:: hidx db_server=$db_server db_name=$db_name db_user=$db_user db_pwd=$db_pwd");
+# Without the password (PROY-CNM-Syslog-Motor-Plan, phase 1): it went to the log at every start
+$self->log('info',"create_store:: hidx db_server=$db_server db_name=$db_name db_user=$db_user");
 
   	my $store=Crawler::Store->new(db_server=>$db_server,db_name=>$db_name,db_user=>$db_user,db_pwd=>$db_pwd, cfg=>$rcfg,
 											host=>$host, log_level=>$log_level);
