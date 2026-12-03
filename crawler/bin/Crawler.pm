@@ -1090,6 +1090,20 @@ my ($msg)=@_;
 sub _log_secrets_clear { %LOG_SECRETS=(); $LOG_SECRETS_RE=undef; }
 
 #----------------------------------------------------------------------------
+# log_context($ctx): a tag that goes first in every line of the process, whatever the
+#	object that writes it (Actions, Xagent, Store). The child of an action sets [A:<name>],
+#	so that grep '\[A:<name>\]' gives all the lines of one execution. undef or '' removes it.
+#	Returns the previous one. Per process: the children inherit it with fork.
+#----------------------------------------------------------------------------
+my $LOG_CONTEXT;
+sub log_context {
+my ($self,$ctx)=@_;
+	my $prev=$LOG_CONTEXT;
+	$LOG_CONTEXT=$ctx;
+	return $prev;
+}
+
+#----------------------------------------------------------------------------
 # log
 #----------------------------------------------------------------------------
 sub log  {
@@ -1105,6 +1119,8 @@ my ($self,$level,@arg) = @_;
 	if ( $LOG_PRIORITY{$level} < $LOG_PRIORITY{$level_cfg} ) {return;}
 
    my $v=join('',@arg);
+   # The context of the process, if any, goes first: [A:<name>] in the child of an action
+   $v="[$LOG_CONTEXT] $v" if ((defined $LOG_CONTEXT) && ($LOG_CONTEXT ne ''));
    # Registered secrets never reach the log (PROY-CNM-Syslog-Motor-Plan, phase 1)
    $v=_log_mask($v) if (%LOG_SECRETS);
    return if ($v eq $LOGMSG_1);

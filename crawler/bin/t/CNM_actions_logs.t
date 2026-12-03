@@ -134,7 +134,7 @@ is(scalar(grep { /\Q$PROXY_PWD\E/ } @l), 0, 'externa (debug): la clave del proxy
 ok(grep({ /SCRIPT_START CMD=.* -u usuario1 -p '\*\*\*\*'/ } @l), 'externa (debug): el CMD de Xagent sale, con la clave tapada y el usuario visible');
 ok(grep({ /\(cnm\|\*\*\*\*\)/ } @l), 'externa (debug): la clave del proxy, tapada');
 my ($term)=grep { /TERMINADA/ } @l;
-like($term // '', qr/TERMINADA ID=77 NAME=abcd1234 TASK=app-x rc=0 dur=\d+\.\ds salida=24 rcstr=APLICACION: prueba/, 'externa: TERMINADA con rc, duracion y bytes de salida');
+like($term // '', qr/TERMINADA ID=77 TASK=app-x rc=0 dur=\d+\.\ds salida=24 rcstr=APLICACION: prueba/, 'externa: TERMINADA con rc, duracion y bytes de salida');
 
 Crawler::_log_secrets_clear();
 $a=mk('info');
@@ -143,6 +143,21 @@ is(scalar(grep { /\Q$PWD\E|\Q$PROXY_PWD\E/ } @l), 0, 'externa (info): ninguna cl
 is(scalar(grep { /EXEC APP RAW|data=|RECONNECT|CLOSE DB|cmd=UPDATE|DBH=/ } @l), 0, 'externa (info): ni CMD de Actions, ni la salida, ni la BD');
 is(scalar(grep { /TERMINADA ID=77/ } @l), 1, 'externa (info): TERMINADA, una vez');
 is(scalar(grep { /^_start_external_cmd::|^_end_action::/ } @l), 1, 'externa (info): de Actions, solo TERMINADA ('.join(' | ',grep { /^_start_external_cmd::|^_end_action::/ } @l).')');
+
+# The context of the child of an action: every line of the process carries it, Xagent's too
+Crawler::_log_secrets_clear();
+$a=mk('info');
+@l=capture(sub {
+	my $prev=$a->log_context('A:abcd1234');
+	$a->_start_external_cmd('prueba.pl',$params,\%dbdata,"$tmp/res-77",'app-x',undef);
+	$a->log_context($prev);
+	$a->log('info','despues del contexto');
+});
+my @ctx=grep { !/despues del contexto/ } @l;
+ok(scalar(@ctx) >= 3, 'contexto: hay lineas de Actions y de Xagent ('.scalar(@ctx).')');
+is(scalar(grep { !/^\[A:abcd1234\] / } @ctx), 0, 'contexto: todas empiezan por [A:abcd1234], las de Xagent tambien');
+ok(grep({ /^\[A:abcd1234\] execScript .*SCRIPT_START/ } @ctx), 'contexto: SCRIPT_START de Xagent, con la etiqueta');
+ok(grep({ /^despues del contexto/ } @l), 'contexto: al quitarlo, la linea vuelve a salir sin etiqueta');
 
 #-------------------------------------------------------------------------------------------
 # 3. log_pull: the dump of the rows and one line per file
@@ -171,9 +186,26 @@ $a=mk('warning');
 	$a->_end_action(undef,83,0,'sin info');
 });
 is(scalar(grep { /TERMINADA ID=81/ } @l), 0, 'TERMINADA: con rc 0 es info (no sale en warning)');
-ok(grep({ /TERMINADA ID=82 NAME=n82 TASK=t rc=1 dur=\d+\.\ds salida=- rcstr=mal con salto \(/ } @l), 'TERMINADA: con rc distinto de 0 es warning, en una linea');
+ok(grep({ /TERMINADA ID=82 TASK=t rc=1 dur=\d+\.\ds salida=- rcstr=mal con salto \(/ } @l), 'TERMINADA: con rc distinto de 0 es warning, en una linea');
 $a=mk('info');
 @l=capture(sub { $a->_end_action(undef,83,0,'sin info'); });
 ok(grep({ /TERMINADA ID=83 rc=0 dur=- salida=- rcstr=sin info/ } @l), 'TERMINADA: sin datos de la accion, con lo que hay');
+
+#-------------------------------------------------------------------------------------------
+# 5. The WAIT line carries the volume of the cycle
+#-------------------------------------------------------------------------------------------
+$a=mk('info');
+$a->lapse(60);
+$a->time_ref(time()-3600);	# late: the WAIT line without sleeping
+$a->{'_ciclo'}={'ENCOLADAS'=>4,'LANZADAS'=>3,'PERDIDAS'=>1};
+@l=capture(sub { $a->idle_time(); });
+ok(grep({ /\|WAIT=-\d+\|ENCOLADAS=4\|LANZADAS=3\|PERDIDAS=1\]/ } @l), 'WAIT: con ENCOLADAS, LANZADAS y PERDIDAS ('.join(' | ',@l).')');
+$a->lapse(1); $a->time_ref(time());	# on time: the info line, sleeping at most 1 s
+@l=capture(sub { $a->idle_time(); });
+ok(grep({ /-W- actionsd\|WAIT=[01]\|ENCOLADAS=4\|LANZADAS=3\|PERDIDAS=1 \(/ } @l), 'WAIT (a tiempo): con los contadores ('.join(' | ',@l).')');
+$a->lapse(60); $a->time_ref(time()-3600);
+delete $a->{'_ciclo'};
+@l=capture(sub { $a->idle_time(); });
+ok(grep({ /\|WAIT=-\d+\|ENCOLADAS=0\|LANZADAS=0\|PERDIDAS=0\]/ } @l), 'WAIT: sin contadores, a 0');
 
 done_testing();

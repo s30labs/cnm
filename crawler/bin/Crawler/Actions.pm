@@ -501,11 +501,13 @@ my ($self,$lapse,$range)=@_;
 				# %Crawler::Actions::TASK2DEVICE y %Crawler::Actions::TASK2IP
 				$self->register_devices($dbh);
 
+				# Counters of this cycle, for the WAIT line (PROY-CNM-Syslog-Motor-Plan, phase 1)
+				$self->{'_ciclo'}={'ENCOLADAS'=>0,'LANZADAS'=>0,'PERDIDAS'=>0};
 				$self->task2action($dbh,undef);
 
 				# Actions in status 1 whose process no longer exists (REG-CNM-Deuda 4.148, a).
 				# Only actionsd does it: notificationsd and actions also call actions_manager.
-				$self->reap_lost_actions($dbh);
+				$self->{'_ciclo'}{'PERDIDAS'} = ($self->reap_lost_actions($dbh) || 0);
 
 				$self->actions_manager($dbh);
 
@@ -541,9 +543,12 @@ my ($self)=@_;
    #my $wait = $tnext - time;
    my $time_ref=$self->time_ref();
    my $wait = ($time_ref->{'time'} + $self->lapse()) - time;
-   if ($wait < 0) {  $self->log('warning',"do_task::[WARN] *S* [$0:$$|WAIT=$wait]");   }
+   # Volume of the cycle: actions queued, launched and lost ones closed (see do_task)
+   my $c=(ref($self->{'_ciclo'}) eq 'HASH') ? $self->{'_ciclo'} : {};
+   my $vol=join('', map { "|$_=".($c->{$_} // 0) } qw(ENCOLADAS LANZADAS PERDIDAS));
+   if ($wait < 0) {  $self->log('warning',"do_task::[WARN] *S* [$0:$$|WAIT=$wait$vol]");   }
    else {
-      $self->log('info',"do_task::[INFO] -W- actionsd|WAIT=$wait");
+      $self->log('info',"do_task::[INFO] -W- actionsd|WAIT=$wait$vol");
       sleep $wait;
    }
    #----------------------------------------------------
@@ -1101,7 +1106,8 @@ $self->log('debug',"task2action::[DEBUG] DESCR=$conf{'descr'} file=$f");
 			$lastcmd =~  s/\n/ /g;
 			# Trace of an action, line 1 of 3: ENCOLADA, LANZADA, TERMINADA (PROY-CNM-Syslog-Motor-Plan, phase 1)
 			if ($inserted && ($action{'status'} != STAT_END)) {
-				$self->log('info',"task2action:: ENCOLADA NAME=$action{'name'} TASK=$action{'task'} ACTION=$action{'action'} ATYPE=$action{'atype'} DESCR=$action{'descr'}".(($owned) ? " (la lanza este proceso, PID=$$)" : ''));
+				$self->{'_ciclo'}{'ENCOLADAS'}++ if (ref($self->{'_ciclo'}) eq 'HASH');
+				$self->log('info',"[A:$action{'name'}] task2action:: ENCOLADA TASK=$action{'task'} ACTION=$action{'action'} ATYPE=$action{'atype'} DESCR=$action{'descr'}".(($owned) ? " (la lanza este proceso, PID=$$)" : ''));
 			}
 			$self->log('debug',"task2action::[DEBUG] T->action NAME=$action{'name'} ACTION=$action{'action'} CMD=$action{'cmd'}  PARAMS=$action{'params'} (SQL=$lastcmd)");
       }
@@ -1367,6 +1373,7 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 		if (! defined $child) { return (undef, $self->_fork_failed($dbh,\%dbdata)); }
 		if ($child==0) {
 
+			$self->log_context("A:$dbdata{name}");	# every line of this child, Xagent's too
 			$dbh->{InactiveDestroy}=1 if (ref($dbh));
 			eval {
 				my $child_dbh=$store->fork_db($dbh);
@@ -1393,7 +1400,8 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 		$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
 
 		# Trace of an action, line 2 of 3
-		$self->log('info',"actions_manager:: LANZADA ID=$dbdata{id_qactions} NAME=$dbdata{name} TASK=$dbdata{task} tipo=interna PID=$child");
+		$self->{'_ciclo'}{'LANZADAS'}++ if (ref($self->{'_ciclo'}) eq 'HASH');
+		$self->log('info',"[A:$dbdata{name}] actions_manager:: LANZADA ID=$dbdata{id_qactions} TASK=$dbdata{task} tipo=interna PID=$child");
 		return (undef,0);
 	}
 
@@ -1411,6 +1419,7 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 		if (! defined $child) { return (undef, $self->_fork_failed($dbh,\%dbdata)); }
 		if ($child==0) {
 
+			$self->log_context("A:$dbdata{name}");	# every line of this child, Xagent's too
 			$dbh->{InactiveDestroy}=1 if (ref($dbh));
 			eval {
 				my $child_dbh=$store->fork_db($dbh);
@@ -1424,7 +1433,8 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 		$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
 
 		# Trace of an action, line 2 of 3
-		$self->log('info',"actions_manager:: LANZADA ID=$dbdata{id_qactions} NAME=$dbdata{name} TASK=$dbdata{task} tipo=externa PID=$child");
+		$self->{'_ciclo'}{'LANZADAS'}++ if (ref($self->{'_ciclo'}) eq 'HASH');
+		$self->log('info',"[A:$dbdata{name}] actions_manager:: LANZADA ID=$dbdata{id_qactions} TASK=$dbdata{task} tipo=externa PID=$child");
 		$self->log('debug',"actions_manager::[DEBUG] START EXTERNAL PID=$child [$tag] ID=$dbdata{id_qactions} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
 		return (undef,0);
 	}
@@ -1436,6 +1446,7 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 	if (! defined $child) { return (undef, $self->_fork_failed($dbh,\%dbdata)); }
 	if ($child==0) {
 
+		$self->log_context("A:$dbdata{name}");	# every line of this child, Xagent's too
 		$dbh->{InactiveDestroy}=1 if (ref($dbh));
 		eval {
 			open(STDOUT,">/dev/null");
@@ -1452,7 +1463,8 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 	$self->_update_action_pid($dbh,$dbdata{'id_qactions'},$child);
 
 	# Trace of an action, line 2 of 3
-	$self->log('info',"actions_manager:: LANZADA ID=$dbdata{id_qactions} NAME=$dbdata{name} TASK=$dbdata{task} tipo=externa PID=$child");
+	$self->{'_ciclo'}{'LANZADAS'}++ if (ref($self->{'_ciclo'}) eq 'HASH');
+	$self->log('info',"[A:$dbdata{name}] actions_manager:: LANZADA ID=$dbdata{id_qactions} TASK=$dbdata{task} tipo=externa PID=$child");
 	$self->log('debug',"actions_manager::[DEBUG] START EXTERNAL PID=$child [$tag] ID=$dbdata{id_qactions} SCRIPT=$script PARAMS=$params FORMAT=$dbdata{format} FILE=$f");
 	return ($f,0);
 }
@@ -1864,7 +1876,7 @@ my ($self,$dbh,$id_qactions,$rc,$rcstr,$info)=@_;
 	$info = {} if (ref($info) ne 'HASH');
 	my $dur = (ref($info->{'t0'}) eq 'ARRAY') ? sprintf('%.1fs',tv_interval($info->{'t0'})) : '-';
 	my $out = (defined $info->{'out'}) ? $info->{'out'} : '-';
-	my $who = (defined $info->{'name'}) ? " NAME=$info->{'name'} TASK=".($info->{'task'} // '') : '';
+	my $who = (defined $info->{'task'}) ? " TASK=$info->{'task'}" : '';
 	$self->log((($rc // 1) == 0) ? 'info' : 'warning',
 		"_end_action:: TERMINADA ID=$id_qactions$who rc=".($rc // 'undef')." dur=$dur salida=$out rcstr=".one_line($rcstr,200));
 }
