@@ -29,8 +29,8 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my @r;
 	if    ($q =~ /^SELECT monitor,lapse FROM cfg_monitor$/)   { @r = map { [$_, $t->{cfg_monitor}{$_}] } keys %{$t->{cfg_monitor}}; }
 	elsif ($q =~ /^SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
-	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script$/) {
-		@r = map { my $a=$t->{cfg_agent}{$_}; [ $_, $a->{lapse}, $a->{cfg}, $a->{params}, $a->{script}, ($a->{no_script} ? undef : $a->{script}) ] } keys %{$t->{cfg_agent}||{}}; }
+	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script,a\.iptab FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script$/) {
+		@r = map { my $a=$t->{cfg_agent}{$_}; [ $_, $a->{lapse}, $a->{cfg}, $a->{params}, $a->{script}, ($a->{no_script} ? undef : $a->{script}), (exists $a->{iptab} ? $a->{iptab} : 1) ] } keys %{$t->{cfg_agent}||{}}; }
 	elsif ($q =~ /^SELECT DISTINCT b\.id_dev,c\.type FROM device2credential b JOIN credentials c ON c\.id_credential=b\.id_credential WHERE b\.id_dev IN/) {
 		my %i=map{$_=>1}@b; push @{$t->{cred_reads}}, $q; @r = map { my $d=$_; map { [ $d, $_ ] } @{$t->{creds}{$d}} } grep { $i{$_} } keys %{$t->{creds}||{}}; }
 	elsif ($q =~ /^SELECT id_dev,version FROM devices WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{id_dev}, $_->{version} ] } grep { $i{$_->{id_dev}} } @{$t->{devices}}; }
@@ -1337,7 +1337,8 @@ sub abase { my $t=base();
 		custom_ssh    => { lapse=>300, cfg=>1, params=>'[-n;IP;;10.0.0.100]:[-u;Usuario;;$sec.ssh.user]:[-p;Clave;;$sec.ssh.pwd]', script=>'b.sh' },
 		custom_inst   => { lapse=>300, cfg=>2, params=>'', script=>'c.sh' },
 		custom_basura => { lapse=>300, cfg=>-1, params=>'', script=>'d.sh' },
-		custom_noscr  => { lapse=>300, cfg=>1, params=>'', script=>'e.sh', no_script=>1 } };
+		custom_noscr  => { lapse=>300, cfg=>1, params=>'', script=>'e.sh', no_script=>1 },
+		custom_noip   => { lapse=>300, cfg=>1, params=>'[-d;Directorio;/tmp;0]', script=>'f.sh', iptab=>0 } };
 	push @{$t->{devices}}, { id_dev=>13, name=>'tda-01', domain=>'local', ip=>'10.0.0.1', type=>'' };
 	$t->{seq_dev}=13; $t->{creds} = { 12=>['ssh'] };
 	return $t; }
@@ -1358,6 +1359,7 @@ my @bad = (
 	[ ['tda-00.local','custom_inst'], qr/xagent con instancias \(cfg=2\): llega despues/ ],
 	[ ['tda-00.local','custom_basura'], qr/xagent que no se provisiona \(cfg=-1\)/ ],
 	[ ['tda-00.local','custom_noscr'], qr/el script 'e\.sh' del subtipo no existe/ ],
+	[ ['tda-00.local','custom_noip'], qr/xagent que no se asocia a dispositivos \(iptab=0\)/ ],
 );
 foreach my $b (@bad) { my ($bb) = validate_state(xres($b->[0])); my ($cb) = ctx(abase());
 	my $pb = make_plan($cb,$bb); like(join(' ', map { ref($_) ? $_->{text} : $_ } @{$pb->{errors}}), $b->[1], "xagent: $b->[1]");

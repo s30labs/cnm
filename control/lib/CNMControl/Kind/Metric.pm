@@ -76,7 +76,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.52';
+$VERSION='0.53';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -217,11 +217,13 @@ my ($c,$ctx)=@_;
 	}
 	# xagent (PROY-CNM-cnm-control-Diseno §3.12): cfg, the credential types that its params ask
 	# for ($sec.<type>.user|pwd|port) and whether its script exists (the engine joins both)
-	my $q = "SELECT a.subtype,a.lapse,a.cfg,a.params,a.script,s.script FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s.script=a.script";
+	# iptab: 1 if one of its params is the IP of the device (the console shows the Devices tab
+	# only then: custom_pro onm/mod_proxy_layout.php:83, mod_proxy_detalle.php:405-415)
+	my $q = "SELECT a.subtype,a.lapse,a.cfg,a.params,a.script,s.script,a.iptab FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s.script=a.script";
 	foreach (@{ $dbh->selectall_arrayref($q) }) {
 		my %ct = map { $_=>1 } _cred_types($_->[3]);
 		$cat{$_->[0]} ||= { type=>'xagent', lapse=>$_->[1], cfg=>$_->[2], creds=>[ sort keys %ct ],
-								  script=>$_->[4], script_ok=>((defined $_->[5]) ? 1 : 0) };
+								  script=>$_->[4], script_ok=>((defined $_->[5]) ? 1 : 0), iptab=>$_->[6] };
 	}
 	return $ctx->{cache}{subtypes} = \%cat;
 }
@@ -342,8 +344,9 @@ my (@acc,@err,@warn);
 	my $new = ($ctx->{pending}{lc $r->{device}}) ? 1 : 0;
 	if (! $cat) { push @err, "subtipo '$r->{subtype}' no existe en el repositorio (cnm-control list subtypes)"; }
 	elsif ($cat->{type} eq 'xagent') {
-		# Only without instances (cfg=1), §3.12 (X5)
-		if ((defined $cat->{cfg}) && ($cat->{cfg} == 2)) { push @err, "subtipo xagent con instancias (cfg=2): llega despues"; }
+		# Only the ones that can be associated to a device (iptab=1), and without instances (cfg=1), §3.12 (X5)
+		if ((! defined $cat->{iptab}) || ($cat->{iptab} != 1)) { push @err, "subtipo xagent que no se asocia a dispositivos (iptab=".($cat->{iptab} // '')."): ninguno de sus parametros es la IP del dispositivo"; }
+		elsif ((defined $cat->{cfg}) && ($cat->{cfg} == 2)) { push @err, "subtipo xagent con instancias (cfg=2): llega despues"; }
 		elsif ((! defined $cat->{cfg}) || ($cat->{cfg} != 1)) { push @err, "subtipo xagent que no se provisiona (cfg=".($cat->{cfg} // '').")"; }
 		elsif (! $cat->{script_ok}) { push @err, "el script '".($cat->{script} // '')."' del subtipo no existe (cfg_monitor_agent_script): el motor no crea la metrica"; }
 	}
