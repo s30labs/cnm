@@ -29,7 +29,10 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my @r;
 	if    ($q =~ /^SELECT monitor,lapse FROM cfg_monitor$/)   { @r = map { [$_, $t->{cfg_monitor}{$_}] } keys %{$t->{cfg_monitor}}; }
 	elsif ($q =~ /^SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
-	elsif ($q =~ /FROM cfg_monitor_agent/)                     { @r = (); }
+	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script$/) {
+		@r = map { my $a=$t->{cfg_agent}{$_}; [ $_, $a->{lapse}, $a->{cfg}, $a->{params}, $a->{script}, ($a->{no_script} ? undef : $a->{script}) ] } keys %{$t->{cfg_agent}||{}}; }
+	elsif ($q =~ /^SELECT DISTINCT b\.id_dev,c\.type FROM device2credential b JOIN credentials c ON c\.id_credential=b\.id_credential WHERE b\.id_dev IN/) {
+		my %i=map{$_=>1}@b; push @{$t->{cred_reads}}, $q; @r = map { my $d=$_; map { [ $d, $_ ] } @{$t->{creds}{$d}} } grep { $i{$_} } keys %{$t->{creds}||{}}; }
 	elsif ($q =~ /^SELECT id_dev,version FROM devices WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{id_dev}, $_->{version} ] } grep { $i{$_->{id_dev}} } @{$t->{devices}}; }
 	elsif ($q =~ /^SELECT monitor,mname FROM alert_type WHERE monitor IN/) { my %i=map{$_=>1}@b; @r = map { [ $_, $t->{alert_type}{$_} ] } grep { $i{$_} } keys %{$t->{alert_type}||{}}; }
 	elsif ($q =~ /FROM cfg_host_types/)                        { @r = map { [$_] } @{$t->{types}}; }
@@ -1324,6 +1327,68 @@ is((grep { ($_->{subtype}||'') eq 'disk_mibhost' } @$rr)[0]{c_label}, 'Disco {in
 my ($bp) = validate_state({ version=>1, resources=>$rr });
 my ($cp) = ctx($tx); my $pp2 = make_plan($cp,$bp);
 is(scalar(@{$pp2->{actions}}).'/'.scalar(@{$pp2->{errors}}), '0/0', '... y con el origen como inventario: sin cambios') or diag(join("\n", map { $_->{text} } @{$pp2->{actions}}), @{$pp2->{errors}});
+}
+
+#--- 0043: xagent metrics without instances (PROY-CNM-cnm-control-Diseno §3.12) ----------------
+{
+sub abase { my $t=base();
+	$t->{cfg_agent} = {
+		custom_nocred => { lapse=>300, cfg=>1, params=>'[-n;IP;;10.0.0.100]', script=>'a.sh' },
+		custom_ssh    => { lapse=>300, cfg=>1, params=>'[-n;IP;;10.0.0.100]:[-u;Usuario;;$sec.ssh.user]:[-p;Clave;;$sec.ssh.pwd]', script=>'b.sh' },
+		custom_inst   => { lapse=>300, cfg=>2, params=>'', script=>'c.sh' },
+		custom_basura => { lapse=>300, cfg=>-1, params=>'', script=>'d.sh' },
+		custom_noscr  => { lapse=>300, cfg=>1, params=>'', script=>'e.sh', no_script=>1 } };
+	push @{$t->{devices}}, { id_dev=>13, name=>'tda-01', domain=>'local', ip=>'10.0.0.1', type=>'' };
+	$t->{seq_dev}=13; $t->{creds} = { 12=>['ssh'] };
+	return $t; }
+sub xres { return { version=>1, resources=>[ map { { kind=>'metric', device=>$_->[0], subtype=>$_->[1], c_label=>"X $_->[1]" } } @_ ] }; }
+
+# a) plan: what is accepted and what is not
+my $ta = abase(); my ($ca) = ctx($ta);
+my ($ba) = validate_state(xres(['tda-00.local','custom_nocred'],['tda-00.local','custom_ssh'],['tda-01.local','custom_nocred']));
+my $pa = make_plan($ca,$ba);
+is(scalar(@{$pa->{errors}}), 0, 'xagent cfg=1: plan sin errores (con la credencial que pide, y sin pedir ninguna)') or diag(join("\n",@{$pa->{errors}}));
+is(join(' | ', map { "$_->{ref}:$_->{subtype}:$_->{type}" } grep { $_->{op} eq 'provision' } @{$pa->{actions}}),
+	'tda-00.local:custom_nocred:xagent | tda-00.local:custom_ssh:xagent | tda-01.local:custom_nocred:xagent', 'xagent: tres provisiones');
+is(scalar(@{$pa->{warnings}||[]}), 0, 'xagent: sin avisos del asistente (X1)');
+is(scalar(@{$ta->{cred_reads}||[]}), 1, 'credenciales: una consulta, solo de los equipos con subtipos que las piden');
+is(scalar(grep { /c\.(user|pwd|port)/ } @{$ta->{cred_reads}||[]}), 0, '... y solo lee el tipo, nunca usuario ni clave');
+my @bad = (
+	[ ['tda-01.local','custom_ssh'],  qr/no tiene credencial de tipo ssh \(custom_ssh usa \$sec\.ssh\.\*\)/ ],
+	[ ['tda-00.local','custom_inst'], qr/xagent con instancias \(cfg=2\): llega despues/ ],
+	[ ['tda-00.local','custom_basura'], qr/xagent que no se provisiona \(cfg=-1\)/ ],
+	[ ['tda-00.local','custom_noscr'], qr/el script 'e\.sh' del subtipo no existe/ ],
+);
+foreach my $b (@bad) { my ($bb) = validate_state(xres($b->[0])); my ($cb) = ctx(abase());
+	my $pb = make_plan($cb,$bb); like(join(' ', map { ref($_) ? $_->{text} : $_ } @{$pb->{errors}}), $b->[1], "xagent: $b->[1]");
+	is(scalar(grep { $_->{op} eq 'provision' } @{$pb->{actions}}), 0, '... y sin provision'); }
+# A device created in the same state has no credentials
+my ($bn) = validate_state({ version=>1, resources=>[ { kind=>'device', name=>'tda-09', domain=>'local', ip=>'10.0.0.9' },
+	{ kind=>'metric', device=>'tda-09.local', subtype=>'custom_ssh' }, { kind=>'metric', device=>'tda-09.local', subtype=>'custom_nocred' } ] });
+my ($cn) = ctx(abase()); my $pn = make_plan($cn,$bn);
+like(join(' ', map { ref($_) ? $_->{text} : $_ } @{$pn->{errors}}), qr/custom_ssh pide credenciales \(ssh\) y el dispositivo se crea en este estado sin ellas/, 'xagent: equipo nuevo y subtipo con credenciales: error');
+unlike(join(' ', map { ref($_) ? $_->{text} : $_ } @{$pn->{errors}}), qr/custom_nocred/, '... el que no pide credenciales, sin error');
+
+# b) apply: mode 1 with the xagent default, then the title
+my ($cx,$px) = ctx($ta);
+my $e = apply_plan($cx,$pa);
+is(scalar(@$e), 0, 'xagent: apply sin errores') or diag(join("\n",@$e));
+my @c1 = grep { $_->{init}==1 } @{$px->{calls}};
+is(join(' | ', sort map { "$_->{id_dev}=$_->{default}" } @c1), '12=1.300.xagent.custom_nocred,1.300.xagent.custom_ssh | 13=1.300.xagent.custom_nocred', 'apply: modo 1 con 1.<lapse>.xagent.<subtipo>, agrupando por equipo');
+ok(! grep({ ! $_->{fast} } @c1), '... con fast');
+is(join(',', sort map { "$_->{id_dev}:$_->{name}:".($_->{c_label}//'') } grep { $_->{name} =~ /^custom/ } @{$ta->{metrics}}),
+	'12:custom_nocred:X custom_nocred,12:custom_ssh:X custom_ssh,13:custom_nocred:X custom_nocred', 'apply: las tres metricas, con su titulo');
+my ($cr) = ctx($ta); my $pr = make_plan($cr, $ba);
+is(scalar(@{$pr->{actions}}).'/'.scalar(@{$pr->{errors}}), '0/0', 'xagent: el plan repetido, sin cambios');
+
+# c) apply: the credential was removed between plan and apply
+my $tc = abase(); my ($cc,$pc) = ctx($tc);
+my ($bc) = validate_state(xres(['tda-00.local','custom_ssh']));
+my $plc = make_plan($cc,$bc); is(scalar(@{$plc->{errors}}), 0, 'credencial presente en el plan');
+$tc->{creds} = {};
+my $ec = apply_plan($cc,$plc);
+like(join(' ',@$ec), qr/tda-00\.local custom_ssh: no se crea, el dispositivo no tiene credencial de tipo ssh/, 'apply: la credencial ya no esta: no se crea');
+is(scalar(grep { $_->{init}==1 } @{$pc->{calls}}), 0, '... y no se llama al motor');
 }
 
 done_testing();

@@ -76,7 +76,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.51';
+$VERSION='0.52';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -215,8 +215,41 @@ my ($c,$ctx)=@_;
 		my $table = (defined $_->[3] && ($_->[3] =~ /^TABLE/)) ? 1 : 0;
 		$cat{$_->[0]} ||= { type=>'snmp', lapse=>$_->[1], cfg=>$_->[2], descr=>$_->[4], (($_->[2] == 2) && ! $table ? (instances=>1) : ()) };
 	}
-	foreach (@{ $dbh->selectall_arrayref("SELECT subtype,lapse FROM cfg_monitor_agent") }) { $cat{$_->[0]} ||= { type=>'xagent', lapse=>$_->[1] }; }
+	# xagent (PROY-CNM-cnm-control-Diseno §3.12): cfg, the credential types that its params ask
+	# for ($sec.<type>.user|pwd|port) and whether its script exists (the engine joins both)
+	my $q = "SELECT a.subtype,a.lapse,a.cfg,a.params,a.script,s.script FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s.script=a.script";
+	foreach (@{ $dbh->selectall_arrayref($q) }) {
+		my %ct = map { $_=>1 } _cred_types($_->[3]);
+		$cat{$_->[0]} ||= { type=>'xagent', lapse=>$_->[1], cfg=>$_->[2], creds=>[ sort keys %ct ],
+								  script=>$_->[4], script_ok=>((defined $_->[5]) ? 1 : 0) };
+	}
 	return $ctx->{cache}{subtypes} = \%cat;
+}
+
+# _cred_types($params): the credential types that the params of an xagent subtype use, as
+# Crawler::Store::get_device_credentials names them ('$sec.<type>.user', '.pwd', '.port')
+sub _cred_types {
+my ($params)=@_;
+	return () if (! defined $params);
+	my %t=(); $t{$1}=1 while ($params =~ /\$sec\.([^.\s;:\[\]'"]+)\.(?:user|pwd|port)\b/g);
+	return sort keys %t;
+}
+
+# _dev_cred_types($dbh,\@ids) -> { id_dev => { type=>1 } }: the types of the credentials
+# associated to each device (device2credential), as the engine reads them. Only the type:
+# never the user or the password
+sub _dev_cred_types {
+my ($dbh,$ids)=@_;
+	return {} if (! @$ids);
+	my $q = "SELECT DISTINCT b.id_dev,c.type FROM device2credential b JOIN credentials c ON c.id_credential=b.id_credential WHERE b.id_dev IN (".join(',',('?') x @$ids).")";
+	my %t=(); $t{$_->[0]}{$_->[1]}=1 foreach (@{ $dbh->selectall_arrayref($q, undef, @$ids) });
+	return \%t;
+}
+
+# _cred_missing($cat,$types) -> the credential types that the subtype asks for and the device lacks
+sub _cred_missing {
+my ($cat,$types)=@_;
+	return grep { ! ($types || {})->{$_} } @{$cat->{creds} || []};
 }
 
 sub read {
@@ -270,6 +303,9 @@ my ($c,$ctx,$rs)=@_;
 	my $views = CNMControl::Kind::View->find($ctx, [ map { @{$_->{views}||[]} } @$rs ]);
 	my $assist = _assistant($dbh, [ keys %ids ]);
 	my $done = _computed($dbh, [ keys %ids ]);
+	# Credential types, only for the devices of xagent subtypes that ask for credentials
+	my %cid = map { $dev{lc $_->{device}}[0] => 1 } grep { my $k=$cat->{$_->{subtype}}; $k && ($k->{type} eq 'xagent') && @{$k->{creds}||[]} && (@{$dev{lc $_->{device}}} == 1) } @$rs;
+	my $creds = _dev_cred_types($dbh, [ sort keys %cid ]);
 	# The monitors that the state names
 	my %w = map { $_->{watch}=>1 } grep { defined $_->{watch} } @$rs;
 	my %mon=();
@@ -282,7 +318,8 @@ my ($c,$ctx,$rs)=@_;
 									 views=>$views, cat=>$cat->{$r->{subtype}},
 									 assistant=>((@$ids == 1) ? ($assist->{$ids->[0]} || {}) : undef),
 									 version=>((@$ids == 1) ? $ver{$ids->[0]} : undef), monitors=>\%mon,
-									 computed=>((@$ids == 1) ? ($done->{$ids->[0]} ? 1 : 0) : undef) };
+									 computed=>((@$ids == 1) ? ($done->{$ids->[0]} ? 1 : 0) : undef),
+									 cred_types=>((@$ids == 1) ? ($creds->{$ids->[0]} || {}) : undef) };
 		if ($cat->{$r->{subtype}} && $cat->{$r->{subtype}}{instances} && (@$ids == 1)) {
 			my $x = $inst{"$ids->[0]|$r->{subtype}"};
 			my $cu = $cur{$c->key($r)};
@@ -304,7 +341,12 @@ my (@acc,@err,@warn);
 	my $cat = $cur->{cat};
 	my $new = ($ctx->{pending}{lc $r->{device}}) ? 1 : 0;
 	if (! $cat) { push @err, "subtipo '$r->{subtype}' no existe en el repositorio (cnm-control list subtypes)"; }
-	elsif ($cat->{type} eq 'xagent') { push @err, "subtipo de tipo xagent: llega despues (latencia y SNMP sin instancias, de momento)"; }
+	elsif ($cat->{type} eq 'xagent') {
+		# Only without instances (cfg=1), §3.12 (X5)
+		if ((defined $cat->{cfg}) && ($cat->{cfg} == 2)) { push @err, "subtipo xagent con instancias (cfg=2): llega despues"; }
+		elsif ((! defined $cat->{cfg}) || ($cat->{cfg} != 1)) { push @err, "subtipo xagent que no se provisiona (cfg=".($cat->{cfg} // '').")"; }
+		elsif (! $cat->{script_ok}) { push @err, "el script '".($cat->{script} // '')."' del subtipo no existe (cfg_monitor_agent_script): el motor no crea la metrica"; }
+	}
 	elsif ($cat->{type} eq 'snmp') {
 		if (($cat->{cfg} != 1) && ($cat->{cfg} != 2) && ($cat->{cfg} != 3)) { push @err, "subtipo SNMP que no se provisiona (cfg=$cat->{cfg})"; }
 	}
@@ -336,6 +378,17 @@ my (@acc,@err,@warn);
 	}
 	my $m = $cur->{metric};
 	my $snmp = ($cat && ($cat->{type} eq 'snmp')) ? 1 : 0;
+	my $xagent = ($cat && ($cat->{type} eq 'xagent')) ? 1 : 0;
+	# xagent: the credentials that its params ask for, associated to the device (X3). A metric
+	# that already exists is not questioned. Only the type of the credential is read
+	if ($xagent && (! $m) && @{$cat->{creds} || []}) {
+		my $need = join(', ', @{$cat->{creds}});
+		if ($new) { push @err, "$r->{subtype} pide credenciales ($need) y el dispositivo se crea en este estado sin ellas (cnm-control no asocia credenciales): asociarlas en la consola y volver a aplicar"; }
+		elsif ($n == 1) {
+			my @miss = _cred_missing($cat, $cur->{cred_types});
+			push @err, "el dispositivo no tiene credencial de tipo ".join(', ', @miss)." ($r->{subtype} usa \$sec.".join('.*, $sec.', @miss).".*): el motor no ejecutaria el script" if (@miss);
+		}
+	}
 	# SNMP only on what the device offers (its assistant). A metric that already exists is not
 	# questioned: it is not created again
 	# (a subtype with instances that the template of the device already has: it offers it)
@@ -366,7 +419,7 @@ my (@acc,@err,@warn);
 						 text=>"$ref (lapse $cat->{lapse})".($pend ? ' (pendiente del asistente)' : '') };
 		# Latency: is it among what the device offers? For an existing device, its assistant
 		# tells (as it was last computed). For a new one it is only known in the apply.
-		if ((! $snmp) && (! $new) && $cur->{assistant}) {
+		if ((! $snmp) && (! $xagent) && (! $new) && $cur->{assistant}) {
 			if ((! %{$cur->{assistant}}) && $cur->{computed}) { push @warn, "el asistente del dispositivo esta vacio (no responde?); $r->{subtype} se creara igualmente"; }
 			elsif (! %{$cur->{assistant}}) { push @warn, "el dispositivo no tiene asistente calculado: no se puede saber si ofrece $r->{subtype}; se creara igualmente"; }
 			elsif (! exists $cur->{assistant}{$r->{subtype}}) { push @warn, "$r->{subtype} no esta en el asistente del dispositivo (no la ofrecia la ultima vez que se calculo); se creara igualmente"; }
@@ -554,6 +607,21 @@ my @err=();
 	}
 	@act = ( (grep { ! (($_->{op} eq 'instance') && $_->{pending}) } @act), @exp );
 
+	# 0b) xagent: the credentials again (they may have changed since the plan, X3)
+	my @xa = grep { ($_->{op} eq 'provision') && (($_->{type} // '') eq 'xagent') } @act;
+	if (@xa) {
+		my $cat = $c->catalog($ctx);
+		my $types = _dev_cred_types($dbh, [ map { $_->{id_dev} } @xa ]);
+		my %xdrop=();
+		foreach my $x (@xa) {
+			my @miss = _cred_missing($cat->{$x->{subtype}} || {}, $types->{$x->{id_dev}});
+			next if (! @miss);
+			push @late, "$x->{ref} $x->{subtype}: no se crea, el dispositivo no tiene credencial de tipo ".join(', ', @miss);
+			$xdrop{"$x->{id_dev}|$x->{subtype}"}=1;
+		}
+		@act = grep { ! $xdrop{"$_->{id_dev}|$_->{subtype}"} } @act if (%xdrop);
+	}
+
 	# 1) Provisioning: group the devices that ask for the same set of subtypes
 	my %wants=();
 	foreach my $x (grep { $_->{op} eq 'provision' } @act) {
@@ -634,7 +702,7 @@ my @err=();
 
 	# Latency metrics of the new devices that their assistant does not include: a warning
 	# (the device did not offer them, e.g. it does not answer ping). Not with --no-assistant
-	my @new = grep { ($_->{op} eq 'provision') && $_->{new_device} && ($_->{type} ne 'snmp') } @act;
+	my @new = grep { ($_->{op} eq 'provision') && $_->{new_device} && ($_->{type} eq 'latency') } @act;
 	if (@new && (! $ctx->{no_assistant})) {
 		my $assist = _assistant($dbh, [ map { $_->{id_dev} } @new ]);
 		foreach my $x (@new) {

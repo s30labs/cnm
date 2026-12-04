@@ -118,7 +118,7 @@ my @cases = (
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>undef }, $ctx,               qr/no existe en el repositorio/ ],
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'snmp',cfg=>2,lapse=>300,instances=>1} }, $ctx, qr/tiene instancias \(SNMP cfg=2\): hace falta "instances"/ ],
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'snmp',cfg=>-1,lapse=>300} }, $ctx, qr/SNMP que no se provisiona \(cfg=-1\)/ ],
-	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'xagent',lapse=>300} }, $ctx, qr/tipo xagent: llega despues/ ],
+	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>$views, cat=>{type=>'xagent',lapse=>300,cfg=>2,script_ok=>1} }, $ctx, qr/xagent con instancias \(cfg=2\): llega despues/ ],
 	[ { dev_ids=>[12], metric=>undef, in_views=>{}, views=>{}, cat=>$cat }, $ctx,                    qr/vista 'Tiendas' no existe/ ],
 );
 foreach my $c (@cases) { ($acc,$er) = $M->diff($r, $c->[0], $c->[1]); like(join(' ',@$er), $c->[2], "metrica: $c->[2]"); ok(!@$acc, '... y sin acciones'); }
