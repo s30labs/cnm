@@ -53,8 +53,10 @@ sub script_dir { return $FakeXagent::DIR; }
 sub proxies { return {}; }
 sub get_proxy_credentials { my ($s)=@_; $s->{_ev}{'proxy_pwd'}=$FakeXagent::PROXY_PWD; $s->{_ev}{'proxy_user'}='cnm'; $s->{_ev}{'proxy_host'}='localhost'; return; }
 sub exec_vector { my ($s,$v)=@_; if (defined $v) { $s->{_ev}=$v; } return $s->{_ev}; }
+our $LOG_RESPONSE;
 sub execScript {
 	my ($s)=@_; my $ev=$s->{_ev};
+	$LOG_RESPONSE=$ev->{'log_response'};
 	# as Xagent::execScript (SCRIPT_START with the CMD, and the error of the proxy with its password)
 	$s->log('info',"execScript [$ev->{proxy_host}]:: SCRIPT_START CMD=/usr/bin/sudo -E -u $ev->{proxy_user}  $ev->{file_script} $ev->{params}");
 	$s->log('info',"execScript [$ev->{proxy_host}]:: [ERROR] EN conex ($ev->{proxy_user}|$ev->{proxy_pwd})");
@@ -63,6 +65,7 @@ sub execScript {
 
 package main;
 use Crawler::Actions;
+use Crawler::Xagent;
 
 my $tmp=tempdir(CLEANUP=>1);
 $FakeXagent::DIR=$tmp;
@@ -158,6 +161,17 @@ ok(scalar(@ctx) >= 3, 'contexto: hay lineas de Actions y de Xagent ('.scalar(@ct
 is(scalar(grep { !/^\[A:abcd1234\] / } @ctx), 0, 'contexto: todas empiezan por [A:abcd1234], las de Xagent tambien');
 ok(grep({ /^\[A:abcd1234\] execScript .*SCRIPT_START/ } @ctx), 'contexto: SCRIPT_START de Xagent, con la etiqueta');
 ok(grep({ /^despues del contexto/ } @l), 'contexto: al quitarlo, la linea vuelve a salir sin etiqueta');
+
+# The response of an application: Actions asks Xagent for the size only (SCRIPT_END)
+is($FakeXagent::LOG_RESPONSE, 'size', 'externa: Actions pide a Xagent solo el tamano de la respuesta (log_response=size)');
+my ($ei,$ed)=Crawler::Xagent::_script_end_msg('localhost','T1',"salida de prueba\nlinea 2\n",'size');
+is($ei, 'execScript [localhost]:: SCRIPT_END T1 RESPONSE=25 bytes 2 lineas', 'SCRIPT_END (size): en info, bytes y lineas, sin el contenido');
+is($ed, 'execScript [localhost]:: SCRIPT_END T1 RESPONSE=salida de prueba.linea 2.', 'SCRIPT_END (size): el contenido, en la linea de debug');
+($ei,$ed)=Crawler::Xagent::_script_end_msg('localhost','T1',"[1] a INRANGE=0\n[2] b INRANGE=1",undef);
+is($ei, 'execScript [localhost]:: SCRIPT_END T1 RESPONSE=[1] a INRANGE=0.[2] b INRANGE=1', 'SCRIPT_END (metricas, por defecto): entero en info, como siempre');
+ok(! defined $ed, 'SCRIPT_END (por defecto): sin linea de debug');
+($ei,$ed)=Crawler::Xagent::_script_end_msg('localhost','T1','','size');
+is($ei, 'execScript [localhost]:: SCRIPT_END T1 RESPONSE=0 bytes 0 lineas', 'SCRIPT_END (size): respuesta vacia');
 
 #-------------------------------------------------------------------------------------------
 # 3. log_pull: the dump of the rows and one line per file

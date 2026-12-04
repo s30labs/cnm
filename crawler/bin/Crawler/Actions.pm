@@ -414,7 +414,8 @@ my ($self,$lapse,$range)=@_;
 
 	local $SIG{CHLD}='IGNORE';
 
-	$lapse=30;
+	# The cycle is lapse() (notif_lapse, 60 by default), as in idle_time: not a fixed 30
+	$lapse=$self->lapse();
 	my $cfg=$self->cfg();
 
    my $store=$self->create_store();
@@ -2120,6 +2121,8 @@ my ($self,$script,$params,$dbdata,$f,$tag,$dbh)=@_;
 	my $exec_vector=$xagent->exec_vector();
 	# Neither the proxy password nor its passphrase reach the log (Xagent logs the CMD)
 	$self->log_secret($exec_vector->{'proxy_pwd'}, $exec_vector->{'proxy_passphrase'});
+	# The response of an application goes to its result file; in info, only its size
+	$exec_vector->{'log_response'}='size';
 
    my($filename, $directories, $suffix) = fileparse($f);
 	$directories=~s/^(.+)\/$/$1/;

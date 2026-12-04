@@ -209,6 +209,29 @@ my ($self,$exec_vector) = @_;
 }
 
 #----------------------------------------------------------------------------
+# _script_end_msg($proxy_host,$task_id,$stdout,$mode): the SCRIPT_END lines of execScript.
+#	Returns ($info,$debug). With $mode 'size', info says only the size of the response
+#	(bytes and lines) and the response goes to debug; otherwise, as always, the whole
+#	response in info (newlines as dots) and no debug line.
+#----------------------------------------------------------------------------
+sub _script_end_msg {
+my ($proxy_host,$task_id,$stdout,$mode)=@_;
+
+	$stdout='' if (! defined $stdout);
+	$task_id='' if (! defined $task_id);
+	my $flat=$stdout;
+	$flat =~ s/\n/\./g;
+	if ((defined $mode) && ($mode eq 'size')) {
+		my $nb = do { use bytes; length($stdout) };
+		my @l = split(/\n/,$stdout);	# trailing empty fields are dropped: 'a\nb\n' is 2 lines
+		my $nl = scalar(@l);
+		return ("execScript [$proxy_host]:: SCRIPT_END $task_id RESPONSE=$nb bytes $nl lineas",
+				  "execScript [$proxy_host]:: SCRIPT_END $task_id RESPONSE=$flat");
+	}
+	return ("execScript [$proxy_host]:: SCRIPT_END $task_id RESPONSE=$flat", undef);
+}
+
+#----------------------------------------------------------------------------
 # proxies
 #----------------------------------------------------------------------------
 sub proxies {
@@ -1905,9 +1928,13 @@ my ($self,$myenv)=@_;
 
 
 
-	#debug
+	# The response of a metric script is short and useful in info; the one of an
+	# application (actions) can be long and is kept in its result file: the caller
+	# chooses with exec_vector log_response='size' (PROY-CNM-Syslog-Motor-Plan)
+	my ($end_info,$end_debug)=_script_end_msg($proxy_host,$task_id,$stdout,$exec_vector->{'log_response'});
 	$stdout =~ s/\n/\./g;
-	$self->log('info',"execScript [$proxy_host]:: SCRIPT_END $task_id RESPONSE=$stdout");
+	$self->log('info',$end_info);
+	$self->log('debug',$end_debug) if (defined $end_debug);
 
 
 	if (scalar(@errors)>0) {
