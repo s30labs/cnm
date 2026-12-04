@@ -76,7 +76,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.53';
+$VERSION='0.54';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -209,7 +209,11 @@ sub catalog {
 my ($c,$ctx)=@_;
 	return $ctx->{cache}{subtypes} if ($ctx->{cache}{subtypes});
 	my $dbh=$ctx->{dbh}; my %cat=();
-	$cat{$_->[0]} = { type=>'latency', lapse=>$_->[1] } foreach (@{ $dbh->selectall_arrayref("SELECT monitor,lapse FROM cfg_monitor") });
+	# Latency: the column monitor is the subtype (the metric of icmp, or one configured from a
+	# base metric: w_<subtype>-<hash>). cfg 1: it can be applied to a device; cfg 0: a base
+	# metric of the repository, that needs a configuration first (at least the port)
+	# (custom_pro onm/sql/mod_Configure.sql:1481-1482, onm/mod_latency_detalle.php:166-194)
+	$cat{$_->[0]} = { type=>'latency', lapse=>$_->[1], cfg=>$_->[2] } foreach (@{ $dbh->selectall_arrayref("SELECT monitor,lapse,cfg FROM cfg_monitor") });
 	# cfg 2 with an esp TABLE(...) is one metric (iid TABLE); the rest of cfg 2 has instances
 	foreach (@{ $dbh->selectall_arrayref("SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp") })  {
 		my $table = (defined $_->[3] && ($_->[3] =~ /^TABLE/)) ? 1 : 0;
@@ -349,6 +353,9 @@ my (@acc,@err,@warn);
 		elsif ((defined $cat->{cfg}) && ($cat->{cfg} == 2)) { push @err, "subtipo xagent con instancias (cfg=2): llega despues"; }
 		elsif ((! defined $cat->{cfg}) || ($cat->{cfg} != 1)) { push @err, "subtipo xagent que no se provisiona (cfg=".($cat->{cfg} // '').")"; }
 		elsif (! $cat->{script_ok}) { push @err, "el script '".($cat->{script} // '')."' del subtipo no existe (cfg_monitor_agent_script): el motor no crea la metrica"; }
+	}
+	elsif ($cat->{type} eq 'latency') {
+		if ((! defined $cat->{cfg}) || ($cat->{cfg} != 1)) { push @err, "metrica de latencia base sin configurar (cfg=".($cat->{cfg} // '')."): no se aplica a un dispositivo; hay que configurarla antes en la consola (como minimo el puerto), y usar la configurada"; }
 	}
 	elsif ($cat->{type} eq 'snmp') {
 		if (($cat->{cfg} != 1) && ($cat->{cfg} != 2) && ($cat->{cfg} != 3)) { push @err, "subtipo SNMP que no se provisiona (cfg=$cat->{cfg})"; }

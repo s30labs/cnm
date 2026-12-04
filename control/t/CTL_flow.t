@@ -27,7 +27,7 @@ sub selectall_arrayref {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my $slice = $attr && $attr->{Slice};
 	my @r;
-	if    ($q =~ /^SELECT monitor,lapse FROM cfg_monitor$/)   { @r = map { [$_, $t->{cfg_monitor}{$_}] } keys %{$t->{cfg_monitor}}; }
+	if    ($q =~ /^SELECT monitor,lapse,cfg FROM cfg_monitor$/)   { @r = map { my $v=$t->{cfg_monitor}{$_}; ref($v) ? [$_, $v->{lapse}, $v->{cfg}] : [$_, $v, 1] } keys %{$t->{cfg_monitor}}; }
 	elsif ($q =~ /^SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
 	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script,a\.iptab FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script$/) {
 		@r = map { my $a=$t->{cfg_agent}{$_}; [ $_, $a->{lapse}, $a->{cfg}, $a->{params}, $a->{script}, ($a->{no_script} ? undef : $a->{script}), (exists $a->{iptab} ? $a->{iptab} : 1) ] } keys %{$t->{cfg_agent}||{}}; }
@@ -1391,6 +1391,20 @@ $tc->{creds} = {};
 my $ec = apply_plan($cc,$plc);
 like(join(' ',@$ec), qr/tda-00\.local custom_ssh: no se crea, el dispositivo no tiene credencial de tipo ssh/, 'apply: la credencial ya no esta: no se crea');
 is(scalar(grep { $_->{init}==1 } @{$pc->{calls}}), 0, '... y no se llama al motor');
+}
+
+#--- 0045: a base latency metric (cfg=0) is not applied; the configured ones are ------------
+{
+my $tl = base(); $tl->{cfg_monitor}{mon_tcp} = { lapse=>300, cfg=>0 }; $tl->{cfg_monitor}{'w_mon_tcp-1a2b3c4d'} = { lapse=>300, cfg=>1 };
+my ($cl) = ctx($tl);
+my ($bl) = validate_state({ version=>1, resources=>[ { kind=>'metric', device=>'tda-00.local', subtype=>'mon_tcp' } ] });
+my $pl = make_plan($cl,$bl);
+like(join(' ', map { ref($_) ? $_->{text} : $_ } @{$pl->{errors}}), qr/metrica de latencia base sin configurar \(cfg=0\)/, 'latencia: la base (cfg=0), error');
+is(scalar(grep { $_->{op} eq 'provision' } @{$pl->{actions}}), 0, '... y sin provision');
+($bl) = validate_state({ version=>1, resources=>[ { kind=>'metric', device=>'tda-00.local', subtype=>'w_mon_tcp-1a2b3c4d' } ] });
+($cl) = ctx($tl); $pl = make_plan($cl,$bl);
+is(scalar(@{$pl->{errors}}), 0, 'latencia: la configurada (cfg=1), sin error') or diag(join("\n", map { ref($_) ? $_->{text} : $_ } @{$pl->{errors}}));
+is(join(',', map { "$_->{subtype}:$_->{type}" } grep { $_->{op} eq 'provision' } @{$pl->{actions}}), 'w_mon_tcp-1a2b3c4d:latency', '... y se provisiona');
 }
 
 done_testing();

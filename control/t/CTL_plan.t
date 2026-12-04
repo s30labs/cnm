@@ -94,7 +94,7 @@ like($er->[0] // '', qr/tipo 'Switch' no existe/, 'tipo inexistente');
 
 #--- 4. diff: metric --------------------------------------------------------------
 my $views = { Tiendas=>{ id=>162, live_metric=>0, cid=>'default', cid_ip=>'1.1.1.1' }, Viva=>{ id=>5, live_metric=>1 } };
-my $cat = { type=>'latency', lapse=>60 };
+my $cat = { type=>'latency', lapse=>60, cfg=>1 };
 ($r) = $M->validate({ kind=>'metric', device=>'tda-01.local', subtype=>'disp_icmp', c_label=>'D tda-01', views=>['Tiendas'] });
 
 # a) metric that does not exist, on a device created in the same state
