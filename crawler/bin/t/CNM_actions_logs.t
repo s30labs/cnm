@@ -203,6 +203,22 @@ ok(grep({ /^create_store:: hidx db_server=localhost db_name=onm db_user=onm \(/ 
 is(scalar(grep { /\Q$DBPWD\E|db_pwd=/ } @l), 0, 'create_store: sin la clave de la base de datos');
 
 #-------------------------------------------------------------------------------------------
+# 4c. ENCOLADA: MODO from atype, TAREA only for the tasks that stay, ATYPE with its name
+#-------------------------------------------------------------------------------------------
+my $enc=sub { my ($at,$exec,$owned)=@_; return Crawler::Actions::_encolada_msg(
+	{'id_cfg_task_configured'=>31,'name'=>'COPIAR BACKUP','exec'=>$exec},
+	{'name'=>'28721d32','task'=>'app-backup','atype'=>$at,'auser'=>'admin'}, $owned); };
+is($enc->(11,1,0), '[A:28721d32] task2action:: ENCOLADA MODO=CONSOLA USER=admin TASK=app-backup ATYPE=11(APP_DEFERRED)', 'ENCOLADA: 11, de consola, sin TAREA');
+is($enc->(10,1,0), '[A:28721d32] task2action:: ENCOLADA MODO=CONSOLA USER=admin TASK=app-backup ATYPE=10(APP_IP_DEFERRED)', 'ENCOLADA: 10, de consola');
+is($enc->(0,1,1), "[A:28721d32] task2action:: ENCOLADA MODO=CONSOLA USER=admin TASK=app-backup ATYPE=0(APP_IP_ONLINE) (la lanza este proceso, PID=$$)", 'ENCOLADA: 0, de consola, la propia con el PID');
+is($enc->(12,0,0), '[A:28721d32] task2action:: ENCOLADA MODO=PROGRAMADA TAREA=31:"COPIAR BACKUP" USER=admin TASK=app-backup ATYPE=12(TASK_SCHEDULED)', 'ENCOLADA: 12 sin exec, PROGRAMADA con TAREA');
+is($enc->(12,1,0), '[A:28721d32] task2action:: ENCOLADA MODO=AHORA TAREA=31:"COPIAR BACKUP" USER=admin TASK=app-backup ATYPE=12(TASK_SCHEDULED)', 'ENCOLADA: 12 con exec, AHORA');
+is($enc->(13,0,0), '[A:28721d32] task2action:: ENCOLADA MODO=EVENTO TAREA=31:"COPIAR BACKUP" USER=admin TASK=app-backup ATYPE=13(TASK_EVENT)', 'ENCOLADA: 13, EVENTO');
+is(Crawler::Actions::_encolada_msg({'id_cfg_task_configured'=>8,'name'=>'arp','exec'=>1},{'name'=>'7d25f345','task'=>'app_mib2_arptable','atype'=>12,'auser'=>'admin'},0,'DESCARTADA SIN DISPOSITIVOS'),
+	'[A:7d25f345] task2action:: DESCARTADA SIN DISPOSITIVOS MODO=AHORA TAREA=8:"arp" USER=admin TASK=app_mib2_arptable ATYPE=12(TASK_SCHEDULED)', 'DESCARTADA: mismos campos que ENCOLADA, con su verbo');
+is($enc->(7,0,0), '[A:28721d32] task2action:: ENCOLADA MODO=? USER=admin TASK=app-backup ATYPE=7(?)', 'ENCOLADA: atype desconocido, sin inventar');
+
+#-------------------------------------------------------------------------------------------
 # 5. The WAIT line carries the volume of the cycle
 #-------------------------------------------------------------------------------------------
 $a=mk('info');

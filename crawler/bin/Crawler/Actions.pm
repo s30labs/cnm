@@ -1031,10 +1031,13 @@ $self->log('debug',"task2action::[DEBUG] SELECT $what FROM $table WHERE $where")
 
 		$self->log('debug',"task2action::[DEBUG] TAREA CONFIGURADA ID=$conf{'id_cfg_task_configured'} N=$conf{'name'} PARAMS=$conf{params} atype=$conf{'atype'} subtype=$conf{'subtype'} task=$conf{'task'} iptab=$iptab role_in_db=$cnm_role_in_db cnm_role=$cnm_role cnm_user=$cnm_user");
 
+		my $sin_disp=0;
 		if ($iptab) {
 
 			if (! exists $Crawler::Actions::TASK2DEVICE{$conf{'subtype'}})  {
-				$self->log('warning',"task2action::[DEBUG] TAREA $conf{'subtype'} SIN DISPOSITIVOS ASOCIADOS  ($conf{'descr'})");
+				# The warning goes below, with the tag and the task: DESCARTADA SIN DISPOSITIVOS
+				$self->log('debug',"task2action::[DEBUG] TAREA $conf{'subtype'} SIN DISPOSITIVOS ASOCIADOS  ($conf{'descr'})");
+				$sin_disp=1;
 				# Esta tarea se manda a qactions como terminada.
             $action{'status'}=STAT_END;
 				#next;
@@ -1107,9 +1110,13 @@ $self->log('debug',"task2action::[DEBUG] DESCR=$conf{'descr'} file=$f");
 			# Trace of an action, line 1 of 3: ENCOLADA, LANZADA, TERMINADA (PROY-CNM-Syslog-Motor-Plan, phase 1)
 			if ($inserted && ($action{'status'} != STAT_END)) {
 				$self->{'_ciclo'}{'ENCOLADAS'}++ if (ref($self->{'_ciclo'}) eq 'HASH');
-				$self->log('info',"[A:$action{'name'}] task2action:: ENCOLADA TASK=$action{'task'} ACTION=$action{'action'} ATYPE=$action{'atype'} DESCR=$action{'descr'}".(($owned) ? " (la lanza este proceso, PID=$$)" : ''));
+				$self->log('info',_encolada_msg(\%conf,\%action,$owned));
 			}
-			$self->log('debug',"task2action::[DEBUG] T->action NAME=$action{'name'} ACTION=$action{'action'} CMD=$action{'cmd'}  PARAMS=$action{'params'} (SQL=$lastcmd)");
+			# Nothing will run: say so, findable as the queued ones (TAREA=, [A:])
+			elsif ($sin_disp) {
+				$self->log('warning',_encolada_msg(\%conf,\%action,0,'DESCARTADA SIN DISPOSITIVOS'));
+			}
+			$self->log('debug',"task2action::[DEBUG] T->action NAME=$action{'name'} DESCR=$action{'descr'} ACTION=$action{'action'} CMD=$action{'cmd'}  PARAMS=$action{'params'} (SQL=$lastcmd)");
       }
 
 		# Es tarea de TEST ==> SE BORRA
@@ -1474,6 +1481,34 @@ my ($self,$dbh,$dbdata,$GLOBALP,$prov,$store)=@_;
 # internal_actions: the table of internal actions, in a method for the tests
 #----------------------------------------------------------------------------
 sub _fork { return fork(); }
+
+#----------------------------------------------------------------------------
+# _encolada_msg(\%conf,\%action,$owned[,$what]): the ENCOLADA line, or with $what another
+#	verb with the same fields (DESCARTADA SIN DISPOSITIVOS, for a task without devices) (PROY-CNM-Syslog-Motor-Plan, phase 1)
+#	MODO says how the execution was born, from atype (custom_pro onm/include_basic.php):
+#	 0 APP_IP_ONLINE, 10 APP_IP_DEFERRED, 11 APP_DEFERRED: launched from the console. The row of
+#	   cfg_task_configured is deleted once queued (task2action), so there is no TAREA=.
+#	 12 TASK_SCHEDULED: PROGRAMADA, or AHORA if someone pressed Execute on it (exec=1).
+#	 13 TASK_EVENT: EVENTO.
+#	TAREA=<id>:"<name>" only for 12 and 13: the task of the Tareas module, which stays.
+#----------------------------------------------------------------------------
+my %ATYPE_NAME=(0=>'APP_IP_ONLINE', 10=>'APP_IP_DEFERRED', 11=>'APP_DEFERRED', 12=>'TASK_SCHEDULED', 13=>'TASK_EVENT');
+
+sub _encolada_msg {
+my ($conf,$action,$owned,$what)=@_;
+	$what='ENCOLADA' if ((! defined $what) || ($what eq ''));
+	my $at = $action->{'atype'} // '';
+	my $atn = ($at =~ /^\d+$/ && exists $ATYPE_NAME{$at}) ? $ATYPE_NAME{$at} : '?';
+	my ($modo,$tarea)=('?','');
+	if ($atn =~ /^APP_/) { $modo='CONSOLA'; }
+	elsif ($atn eq 'TASK_SCHEDULED') { $modo = ($conf->{'exec'}) ? 'AHORA' : 'PROGRAMADA'; }
+	elsif ($atn eq 'TASK_EVENT') { $modo='EVENTO'; }
+	if ($atn =~ /^TASK_/) {
+		$tarea=' TAREA='.($conf->{'id_cfg_task_configured'} // '').':"'.($conf->{'name'} // '').'"';
+	}
+	return "[A:$action->{'name'}] task2action:: $what MODO=$modo$tarea USER=".($action->{'auser'} // '').
+		" TASK=$action->{'task'} ATYPE=$at($atn)".(($owned) ? " (la lanza este proceso, PID=$$)" : '');
+}
 
 # _nbytes($text): size in bytes of what a script returned (for TERMINADA)
 sub _nbytes { my ($t)=@_; return 0 if (! defined $t); use bytes; return length($t); }
