@@ -27,7 +27,7 @@ sub selectall_arrayref {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my $slice = $attr && $attr->{Slice};
 	my @r;
-	if    ($q =~ /^SELECT monitor,lapse,cfg FROM cfg_monitor$/)   { @r = map { my $v=$t->{cfg_monitor}{$_}; ref($v) ? [$_, $v->{lapse}, $v->{cfg}] : [$_, $v, 1] } keys %{$t->{cfg_monitor}}; }
+	if    ($q =~ /^SELECT monitor,lapse,cfg,port FROM cfg_monitor$/)   { @r = map { my $v=$t->{cfg_monitor}{$_}; ref($v) ? [$_, $v->{lapse}, $v->{cfg}, $v->{port}] : [$_, $v, 1, 0] } keys %{$t->{cfg_monitor}}; }
 	elsif ($q =~ /^SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
 	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script,a\.iptab FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script$/) {
 		@r = map { my $a=$t->{cfg_agent}{$_}; [ $_, $a->{lapse}, $a->{cfg}, $a->{params}, $a->{script}, ($a->{no_script} ? undef : $a->{script}), (exists $a->{iptab} ? $a->{iptab} : 1) ] } keys %{$t->{cfg_agent}||{}}; }
@@ -1405,6 +1405,26 @@ is(scalar(grep { $_->{op} eq 'provision' } @{$pl->{actions}}), 0, '... y sin pro
 ($cl) = ctx($tl); $pl = make_plan($cl,$bl);
 is(scalar(@{$pl->{errors}}), 0, 'latencia: la configurada (cfg=1), sin error') or diag(join("\n", map { ref($_) ? $_->{text} : $_ } @{$pl->{errors}}));
 is(join(',', map { "$_->{subtype}:$_->{type}" } grep { $_->{op} eq 'provision' } @{$pl->{actions}}), 'w_mon_tcp-1a2b3c4d:latency', '... y se provisiona');
+}
+
+#--- 0046: the assistant warning of latency, only when the assistant can detect the metric --
+{
+sub lbase { my $t=base();
+	$t->{cfg_monitor}{'w_mon_tcp-445'}  = { lapse=>300, cfg=>1, port=>445 };
+	$t->{cfg_monitor}{'w_mon_tcp-8080'} = { lapse=>300, cfg=>1, port=>8080 };
+	$t->{cfg_monitor}{'w_mon_http-1'}   = { lapse=>300, cfg=>1, port=>80 };
+	$t->{assist}{12} = { 'mon_icmp'=>1 };		# computed, without them
+	return $t; }
+my $tw = lbase(); my ($cw) = ctx($tw);
+my ($bw) = validate_state({ version=>1, resources=>[ map { { kind=>'metric', device=>'tda-00.local', subtype=>$_ } } ('w_mon_tcp-445','w_mon_tcp-8080','w_mon_http-1') ] });
+my $pw = make_plan($cw,$bw);
+my $wt = join(' | ', map { ref($_) ? $_->{text} : $_ } @{$pw->{warnings}||[]});
+like($wt, qr/w_mon_tcp-445 no esta en el asistente/, 'aviso: puerto 445, que el asistente mira, si');
+unlike($wt, qr/w_mon_tcp-8080/, 'aviso: puerto 8080, fuera de la lista del asistente, no');
+unlike($wt, qr/w_mon_http-1/, 'aviso: las de mon_http, que el asistente nunca incluye, no');
+is(scalar(@{$pw->{errors}}), 0, '... y sin errores');
+is(CNMControl::Kind::Metric::_latency_detectable('disp_icmp',0).CNMControl::Kind::Metric::_latency_detectable('mon_ip_icmp2',0), '11', 'detectable: icmp siempre');
+is(CNMControl::Kind::Metric::_latency_detectable('w_mon_ssh-1',22).CNMControl::Kind::Metric::_latency_detectable('w_mon_tcp-1',undef), '10', 'detectable: puerto en la lista si; sin puerto no');
 }
 
 done_testing();

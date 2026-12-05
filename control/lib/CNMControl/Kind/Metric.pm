@@ -76,7 +76,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.54';
+$VERSION='0.55';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -213,7 +213,8 @@ my ($c,$ctx)=@_;
 	# base metric: w_<subtype>-<hash>). cfg 1: it can be applied to a device; cfg 0: a base
 	# metric of the repository, that needs a configuration first (at least the port)
 	# (custom_pro onm/sql/mod_Configure.sql:1481-1482, onm/mod_latency_detalle.php:166-194)
-	$cat{$_->[0]} = { type=>'latency', lapse=>$_->[1], cfg=>$_->[2] } foreach (@{ $dbh->selectall_arrayref("SELECT monitor,lapse,cfg FROM cfg_monitor") });
+	$cat{$_->[0]} = { type=>'latency', lapse=>$_->[1], cfg=>$_->[2], detectable=>_latency_detectable($_->[0],$_->[3]) }
+		foreach (@{ $dbh->selectall_arrayref("SELECT monitor,lapse,cfg,port FROM cfg_monitor") });
 	# cfg 2 with an esp TABLE(...) is one metric (iid TABLE); the rest of cfg 2 has instances
 	foreach (@{ $dbh->selectall_arrayref("SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp") })  {
 		my $table = (defined $_->[3] && ($_->[3] =~ /^TABLE/)) ? 1 : 0;
@@ -256,6 +257,21 @@ my ($dbh,$ids)=@_;
 sub _cred_missing {
 my ($cat,$types)=@_;
 	return grep { ! ($types || {})->{$_} } @{$cat->{creds} || []};
+}
+
+# The ports that the assistant scans to decide the latency metrics of a device (nmap of a
+# fixed list: crawler/bin/ProvisionLite.pm, check_tcp_ports)
+my %SCANNED = map { $_=>1 } (1..9, 21,22,23,25,37,39,42,53,80,88,110,115,123,137,139,143,179,161,389,443,445,873,993,995,1080,1433,1434,1512,1812,2049,3306,5800,6000);
+
+# _latency_detectable($monitor,$port): can the assistant ever include this latency metric?
+# As ProvisionLite::prov_device_app_metrics_latency decides it: icmp, if the device answers
+# ping; the ones from mon_http, never (a URL cannot be tied to a device); the rest, only if
+# their port is among the scanned ones. Its warning is given only when it is detectable
+sub _latency_detectable {
+my ($monitor,$port)=@_;
+	return 1 if ($monitor =~ /icmp/);
+	return 0 if ($monitor =~ /mon_http/);
+	return ((defined $port) && ($port =~ /^\d+$/) && $SCANNED{$port}) ? 1 : 0;
 }
 
 sub read {
@@ -429,7 +445,7 @@ my (@acc,@err,@warn);
 						 text=>"$ref (lapse $cat->{lapse})".($pend ? ' (pendiente del asistente)' : '') };
 		# Latency: is it among what the device offers? For an existing device, its assistant
 		# tells (as it was last computed). For a new one it is only known in the apply.
-		if ((! $snmp) && (! $xagent) && (! $new) && $cur->{assistant}) {
+		if ((! $snmp) && (! $xagent) && (! $new) && $cur->{assistant} && $cat->{detectable}) {
 			if ((! %{$cur->{assistant}}) && $cur->{computed}) { push @warn, "el asistente del dispositivo esta vacio (no responde?); $r->{subtype} se creara igualmente"; }
 			elsif (! %{$cur->{assistant}}) { push @warn, "el dispositivo no tiene asistente calculado: no se puede saber si ofrece $r->{subtype}; se creara igualmente"; }
 			elsif (! exists $cur->{assistant}{$r->{subtype}}) { push @warn, "$r->{subtype} no esta en el asistente del dispositivo (no la ofrecia la ultima vez que se calculo); se creara igualmente"; }
@@ -715,8 +731,10 @@ my @err=();
 	my @new = grep { ($_->{op} eq 'provision') && $_->{new_device} && ($_->{type} eq 'latency') } @act;
 	if (@new && (! $ctx->{no_assistant})) {
 		my $assist = _assistant($dbh, [ map { $_->{id_dev} } @new ]);
+		my $cat = $c->catalog($ctx);
 		foreach my $x (@new) {
 			next if (exists $assist->{$x->{id_dev}}{$x->{subtype}});
+			next if (! ($cat->{$x->{subtype}} || {})->{detectable});		# the assistant can never include it
 			push @{$ctx->{apply_warnings}}, "metric $x->{ref} $x->{subtype}: creada, pero no esta en el asistente que se acaba de calcular (el equipo no la ofrece; por ejemplo, no responde a ping)";
 		}
 	}
