@@ -9,7 +9,8 @@
 #	                configuration with an inventory
 #	What goes: type, critic, status, user fields, organizational profiles (Global is implicit),
 #	and the metrics that its template has active (prov_template_metrics2iid, status 0), with
-#	their monitor. Not geodata, nor the views (decision of 30-nov-2026), nor what the engine
+#	their monitor: latency, SNMP and xagent without instances (cfg=1, iptab=1; the rest of
+#	xagent with a warning, as plan rejects them, PROY-CNM-cnm-control-Diseno §3.12). Not geodata, nor the views (decision of 30-nov-2026), nor what the engine
 #	fills (sysloc, sysdesc, mac).
 #	The community is never written (decision of 30-nov-2026): the export leaves SNMP out
 #	unless the version is 0, or 3 with the name of its profile, that is not a secret (V6,
@@ -28,7 +29,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Export;
-$VERSION='0.21';
+$VERSION='0.22';
 use strict;
 use CNMControl::Instances;
 use CNMControl::Kind::Metric;
@@ -110,8 +111,16 @@ my (@res,@warn);
 		next if (! @act);
 		my $cat = $s->{cat}{$sub};
 		my $type = $act[0]{type} || '';
-		if ((! $cat) || (($type ne 'latency') && ($type ne 'snmp')) || ($cat->{type} eq 'xagent')) {
-			push @warn, "$sub ($type): no se exporta (solo latencia y SNMP)";
+		# xagent: the ones that cnm-control provisions (cfg=1, iptab=1, §3.12), as one metric
+		# with its monitor and its title; by the catalog, not by the type of the template row
+		if ($cat && ($cat->{type} eq 'xagent')) {
+			my $cf = $cat->{cfg} // ''; my $ip = $cat->{iptab} // '';
+			if ("$ip" ne '1') { push @warn, "$sub (xagent): no se exporta, no se asocia a dispositivos (iptab=$ip)"; next; }
+			if ("$cf" eq '2') { push @warn, "$sub (xagent): no se exporta, tiene instancias (cfg=2)"; next; }
+			if ("$cf" ne '1') { push @warn, "$sub (xagent): no se exporta, no se provisiona (cfg=$cf)"; next; }
+		}
+		elsif ((! $cat) || (($type ne 'latency') && ($type ne 'snmp'))) {
+			push @warn, "$sub ($type): no se exporta (solo latencia, SNMP y xagent cfg=1)";
 			next;
 		}
 		if ($cat->{instances}) {

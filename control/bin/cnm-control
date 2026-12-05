@@ -31,7 +31,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.21';
+my $VERSION     = '0.22';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -71,8 +71,10 @@ $fpth[$#fpth] -h  : Ayuda
             --set COLUMNA=VALOR                 rellena esa columna en las filas que la dejan vacia
                                                 (se puede repetir; vale para todos los inventarios)
             Columnas del CSV: parametros del perfil; atributos del dispositivo sin declararlos
-            (domain, type, critic, status, geodata, version, community, org_profiles
-            con '|' entre perfiles, que se anaden y nunca se quitan; o device.<atributo>);
+            (domain, type, critic, status, geodata, version, community, snmp_profile,
+            org_profiles con '|' entre perfiles, que se anaden y nunca se quitan; o
+            device.<atributo>); version 0, 1 o 2 va con community, y 3 con snmp_profile, el
+            nombre de un perfil SNMPv3 de la consola;
             name_from, domain_from o ip_from: el valor actual, para cambiar el nombre y el
             dominio o la IP de un dispositivo (uno de los dos cambios por fila);
             custom.<campo>; c_label.<subtipo> (admite {name} y los demas parametros:
@@ -87,7 +89,8 @@ $fpth[$#fpth] -h  : Ayuda
             En una celda del CSV que va a una lista (users, views), '|' separa elementos.
 
   apply crea vistas (con sus padres y usuarios) y dispositivos (con su asistente y
-  aplicaciones), provisiona metricas de latencia y SNMP (las SNMP solo si estan en el
+  aplicaciones), provisiona metricas de latencia (las configuradas, cfg=1), xagent sin
+  instancias (cfg=1; con las credenciales que piden sus parametros) y SNMP (solo si estan en el
   asistente del dispositivo; a los nuevos se les calcula al darlos de alta y se comprueba
   antes de crear sus metricas). Las SNMP con instancias (discos, interfaces) llevan
   "instances": {"key": [...]}, {"all": true}, {"label_like": "..."} o {"iid": [...]}
@@ -96,7 +99,8 @@ $fpth[$#fpth] -h  : Ayuda
   inventario lo quita), cambia c_label y asocia metricas a vistas estaticas.
   A las vistas que ya existen les pone o cambia el padre (una vista tiene un solo padre;
   cambiarlo es moverla), les anade usuarios y les cambia type, itil_type y global. A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP
-  (version 0, 1 o 2 y community), campos de usuario y, con *_from, nombre, dominio o IP
+  (version 0, 1 o 2 y community, o 3 y el nombre de su perfil SNMPv3), campos de usuario
+  y, con *_from, nombre, dominio o IP
   (update, rename o ip, con el valor anterior y el
   nuevo; la community nunca se muestra; MODIFICA los cuenta por atributo). Si cambia SNMP,
   pregunta al equipo por sus datos MIB-2, como la provision. Si cambia status o SNMP,
@@ -112,9 +116,10 @@ $fpth[$#fpth] -h  : Ayuda
   Y una fila en qactions (atype 24) que se ve en la auditoria de la consola.
 
   export y new profile copian de un dispositivo: tipo, critic, status, campos de usuario,
-  perfiles organizativos y las metricas activas de su plantilla (latencia y SNMP), con su
-  monitor; las instancias, por su clave, y su titulo con {instance}. No copian geodata ni vistas.
-  La community no se escribe nunca: en el perfil, version y community van en el inventario.
+  perfiles organizativos y las metricas activas de su plantilla (latencia, SNMP y xagent
+  sin instancias), con su monitor; las instancias, por su clave, y su titulo con {instance}.
+  No copian geodata ni vistas. La community no se escribe nunca: en el perfil, version y
+  community van en el inventario; SNMPv3 se copia con el nombre de su perfil.
   Lo que no se puede copiar sale como AVISO. Un export aplicado con plan -f al mismo
   dispositivo, o el perfil con un inventario de ese dispositivo, tiene que dar (sin cambios).
 

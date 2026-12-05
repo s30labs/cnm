@@ -1477,6 +1477,50 @@ is(scalar(@{$pl->{errors}}), 0, 'latencia: la configurada (cfg=1), sin error') o
 is(join(',', map { "$_->{subtype}:$_->{type}" } grep { $_->{op} eq 'provision' } @{$pl->{actions}}), 'w_mon_tcp-1a2b3c4d:latency', '... y se provisiona');
 }
 
+#--- 0048: export and new profile copy xagent without instances (cfg=1, iptab=1) ------------
+{
+my $tg = abase();
+$tg->{alert_type}{'s_xa-1'} = 'custom_nocred';
+# Active in the template of tda-00: the provisionable one (with title and monitor), and the
+# ones that plan rejects; one inactive
+my $n=200;
+foreach my $x ([custom_nocred=>'0','s_xa-1','X nocred de tda-00 (10.0.0.100)'], [custom_ssh=>'1','0',undef], [custom_inst=>'0','0',undef],
+					[custom_basura=>'0','0',undef], [custom_noip=>'0','0',undef]) {
+	my ($sub,$st,$w,$cl) = @$x; $n++;
+	push @{$tg->{tpl}}, { id_template_metric=>$n, id_dev=>12, type=>'xagent', subtype=>$sub, lapse=>300, id_dest=>12, rows=>[
+		{ iid=>'ALL', label=>"$sub (tda-00.local)", status=>$st, watch=>$w, mname=>$sub, hiid=>"h$n" } ] };
+	push @{$tg->{metrics}}, { id_metric=>$n, id_dev=>12, name=>$sub, status=>$st, c_label=>$cl, watch=>$w } if ($st eq '0');
+}
+my ($cg) = ctx($tg); my ($R) = CNMControl::Instances::rules(); my $J = JSON->new->canonical(1);
+my $sg = (CNMControl::Export::snapshot($cg,'tda-00.local'))[0];
+my ($rg,$wg) = CNMControl::Export::build($sg, $R, 0);
+is(join(' | ', map { $J->encode($_) } grep { ($_->{subtype}||'') =~ /^custom/ } @$rg),
+	'{"c_label":"X nocred de tda-00 (10.0.0.100)","device":"tda-00.local","kind":"metric","subtype":"custom_nocred","watch":"s_xa-1"}',
+	'export xagent: la cfg=1 activa, con su titulo y su monitor; no la inactiva');
+my $wgs = join(' | ',@$wg);
+like($wgs, qr/custom_inst \(xagent\): no se exporta, tiene instancias \(cfg=2\)/, '... aviso: cfg=2');
+like($wgs, qr/custom_basura \(xagent\): no se exporta, no se provisiona \(cfg=-1\)/, '... aviso: cfg=-1');
+like($wgs, qr/custom_noip \(xagent\): no se exporta, no se asocia a dispositivos \(iptab=0\)/, '... aviso: iptab=0');
+unlike($wgs, qr/custom_nocred|custom_ssh/, '... y ninguno de la exportada ni de la inactiva');
+my ($bg,$eg) = validate_state({ version=>1, resources=>$rg });
+is(scalar(@$eg), 0, '... es un estado valido') or diag(join("\n",@$eg));
+my $pg = make_plan($cg,$bg);
+is(scalar(@{$pg->{actions}}).'/'.scalar(@{$pg->{errors}}), '0/0', '... y aplicado al mismo dispositivo: sin cambios') or diag(join("\n", map { $_->{text} } @{$pg->{actions}}), @{$pg->{errors}});
+# new profile: the title as a template, and with the origin as inventory, no changes
+my ($rq) = CNMControl::Export::build($sg, $R, 1);
+is((grep { ($_->{subtype}||'') eq 'custom_nocred' } @$rq)[0]{c_label}, 'X nocred de {name} ({ip})', 'perfil xagent: el titulo con {name} e {ip}');
+my ($pq,$pqe) = check_profile($J->decode($J->encode(CNMControl::Export::profile($sg, $rq))));
+is($pqe, undef, '... perfil valido');
+my ($rows) = parse_inventory("name;ip\ntda-00;10.0.0.100\n", $pq, {});
+my ($bq) = validate_state({ version=>1, resources=>(expand($pq,$rows,'origen'))[0] });
+my ($cq) = ctx($tg); my $pq2 = make_plan($cq,$bq);
+is(scalar(@{$pq2->{actions}}).'/'.scalar(@{$pq2->{errors}}), '0/0', '... y con el origen como inventario: sin cambios') or diag(join("\n", map { $_->{text} } @{$pq2->{actions}}), @{$pq2->{errors}});
+# By the catalog, not by the type of the template row
+$_->{type}='snmp' foreach (grep { $_->{subtype} =~ /^custom/ } @{$tg->{tpl}});
+my ($rs) = CNMControl::Export::build((CNMControl::Export::snapshot((ctx($tg))[0],'tda-00.local'))[0], $R, 0);
+is(join(',', map { $_->{subtype} } grep { ($_->{subtype}||'') =~ /^custom/ } @$rs), 'custom_nocred', '... con la fila de la plantilla de otro tipo, lo mismo');
+}
+
 #--- 0046: the assistant warning of latency, only when the assistant can detect the metric --
 {
 sub lbase { my $t=base();
