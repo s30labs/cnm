@@ -76,7 +76,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.55';
+$VERSION='0.56';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -425,6 +425,7 @@ my (@acc,@err,@warn);
 			elsif (defined $v && ($v == 0)) { push @err, "metrica SNMP para un dispositivo que se da de alta sin SNMP (version 0)"; }
 		}
 		elsif ($n == 1) {
+			# Version 1, 2 or 3 (SNMPv3 works as v1 and v2 for the engine: V4)
 			if ((! defined $cur->{version}) || ($cur->{version} eq '0') || ($cur->{version} eq '')) { push @err, "el dispositivo no tiene SNMP (version 0): el motor no crea metricas SNMP"; }
 			elsif ((! %{$cur->{assistant} || {}}) && $cur->{computed}) {
 				push @err, "el asistente del dispositivo esta vacio: no ofrece ninguna metrica (responde en su IP?)";

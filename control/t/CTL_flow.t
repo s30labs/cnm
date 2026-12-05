@@ -27,7 +27,8 @@ sub selectall_arrayref {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my $slice = $attr && $attr->{Slice};
 	my @r;
-	if    ($q =~ /^SELECT monitor,lapse,cfg,port FROM cfg_monitor$/)   { @r = map { my $v=$t->{cfg_monitor}{$_}; ref($v) ? [$_, $v->{lapse}, $v->{cfg}, $v->{port}] : [$_, $v, 1, 0] } keys %{$t->{cfg_monitor}}; }
+	if    ($q =~ /^SELECT id_profile,profile_name FROM profiles_snmpv3$/) { @r = map { [ $_, $t->{v3}{$_} ] } sort keys %{$t->{v3}||{}}; }
+	elsif ($q =~ /^SELECT monitor,lapse,cfg,port FROM cfg_monitor$/)   { @r = map { my $v=$t->{cfg_monitor}{$_}; ref($v) ? [$_, $v->{lapse}, $v->{cfg}, $v->{port}] : [$_, $v, 1, 0] } keys %{$t->{cfg_monitor}}; }
 	elsif ($q =~ /^SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
 	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script,a\.iptab FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script$/) {
 		@r = map { my $a=$t->{cfg_agent}{$_}; [ $_, $a->{lapse}, $a->{cfg}, $a->{params}, $a->{script}, ($a->{no_script} ? undef : $a->{script}), (exists $a->{iptab} ? $a->{iptab} : 1) ] } keys %{$t->{cfg_agent}||{}}; }
@@ -112,6 +113,8 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t};
 sub selectrow_array {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 	return ($t->{last_id}) if ($q =~ /LAST_INSERT_ID/);
+	if ($q =~ /^SELECT p\.profile_name FROM devices d JOIN profiles_snmpv3 p ON p\.id_profile=d\.community WHERE d\.id_dev=\?$/) {
+		my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}}; my $n=($t->{v3}||{})->{$d->{community}}; return defined $n ? ($n) : (); }
 	return (scalar(grep { $_->{ip} eq $b[0] } @{$t->{devices}})) if ($q =~ /^SELECT COUNT\(\*\) FROM devices WHERE ip=\?$/);
 	return (scalar(grep { lc("$_->{name}.$_->{domain}") eq $b[0] && $_->{id_dev}!=$b[1] } @{$t->{devices}})) if ($q =~ /^SELECT COUNT\(\*\) FROM devices WHERE LOWER\(CONCAT\(name,'\.',domain\)\)=\? AND id_dev<>\?$/);
 	return (scalar(keys %{$t->{assist}{$b[0]}||{}})) if ($q =~ /^SELECT COUNT\(\*\) FROM prov_default_metrics2device WHERE id_dev=\?$/);
@@ -190,10 +193,15 @@ sub store_crawler_work { my ($s,$dbh,$id,$tnow,$cid)=@_;
 sub consolidate_work_tables { push @{$_[0]{t}{ws}}, 'consolidate'; }
 sub error    { return $_[0]{err} || 0; }
 sub errorstr { return $_[0]{errstr} || ''; }
+sub get_profiles_snmpv3 { my ($s,$dbh,$ids)=@_; my $id=$ids->[0]; my $p=($s->{t}{v3}||{})->{$id}; return {} if (! $p);
+	return { $id => { sec_name=>'u-'.$p, sec_level=>'authPriv', auth_proto=>'SHA', auth_pass=>'CLAVE-AUTH-'.$p, priv_proto=>'AES', priv_pass=>'CLAVE-PRIV-'.$p } }; }
 package FakeSNMP;
 sub new { return bless { t=>$_[1] }, $_[0]; }
 sub store { } sub dbh { }
-sub snmp_mib2_system { my ($s,$d)=@_; push @{$s->{t}{mib2_asked}}, "$d->{host_ip}:v$d->{version}:".($d->{community} eq 'buena' ? 'ok' : 'otra');
+sub snmp_mib2_system { my ($s,$d)=@_;
+	if ("$d->{version}" eq '3') { push @{$s->{t}{mib2_asked}}, "$d->{host_ip}:v3:".($d->{sec_name}//'-').':'.(($d->{auth_pass}//'') ne '' ? 'clave' : 'sinclave');
+		@$d{qw(sysdesc sysoid sysloc enterprise)} = ('Linux v3', '.1.3.6.1.4.1.8072', 'CPD', '8072'); return (0,'OK'); }
+	push @{$s->{t}{mib2_asked}}, "$d->{host_ip}:v$d->{version}:".($d->{community} eq 'buena' ? 'ok' : 'otra');
 	@$d{qw(sysdesc sysoid sysloc enterprise)} = (('** sin respuesta snmp **') x 3, 0);
 	return (1,'Timeout') if ($d->{community} ne 'buena');
 	@$d{qw(sysdesc sysoid sysloc enterprise mac mac_vendor network switch)} = ("Linux\nx86", '.1.3.6.1.4.1.8072', 'CPD', '8072', 'aa:bb:cc:dd:ee:ff:99', 'ACME', '10.0.0.0', 0);
@@ -591,12 +599,60 @@ my ($c3w) = ctx($t3w); my $e3w = apply_plan($c3w, make_plan($c3w,$bk3w));
 like(join(' ',@$e3w), qr/no se han regenerado los datos de los crawlers \(store_crawler_work id_dev=12: simulated work failure\)\. Ejecutar: \/opt\/crawler\/bin\/workset -c default -i 12/,
 	'fallo al regenerar: error con la orden para terminarlo a mano');
 is($t3w->{devices}[0]{status}, 1, '... y el estado queda escrito');
-# SNMPv3 device: its SNMP is not touched
-my $tv3 = base(); @{$tv3->{devices}[0]}{qw(version community)} = (3, '7');
-my ($bkv3) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', snmp=>{ version=>2, community=>'x' } }));
-my ($cv3) = ctx($tv3); my $plv3 = make_plan($cv3,$bkv3);
-like(join(' ',@{$plv3->{errors}}), qr/tiene SNMPv3 .*no se modifica en esta fase/, 'dispositivo SNMPv3: error');
-is(scalar(@{$plv3->{actions}}), 0, '... sin acciones');
+#--- 0047: SNMPv3 (PROY-CNM-cnm-control-Diseno §3.13, V1 to V8) ------------------------
+{
+my $dv = sub { my ($ip,$sn)=@_; return { kind=>'device', name=>($ip eq '10.0.0.100' ? 'tda-00' : 'tda-01'), domain=>'local', ip=>$ip, snmp=>$sn }; };
+my $v3base = sub { my $t=base(); $t->{v3} = { 7=>'perfil-a', 8=>'perfil-b', 9=>'doble', 10=>'Doble' };
+	@{$t->{devices}[0]}{qw(version community status)} = (2, 'secreta', 0);
+	push @{$t->{devices}}, { id_dev=>13, name=>'tda-01', domain=>'local', ip=>'10.0.0.101', type=>'', version=>3, community=>'7', status=>0 };
+	return $t; };
+# a) v2 -> v3, and v3 with the same profile: no change
+my $t = $v3base->(); my ($c) = ctx($t);
+my ($b) = validate_state(vstate($dv->('10.0.0.100', { version=>3, profile=>'perfil-a' }), $dv->('10.0.0.101', { version=>3, profile=>'PERFIL-A' })));
+my $p = make_plan($c,$b);
+is(scalar(@{$p->{errors}}), 0, 'v3: plan sin errores') or diag(join("\n",@{$p->{errors}}));
+my %x = map { $_->{ip} => $_->{text} } @{$p->{actions}};
+is($x{'10.0.0.100'}, "tda-00.local version '2' -> '3', perfil SNMPv3 (no tenia) -> 'perfil-a' (+ MIB-2) (+ workset)", 'v2 -> v3: el perfil por su nombre, sin la community');
+ok(! exists $x{'10.0.0.101'}, 'v3 con el mismo perfil (sin distinguir mayusculas): sin cambios');
+unlike(CNMControl::Core::plan_text($p), qr/secreta|CLAVE/, 'ni la community ni las claves del perfil en el plan');
+my $ea = apply_plan($c,$p);
+is(scalar(@$ea), 0, 'v2 -> v3: aplicado') or diag(join("\n",@$ea));
+unlike(join(' ',@$ea, @{$c->{apply_warnings}||[]}), qr/CLAVE|secreta/, '... ni en los errores ni en los avisos');
+is(join('/', @{$t->{devices}[0]}{qw(version community)}), '3/7', '... devices: version 3 y el id del perfil en community, como el motor');
+is(join(',', @{$t->{mib2_asked}||[]}), '10.0.0.100:v3:u-perfil-a:clave', '... MIB-2 preguntada con los datos del perfil');
+is($t->{devices}[0]{sysdesc}, 'Linux v3', '... y escrita');
+($c) = ctx($t); is(scalar(@{make_plan($c,$b)->{actions}}), 0, '... el plan repetido, sin cambios');
+# b) change of profile, v3 -> v2 and v3 -> 0
+$t = $v3base->(); ($c) = ctx($t);
+($b) = validate_state(vstate($dv->('10.0.0.101', { version=>3, profile=>'perfil-b' })));
+$p = make_plan($c,$b);
+like(join(' ', map { $_->{text} } @{$p->{actions}}), qr/perfil SNMPv3 'perfil-a' -> 'perfil-b' \(\+ MIB-2\)/, 'cambio de perfil: los dos nombres');
+unlike(join(' ', map { $_->{text} } @{$p->{actions}}), qr/community/, '... sin hablar de community');
+($b) = validate_state(vstate($dv->('10.0.0.101', { version=>2, community=>'nueva2' })));
+($c) = ctx($t); $p = make_plan($c,$b);
+like(join(' ', map { $_->{text} } @{$p->{actions}}), qr/version '3' -> '2', perfil SNMPv3 'perfil-a' -> \(sin perfil: community\)/, 'v3 -> v2: el perfil que se quita, y la community sin mostrar');
+unlike(CNMControl::Core::plan_text($p), qr/nueva2/, '... la community nueva no sale');
+($b) = validate_state(vstate($dv->('10.0.0.101', { version=>0 })));
+($c) = ctx($t); $p = make_plan($c,$b);
+like(join(' ', map { $_->{text} } @{$p->{actions}}), qr/version '3' -> '0', perfil SNMPv3 'perfil-a' -> \(sin SNMP\)/, 'v3 -> 0: el perfil que se quita');
+# c) errors: a profile that does not exist, a repeated name (V8)
+foreach my $k ([ 'no-existe', qr/el perfil SNMPv3 'no-existe' no existe \(se crea en la consola\)/ ], [ 'doble', qr/2 perfiles SNMPv3 se llaman 'doble': no se sabe cual/ ]) {
+	($b) = validate_state(vstate($dv->('10.0.0.100', { version=>3, profile=>$k->[0] })));
+	($c) = ctx($v3base->()); $p = make_plan($c,$b);
+	like(join(' ',@{$p->{errors}}), $k->[1], "v3: $k->[0]"); is(scalar(@{$p->{actions}}), 0, '... sin acciones'); }
+# d) a new device with v3: the id of the profile in the community column of the engine file
+$t = $v3base->(); ($c) = ctx($t);
+($b) = validate_state(vstate({ kind=>'device', name=>'nuevo-v3', domain=>'local', ip=>'10.0.0.160', snmp=>{ version=>3, profile=>'perfil-b' } }));
+$p = make_plan($c,$b);
+like(join(' ', map { $_->{text} } @{$p->{actions}}), qr/nuevo-v3\.local 10\.0\.0\.160 snmp=v3 perfil 'perfil-b'/, 'alta v3: con el nombre del perfil');
+is(scalar(@{apply_plan($c,$p)}), 0, 'alta v3: aplicada');
+my ($nd) = grep { $_->{ip} eq '10.0.0.160' } @{$t->{devices}};
+is(join('/', @$nd{qw(version community)}), '3/8', '... version 3 y el id del perfil, como lo guarda el motor');
+# e) an empty version is 0 (V5)
+$t = base(); $t->{devices}[0]{version}=''; ($c) = ctx($t);
+($b) = validate_state(vstate($dv->('10.0.0.100', { version=>0 })));
+is(scalar(@{make_plan($c,$b)->{actions}}), 0, 'version vacia y se declara 0: sin cambios, como para el motor');
+}
 # Empty SNMP from a profile declares nothing; a community without a version is an error
 my ($bk5) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', snmp=>{} }));
 ok(! exists $bk5->{device}[0]{snmp}, 'snmp {} (celdas vacias): no declara nada');
@@ -1189,6 +1245,20 @@ is(scalar(@{$plx->{actions}}).'/'.scalar(@{$plx->{errors}}), '0/0', '... y con p
 my $t0 = xbase(); $t0->{devices}[0]{version}=0; my ($c0) = ctx($t0);
 my ($r0,$w0) = CNMControl::Export::build((CNMControl::Export::snapshot($c0,'tda-00.local'))[0], $R, 0);
 is($J->encode($r0->[0]{snmp}).' '.scalar(grep { /SNMP/ } @$w0), '{"version":0} 0', 'export de un equipo sin SNMP: version 0, que no es un secreto, y sin aviso');
+# 0047: a v3 device exports its profile by name (V6); the profile carries it too
+my $tv = xbase(); $tv->{v3} = { 7=>'perfil-a' }; @{$tv->{devices}[0]}{qw(version community)} = (3,'7'); my ($cv) = ctx($tv);
+my ($sv) = CNMControl::Export::snapshot($cv,'tda-00.local');
+my ($rv,$wv) = CNMControl::Export::build($sv, $R, 0);
+is($J->encode($rv->[0]{snmp}).' '.scalar(grep { /SNMP/ } @$wv), '{"profile":"perfil-a","version":3} 0', 'export v3: version 3 y el nombre del perfil, sin aviso');
+my ($bv) = validate_state({ version=>1, resources=>$rv }); ($cv) = ctx($tv);
+my $pv = make_plan($cv,$bv);
+is(scalar(@{$pv->{actions}}).'/'.scalar(@{$pv->{errors}}), '0/0', '... y aplicado al mismo dispositivo: sin cambios') or diag(join("\n", map { $_->{text} } @{$pv->{actions}}), @{$pv->{errors}});
+my ($rvp,$wvp) = CNMControl::Export::build($sv, $R, 1); my $pvp = CNMControl::Export::profile($sv, $rvp, '05-12-2026');
+is($J->encode($rvp->[0]{snmp}), '{"profile":"perfil-a","version":3}', 'perfil de un equipo v3: con su perfil SNMPv3');
+unlike(join(' ',@$wvp).' '.$pvp->{descr}, qr/version y community/, '... sin pedir version y community en el inventario');
+$tv->{devices}[0]{community}='99'; ($cv) = ctx($tv);
+($rv,$wv) = CNMControl::Export::build((CNMControl::Export::snapshot($cv,'tda-00.local'))[0], $R, 0);
+ok((! exists $rv->[0]{snmp}) && grep({ /SNMP version 3 con un perfil que no existe/ } @$wv), 'export v3 con un perfil que no existe: sin snmp, con aviso');
 # A key shared by two instances of the origin: left out
 my $tz = xbase(); push @{$tz->{tpl}[1]{rows}}, { iid=>'9', label=>'USO DE DISCO / (tda-00.local)', status=>'1', watch=>'0', mname=>'disk_mibhost-9', hiid=>'z' };
 my ($cz) = ctx($tz);

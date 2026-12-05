@@ -48,7 +48,12 @@
 #	apply: Crawler::Store set_graph_subtables, store_crawler_work for each device and
 #	consolidate_work_tables once (crawler/bin/workset:122-140; ProvisionLite.pm:1736-1747).
 #	The community is never shown: not in the plan, not in the messages.
-#	A device with SNMPv3 (community holds the id of profiles_snmpv3) keeps its SNMP: error.
+#	SNMPv3 (PROY-CNM-cnm-control-Diseno §3.13, V1 to V8): "snmp": {"version": 3, "profile":
+#	"<profile_name>"}, a profile of profiles_snmpv3 that already exists (cnm-control does not
+#	create them). As the engine, a v3 device keeps the id of its profile in devices.community
+#	(ProvisionLite.pm:903-914). Only id_profile and profile_name are read here: never the user
+#	or the keys of the profile, but in memory, to ask for MIB-2 (_mib2). The plan shows the
+#	name of the profile. An empty version is 0, as for the engine (ProvisionLite.pm:895).
 #	When version or community change, the device is asked again for its MIB-2 system data,
 #	as the provisioning does (prov_do_set_device_metric, ProvisionLite.pm:921, with
 #	Crawler::SNMP snmp_mib2_system, SNMP.pm:1126) and as the console does on every save
@@ -89,7 +94,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Device;
-$VERSION='0.82';
+$VERSION='0.83';
 use strict;
 use CNMControl::Engine;
 
@@ -109,6 +114,30 @@ sub key   { my ($c,$r)=@_; return $r->{ip}; }
 # and the CSV uses '&|&': nothing that breaks either of them is accepted.
 # A change for the plan and the messages: the community is never shown
 sub _show { my ($a,$c)=@_; return ($a eq 'community') ? 'community (cambia; no se muestra)' : "$a '$c->[0]' -> '$c->[1]'"; }
+
+# _v3_profiles($dbh) -> { by_name => { lc name => [ [id,name], ... ] }, by_id => { id => name } }
+# Only the id and the name of each profile: never its user or its keys
+sub _v3_profiles {
+my ($dbh)=@_;
+	my %v=(by_name=>{}, by_id=>{});
+	foreach (@{ $dbh->selectall_arrayref("SELECT id_profile,profile_name FROM profiles_snmpv3") }) {
+		push @{$v{by_name}{lc $_->[1]}}, [ $_->[0], $_->[1] ];
+		$v{by_id}{$_->[0]} = $_->[1];
+	}
+	return \%v;
+}
+
+# _v3_id($ctx,$name,\@err) -> the id of the profile, or undef with the error pushed (V8)
+sub _v3_id {
+my ($ctx,$name,$err)=@_;
+	my $l = (($ctx->{cache}{v3} || {})->{by_name} || {})->{lc $name} || [];
+	return $l->[0][0] if (@$l == 1);
+	push @$err, (@$l ? scalar(@$l)." perfiles SNMPv3 se llaman '$name': no se sabe cual" : "el perfil SNMPv3 '$name' no existe (se crea en la consola)");
+	return undef;
+}
+
+# _v3_name($ctx,$id) -> the name of a profile, to show it (never the id alone)
+sub _v3_name { my ($ctx,$id)=@_; my $n = ((($ctx->{cache}{v3} || {})->{by_id} || {})->{$id}); return defined $n ? "'$n'" : "(perfil $id, que no existe)"; }
 
 # Hint when a value carries a CSV separator: the inventory line was probably split wrong
 sub _sep_hint { my $v=shift; return ($v =~ /[;:,\t]/) ? " (lleva ':', ';', ',' o tabulador: puede que el separador del CSV este mal puesto; en el inventario es ';')" : ''; }
@@ -174,17 +203,25 @@ my ($c,$r)=@_;
 	if (defined $r->{snmp} && ((ref($r->{snmp}) ne 'HASH') || %{$r->{snmp}})) {
 		my $s = $r->{snmp};
 		return (undef,'"snmp" tiene que ser un objeto') if (ref($s) ne 'HASH');
-		foreach my $k (keys %$s) { return (undef,"snmp: clave desconocida '$k'") if ($k !~ /^(version|community)$/); }
+		foreach my $k (keys %$s) { return (undef,"snmp: clave desconocida '$k'") if ($k !~ /^(version|community|profile)$/); }
 		# A community without a version is an error: defaulting to 0 would take SNMP away
 		# from an existing device
 		return (undef,'snmp.version obligatoria cuando se da snmp.community') if (! defined $s->{version});
 		my $v = "$s->{version}";
-		return (undef,'snmp.version: 0, 1 o 2 (v3 llega en el MVP)') if ($v !~ /^[012]$/);
-		if ($v ne '0') {
-			return (undef,'snmp.community obligatoria con version 1 o 2') if ((! defined $s->{community}) || ($s->{community} eq ''));
-			return (undef,'snmp.community con caracteres no admitidos') if (! _is_clean($s->{community}));
+		return (undef,'snmp.version: 0, 1, 2 o 3') if ($v !~ /^[0123]$/);
+		if ($v eq '3') {
+			return (undef,'snmp.profile obligatorio con version 3 (el nombre de un perfil SNMPv3 de la consola)') if ((! defined $s->{profile}) || ($s->{profile} eq ''));
+			return (undef,'snmp.profile con caracteres no admitidos') if (! _is_clean($s->{profile}));
+			return (undef,'snmp.community no va con version 3: la credencial es el perfil (snmp.profile)') if (defined $s->{community} && ($s->{community} ne ''));
 		}
-		$n{snmp} = { version=>$v+0, ($v ne '0' ? (community=>$s->{community}) : ()) };
+		else {
+			return (undef,'snmp.profile solo va con version 3') if (defined $s->{profile} && ($s->{profile} ne ''));
+			if ($v ne '0') {
+				return (undef,'snmp.community obligatoria con version 1 o 2') if ((! defined $s->{community}) || ($s->{community} eq ''));
+				return (undef,'snmp.community con caracteres no admitidos') if (! _is_clean($s->{community}));
+			}
+		}
+		$n{snmp} = { version=>$v+0, ($v eq '3' ? (profile=>$s->{profile}) : ($v ne '0') ? (community=>$s->{community}) : ()) };
 	}
 	if (defined $r->{fields}) {
 		return (undef,'"fields" tiene que ser un objeto') if (ref($r->{fields}) ne 'HASH');
@@ -242,6 +279,8 @@ my ($c,$ctx,$rs)=@_;
 		$cur{$r->{ip}} = $x;
 	}
 	$ctx->{cache}{types} ||= { map { $_->[0] => 1 } @{ $dbh->selectall_arrayref("SELECT descr FROM cfg_host_types") } };
+	# SNMPv3 profiles: only id and name (V1, V8)
+	if ((! $ctx->{cache}{v3}) && grep { $_->{snmp} } @$rs) { $ctx->{cache}{v3} = _v3_profiles($dbh); }
 	if (! $ctx->{cache}{fields}) {
 		# Field name -> column of devices_custom_data: columnaN, N = devices_custom_types.id
 		# (crawler/bin/ProvisionLite.pm:540-547)
@@ -316,12 +355,13 @@ my (@acc,@err,@warn);
 		else {
 			if (@by_name) { push @err, "el nombre $fqdn ya lo usa la IP $by_name[0]{ip} (id_dev=$by_name[0]{id_dev}) (para cambiarle la IP: columna ip_from)"; }
 			elsif ($ctx->{claimed}{lc $fqdn} || $ctx->{claimed}{$r->{ip}}) { push @err, "el nombre o la IP los toma otro dispositivo de este estado al cambiar su identidad"; }
+			elsif (($r->{snmp} && ($r->{snmp}{version} == 3)) && (! defined($r->{_v3id} = _v3_id($ctx,$r->{snmp}{profile},\@err)))) { }
 			elsif (! @err) {
 				$ctx->{pending}{lc $fqdn}=1; $ctx->{pending}{$r->{ip}}=1;
-				# Its SNMP version, for the metrics of this state (SNMP needs version 1 or 2)
+				# Its SNMP version, for the metrics of this state (SNMP needs version 1, 2 or 3)
 				$ctx->{pending_snmp}{lc $fqdn} = $ctx->{pending_snmp}{$r->{ip}} = ($r->{snmp} ? $r->{snmp}{version} : 0);
 				push @acc, { kind=>'device', op=>'create', ref=>$r->{ip}, resource=>$r,
-								 text=>"$fqdn $r->{ip}".(defined $r->{type} ? " type=$r->{type}" : '')." snmp=v".($r->{snmp} ? $r->{snmp}{version} : 0).(defined $r->{critic} ? " critic=$r->{critic}" : '').(defined $r->{status} ? " status=$r->{status}" : '')
+								 text=>"$fqdn $r->{ip}".(defined $r->{type} ? " type=$r->{type}" : '')." snmp=v".($r->{snmp} ? $r->{snmp}{version} : 0).(($r->{snmp} && $r->{snmp}{version} == 3) ? " perfil '$r->{snmp}{profile}'" : '').(defined $r->{critic} ? " critic=$r->{critic}" : '').(defined $r->{status} ? " status=$r->{status}" : '')
 									.(%{$r->{fields}||{}} ? ' custom: '.join(', ', map { "$_=$r->{fields}{$_}" } sort keys %{$r->{fields}}) : '')
 									.($r->{org_profiles} ? ' perfiles: Global, '.join(', ', map { $ctx->{cache}{orgp}{lc $_}[1] } @{$r->{org_profiles}}) : '')
 									.($ctx->{no_assistant} ? ' (sin asistente)' : ' (+ asistente)') };
@@ -433,16 +473,25 @@ my ($r,$d,$fqdn,$id,$op,$ctx,$acc,$err,$new)=@_;
 		my $now = defined $d->{$a} ? "$d->{$a}" : '';
 		$chg{$a} = [ $now, "$r->{$a}" ] if ($now ne "$r->{$a}");
 	}
+	my $v3show;
 	if ($r->{snmp}) {
-		if (defined $d->{version} && ($d->{version} == 3)) {
-			return push @$err, "tiene SNMPv3 (credencial en profiles_snmpv3): su SNMP no se modifica en esta fase";
+		# An empty version is 0, as for the engine (V5): written as it is if nothing changes
+		my $now = (defined $d->{version} && ($d->{version} ne '')) ? "$d->{version}" : '0';
+		my $raw = defined $d->{version} ? "$d->{version}" : '';
+		$chg{version} = [ $raw, "$r->{snmp}{version}" ] if ($now ne "$r->{snmp}{version}");
+		my $c = defined $d->{community} ? $d->{community} : '';
+		if ($r->{snmp}{version} == 3) {
+			my $id = _v3_id($ctx,$r->{snmp}{profile},$err);
+			return if (! defined $id);
+			if ($c ne "$id") { $chg{community} = [ $c, "$id" ]; }
+			# Shown by its name; the community before, if it was not v3, is not shown
+			$v3show = "perfil SNMPv3 ".(($now eq '3') ? _v3_name($ctx,$c) : '(no tenia)')." -> '$r->{snmp}{profile}'" if ($chg{community} || $chg{version});
 		}
-		my $now = defined $d->{version} ? "$d->{version}" : '';
-		$chg{version} = [ $now, "$r->{snmp}{version}" ] if ($now ne "$r->{snmp}{version}");
-		if ($r->{snmp}{version} > 0) {
-			my $c = defined $d->{community} ? $d->{community} : '';
+		elsif ($r->{snmp}{version} > 0) {
 			$chg{community} = [ $c, $r->{snmp}{community} ] if ($c ne $r->{snmp}{community});
+			$v3show = "perfil SNMPv3 ".(_v3_name($ctx,$c))." -> (sin perfil: community)" if (($now eq '3') && $chg{version});
 		}
+		elsif (($now eq '3') && $chg{version}) { $v3show = "perfil SNMPv3 "._v3_name($ctx,$c)." -> (sin SNMP)"; }
 	}
 	foreach my $k (sort keys %{$r->{fields} || {}}) {
 		my $col = $ctx->{cache}{field_cols}{uc $k} or next;
@@ -461,7 +510,8 @@ my ($r,$d,$fqdn,$id,$op,$ctx,$acc,$err,$new)=@_;
 	my $labels = ($all{name} || $all{domain}) ? 1 : 0;
 	my $remote = $all{ip} ? 1 : 0;
 	my $assist = ($all{name} || $all{domain} || $all{ip}) ? 1 : 0;
-	my @what = ( (map { _show($_,$all{$_}) } grep { ($op ne 'rename') || ($_ ne 'name' && $_ ne 'domain') } sort keys %all),
+	my @what = ( (map { _show($_,$all{$_}) } grep { (($op ne 'rename') || ($_ ne 'name' && $_ ne 'domain')) && ! (($_ eq 'community') && $v3show) } sort keys %all),
+					 ($v3show ? ($v3show) : ()),
 					 (map { "$fchg{$_}[2] '$fchg{$_}[0]' -> '$fchg{$_}[1]'" } sort keys %fchg),
 					 (@org ? 'perfil organizativo + '.join(', ', map { $_->[1] } @org) : ()) );
 	my $head = ($op eq 'rename') ? "$fqdn -> $new".(@what ? ',' : '') : $fqdn;
@@ -502,7 +552,7 @@ my @err=();
 	foreach my $r (@rs) {
 		my %rc = map { uc($_) => $r->{fields}{$_} } keys %{$r->{fields}||{}};
 		push @lines, join($SEP, $r->{name}, $r->{domain}, $r->{ip}, '', '', '', '', (defined $r->{critic} ? $r->{critic} : 50),
-			(defined $r->{type} ? $r->{type} : ''), (defined $r->{status} ? $r->{status} : 0), ($r->{snmp} ? ($r->{snmp}{community}||'') : ''), ($r->{snmp} ? $r->{snmp}{version} : 0),
+			(defined $r->{type} ? $r->{type} : ''), (defined $r->{status} ? $r->{status} : 0), ($r->{snmp} ? (($r->{snmp}{version} == 3) ? $r->{_v3id} : ($r->{snmp}{community}||'')) : ''), ($r->{snmp} ? $r->{snmp}{version} : 0),
 			join(',', map { $ctx->{cache}{orgp}{lc $_}[1] } @{$r->{org_profiles} || []}), 1, (defined $r->{geodata} ? $r->{geodata} : ''),
 			map { defined $rc{uc $_} ? $rc{uc $_} : '' } @fc);
 	}
@@ -680,13 +730,22 @@ my ($ctx,$id)=@_;
 	return 'no se encuentra para preguntar por MIB-2' if (! $d);
 	my %dev = (name=>$d->{name}, domain=>$d->{domain}, ip=>$d->{ip}, host_ip=>$d->{ip}, version=>$d->{version}, community=>$d->{community});
 	my ($rc,$rcstr,$w) = (1,'','');
-	if ($d->{version} == 0) {
+	if (($d->{version} // '') eq '' || $d->{version} == 0) {
 		# What snmp_mib2_system leaves when there is no answer (SNMP.pm:1130-1134)
 		@dev{qw(sysdesc sysoid sysloc enterprise)} = ((('** sin respuesta snmp **') x 3), 0);
 	}
 	else {
-		my $snmp = eval { my $p=$ctx->{provision}->(); my $s=$p->snmp(); $s->store($p->istore()); $s->dbh($dbh); $s };
+		my $prov = eval { $ctx->{provision}->() };
+		my $snmp = eval { my $s=$prov->snmp(); $s->store($prov->istore()); $s->dbh($dbh); $s };
 		return 'MIB-2 no consultada (sin acceso al motor)' if (! $snmp);
+		# v3: the data of its profile, as the provisioning does (ProvisionLite.pm:903-914); in
+		# memory only, never written or shown
+		if ($d->{version} == 3) {
+			my $v3 = eval { $prov->istore()->get_profiles_snmpv3($dbh, [ $d->{community} ]) } || {};
+			my $p = $v3->{$d->{community}};
+			return "MIB-2 no consultada: el perfil SNMPv3 ($d->{community}) no existe" if (ref($p) ne 'HASH');
+			$dev{$_} = $p->{$_} foreach (qw(sec_name sec_level auth_proto auth_pass priv_proto priv_pass));
+		}
 		($rc,$rcstr) = eval { $snmp->snmp_mib2_system(\%dev) };
 		if ($@) { $rc=1; $rcstr=$@; chomp $rcstr; }
 		$w = "no responde por SNMP con los datos nuevos ($rcstr); se guarda '** sin respuesta snmp **', como hace el motor" if ($rc);

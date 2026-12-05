@@ -12,7 +12,8 @@
 #	their monitor. Not geodata, nor the views (decision of 30-nov-2026), nor what the engine
 #	fills (sysloc, sysdesc, mac).
 #	The community is never written (decision of 30-nov-2026): the export leaves SNMP out
-#	unless the version is 0; the profile never has it, and the inventory gives version and
+#	unless the version is 0, or 3 with the name of its profile, that is not a secret (V6,
+#	PROY-CNM-cnm-control-Diseno §3.13); the profile never has it, and the inventory gives version and
 #	community (their columns need no parameter, CNMControl::Profile).
 #	Instances (SNMP cfg 2): always by key, one resource per monitor ({"all": true} would
 #	activate in another device what this one does not have). An instance whose key is empty,
@@ -27,7 +28,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Export;
-$VERSION='0.20';
+$VERSION='0.21';
 use strict;
 use CNMControl::Instances;
 use CNMControl::Kind::Metric;
@@ -44,6 +45,9 @@ my ($ctx,$ref)=@_;
 	return (undef, "hay ".scalar(@$ids)." dispositivos que responden a '$ref'") if (@$ids > 1);
 	my $id = $ids->[0];
 	my $d = $dbh->selectrow_hashref("SELECT id_dev,name,domain,ip,type,critic,status,version FROM devices WHERE id_dev=?", undef, $id);
+	# SNMPv3: the name of its profile, that is not a secret (V6); never the profile itself
+	($d->{v3profile}) = $dbh->selectrow_array("SELECT p.profile_name FROM devices d JOIN profiles_snmpv3 p ON p.id_profile=d.community WHERE d.id_dev=?", undef, $id)
+		if (defined $d->{version} && ($d->{version} eq '3'));
 	# User fields: columnaN of devices_custom_data, N = devices_custom_types.id
 	my %col = map { ('columna'.$_->[0]) => $_->[1] } @{ $dbh->selectall_arrayref("SELECT id,descr FROM devices_custom_types") };
 	my $cd = $dbh->selectrow_hashref("SELECT * FROM devices_custom_data WHERE id_dev=?", undef, $id) || {};
@@ -90,12 +94,14 @@ my (@res,@warn);
 	$dev{fields} = { %{$s->{fields}} } if (%{$s->{fields}});
 	$dev{org_profiles} = [ @{$s->{org}} ] if (@{$s->{org}});
 	my $v = (defined $d->{version} && ($d->{version} ne '')) ? "$d->{version}" : '0';
+	if (($v eq '3') && defined $d->{v3profile}) { $dev{snmp} = { version=>3, profile=>$d->{v3profile} }; }
+	elsif ($v eq '3') { push @warn, "SNMP version 3 con un perfil que no existe: no se exporta"; }
 	if ($profile) {
-		push @warn, "el origen tiene SNMP version $v: la community no se escribe nunca; el inventario tiene que dar las columnas version y community" if ($v ne '0');
+		push @warn, "el origen tiene SNMP version $v: la community no se escribe nunca; el inventario tiene que dar las columnas version y community" if (($v ne '0') && ($v ne '3'));
 		push @warn, "el origen tiene status $d->{status}: el perfil lo pone en los equipos a los que se aplique" if ($dev{status} && ($dev{status} ne '0'));
 	}
 	elsif ($v eq '0') { $dev{snmp} = { version=>0 }; }
-	else { push @warn, "SNMP (version $v) no se exporta: la community no se escribe nunca"; }
+	elsif ($v ne '3') { push @warn, "SNMP (version $v) no se exporta: la community no se escribe nunca"; }
 	push @res, \%dev;
 
 	my %by=(); push @{$by{$_->{subtype}}}, $_ foreach (@{$s->{rows}||[]});
@@ -172,7 +178,7 @@ my ($s,$res,$when)=@_;
 	return {
 		version => 1,
 		descr => "Generado por cnm-control new profile desde $d->{name}.$d->{domain} ($d->{ip})".($when ? " el $when" : '')
-				  .". Inventario: name;ip y, si hace falta, domain".($v ne '0' ? ", version y community (el origen tiene SNMP version $v)" : '')
+				  .". Inventario: name;ip y, si hace falta, domain".((($v ne '0') && ($v ne '3')) ? ", version y community (el origen tiene SNMP version $v)" : '')
 				  .". Comprobarlo con plan antes de usarlo en bloque",
 		parameters => {
 			name   => { required=>JSON::true(), descr=>'nombre del dispositivo' },

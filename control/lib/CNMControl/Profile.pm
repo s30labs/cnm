@@ -63,14 +63,16 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Profile;
-$VERSION='0.44';
+$VERSION='0.45';
 use strict;
 require Exporter;
 our @ISA = qw(Exporter);
 our @EXPORT_OK = qw(check_profile parse_inventory expand read_file);
 
 # Attributes of a device that an inventory column may carry without a parameter
-our @DEVICE_ATTRS = qw(domain type critic status geodata version community org_profiles);
+our @DEVICE_ATTRS = qw(domain type critic status geodata version community snmp_profile org_profiles);
+# The columns that go to "snmp": version, community and snmp_profile (snmp.profile, SNMPv3, V7)
+my %SNMP_KEY = (version=>'version', community=>'community', snmp_profile=>'profile');
 my %DEVICE_ATTRS = map { $_=>1 } @DEVICE_ATTRS;
 
 # Reserved: the key of each instance in the title of a metric with instances
@@ -236,7 +238,7 @@ sub _devices { my $p=shift; return grep { ref($_) eq 'HASH' && defined $_->{kind
 sub _param_is_attr {
 my ($profile,$dev,$a)=@_;
 	return 0 if (! exists $profile->{parameters}{$a});
-	my $v = ($a eq 'version' || $a eq 'community') ? (ref($dev->{snmp}) eq 'HASH' ? $dev->{snmp}{$a} : undef) : $dev->{$a};
+	my $v = $SNMP_KEY{$a} ? (ref($dev->{snmp}) eq 'HASH' ? $dev->{snmp}{$SNMP_KEY{$a}} : undef) : $dev->{$a};
 	return (defined $v && ! ref($v) && $v eq "{$a}") ? 1 : 0;
 }
 
@@ -272,10 +274,12 @@ my (@res,@err);
 			if ((ref($r) eq 'HASH') && defined $r->{kind} && ($r->{kind} eq 'device')) {
 				# Attribute columns: the inventory wins
 				my %a = %{$f->{attrs} || {}};
-				foreach my $k (grep { $_ ne 'version' && $_ ne 'community' } keys %a) { $r->{$k}=$a{$k}; }
-				if (defined $a{version} || defined $a{community}) {
+				foreach my $k (grep { ! $SNMP_KEY{$_} } keys %a) { $r->{$k}=$a{$k}; }
+				if (grep { defined $a{$_} } keys %SNMP_KEY) {
 					my %sn = (ref($r->{snmp}) eq 'HASH') ? %{$r->{snmp}} : ();
-					$sn{$_}=$a{$_} foreach (grep { defined $a{$_} } qw(version community));
+					$sn{$SNMP_KEY{$_}}=$a{$_} foreach (grep { defined $a{$_} } keys %SNMP_KEY);
+					# A version given in the inventory takes the credential of the other kind away
+					if (defined $a{version}) { delete $sn{($a{version} eq '3') ? 'community' : 'profile'}; }
 					$r->{snmp}=\%sn;
 				}
 				$r->{from} = { %{$f->{from}} } if (%{$f->{from} || {}});

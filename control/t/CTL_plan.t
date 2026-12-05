@@ -166,7 +166,15 @@ ok(! exists $n->{critic} && ! exists $n->{snmp}, 'sin critic ni snmp: no se pone
 (undef,$e) = $D->validate({ kind=>'device', name=>'ES-X:1.2.3.4', domain=>'b', ip=>'1.1.1.1' });
 like($e, qr/hasta 50 \(devices\.name\).*separador del CSV/, 'nombre con ":": regla y pista del separador');
 (undef,$e) = $D->validate({ kind=>'device', name=>'ES-X', domain=>'b', ip=>'1.1.1.1', snmp=>{ version=>3 } });
-like($e, qr/0, 1 o 2/, 'SNMP v3: rechazado');
+like($e, qr/snmp\.profile obligatorio con version 3/, 'SNMP v3 sin perfil: error');
+(undef,$e) = $D->validate({ kind=>'device', name=>'ES-X', domain=>'b', ip=>'1.1.1.1', snmp=>{ version=>3, profile=>'p', community=>'c' } });
+like($e, qr/snmp\.community no va con version 3/, 'SNMP v3 con community: error');
+(undef,$e) = $D->validate({ kind=>'device', name=>'ES-X', domain=>'b', ip=>'1.1.1.1', snmp=>{ version=>2, community=>'c', profile=>'p' } });
+like($e, qr/snmp\.profile solo va con version 3/, 'SNMP v2 con perfil: error');
+(undef,$e) = $D->validate({ kind=>'device', name=>'ES-X', domain=>'b', ip=>'1.1.1.1', snmp=>{ version=>4 } });
+like($e, qr/0, 1, 2 o 3/, 'SNMP version 4: error');
+($n) = $D->validate({ kind=>'device', name=>'ES-X', domain=>'b', ip=>'1.1.1.1', snmp=>{ version=>3, profile=>'perfil-a' } });
+is_deeply($n->{snmp}, { version=>3, profile=>'perfil-a' }, 'SNMP v3 con perfil: valido');
 
 #--- 0019: "from" -------------------------------------------------------------------
 ($n,$e) = $D->validate({ kind=>'device', name=>'s-10', domain=>'local', ip=>'1.1.1.1', from=>{ name=>'s-01' } });

@@ -157,6 +157,14 @@ my ($xa) = expand($pi,$ra,'s.csv');
 my @da = grep { $_->{kind} eq 'device' } @$xa;
 is_deeply([ map { { map { $_=>$da[0]{$_} } grep { defined $da[0]{$_} } qw(critic status geodata) } } 0 ], [ { critic=>100 } ], 'fila 1: critic; status vacio no aparece');
 is_deeply($da[0]{snmp}, { version=>2, community=>'c1' }, '... version y community van a snmp');
+# 0047: snmp_profile (V7), and a version in the inventory takes the other credential away
+my ($rv3,$ev3) = parse_inventory("name;ip;view;version;snmp_profile;community\nsede-01;10.1.1.1;V;3;perfil-a;\nsede-02;10.1.1.2;V;2;;c2\n", $pi);
+is(scalar(@$ev3), 0, 'columna snmp_profile: admitida') or diag(join(' ',@$ev3));
+my @dv3 = grep { $_->{kind} eq 'device' } @{(expand($pi,$rv3,'s.csv'))[0]};
+is_deeply([ $dv3[0]{snmp}, $dv3[1]{snmp} ], [ { version=>3, profile=>'perfil-a' }, { version=>2, community=>'c2' } ], '... version 3 con su perfil; version 2 con su community');
+my $pv3 = { %$pi, resources=>[ map { ($_->{kind} eq 'device') ? { %$_, snmp=>{ version=>3, profile=>'perfil-a' } } : $_ } @{$pi->{resources}} ] };
+my @dv2 = grep { $_->{kind} eq 'device' } @{(expand($pv3, (parse_inventory("name;ip;view;version;community\nsede-03;10.1.1.3;V;2;c3\n", $pi))[0], 's.csv'))[0]};
+is_deeply($dv2[0]{snmp}, { version=>2, community=>'c3' }, '... la version 2 del inventario quita el perfil v3 de la plantilla');
 is_deeply([ $da[1]{status}, exists $da[1]{critic} ? 1 : 0, exists $da[1]{snmp} ? 1 : 0 ], [ 2, 0, 0 ], 'fila 2: solo status');
 ok($da[0]{_domain_default} && $da[1]{_domain_default}, 'sin columna domain: el dominio es el defecto del perfil (marcado)');
 my ($rdd) = parse_inventory("name;ip;view;domain\nsede-01;10.1.1.1;V;es.local\nsede-02;10.1.1.2;V;\n", $pi);
