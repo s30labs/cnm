@@ -24,12 +24,13 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.43';
+$VERSION='0.44';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
 use CNMControl::Kind::Device;
 use CNMControl::Kind::Metric;
+use CNMControl::Kind::Monitor;
 require Exporter;
 our @ISA = qw(Exporter);
 our @EXPORT_OK = qw(kinds validate_state make_plan apply_plan plan_text summary blocked);
@@ -39,6 +40,7 @@ my %KINDS = (
 	'view'   => 'CNMControl::Kind::View',
 	'device' => 'CNMControl::Kind::Device',
 	'metric' => 'CNMControl::Kind::Metric',
+	'monitor' => 'CNMControl::Kind::Monitor',
 );
 my %STATE_KEYS = map { $_=>1 } qw(version descr cid resources);
 

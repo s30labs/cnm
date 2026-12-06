@@ -7,8 +7,9 @@ calcula la diferencia con la base de datos `onm`, la enseña (`plan`) y la aplic
 `REF-CNM-Estilo-Scripts`: nombres y comentarios en inglés; ayuda y mensajes en
 español, sin tildes.
 
-**Estado:** tipos de recurso (`kind`) `view` (alta, padre, usuarios), `device` (alta y modificación) y
-`metric` (latencia y SNMP, con y sin instancias: provisión, monitor, `c_label` y asociación a
+**Estado:** tipos de recurso (`kind`) `view` (alta, padre, usuarios), `device` (alta y modificación,
+SNMP v1, v2 y v3), `monitor` (alta y cambio de monitores SNMP y xagent) y `metric` (latencia, SNMP
+con y sin instancias, y xagent sin instancias: provisión, monitor, `c_label` y asociación a
 vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un dispositivo. Plan guardado (`plan --save`, `apply --plan ID`). Cola de `actionsd` (`apply`, `--wait`, `status`; `--sync`). Sin borrados.
 
 ## Estructura
@@ -18,7 +19,7 @@ vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un
   bin/cnm-control                   orden de línea de órdenes
   lib/CNMControl/Core.pm            registro de tipos de recurso, validación, plan y aplicación
   lib/CNMControl/Profile.pm         perfil + inventario  =>  estado deseado
-  lib/CNMControl/Kind/*.pm          un módulo por tipo de recurso (View, Device, Metric)
+  lib/CNMControl/Kind/*.pm          un módulo por tipo de recurso (View, Device, Monitor, Metric)
   lib/CNMControl/Instances.pm       instancias SNMP: texto, clave y selectores
   lib/CNMControl/Export.pm          un dispositivo como estado (export) o como perfil
   lib/CNMControl/Engine.pm          trabajo del motor compartido (workset, leer instancias)
@@ -218,6 +219,32 @@ acciones como bloqueadas: `apply` no aplica ninguna mientras haya un error.
 
 Código de salida: 0 bien; 1 error en el plan, al aplicar o al comprobar; 2 uso
 incorrecto.
+
+## Monitores
+
+Un monitor de un subtipo (SNMP `cfg` 1, 2 o 3; xagent `cfg=1` con `iptab=1`) se identifica
+por el subtipo y su causa, sin distinguir mayúsculas; si ninguno del subtipo tiene esa
+causa, por sus condiciones (comparadas en forma canónica: `=` y `==`, `<>` y `!=`, `and` y
+`&&`, `or` y `||` son lo mismo), y entonces se le cambia la causa. Así se cambia un umbral
+manteniendo la causa, o la causa manteniendo los umbrales. Si no hay ninguno se crea, con el
+identificador `s_<subtipo>-<md5(causa)[0:8]>`; si existe, se cambian sus condiciones y su
+ventana. Con `"monitor": "s_..."` se apunta a uno concreto, para cambiarle la causa. No se
+borra ninguno. El `watch` de una métrica admite el identificador o la causa, también la de
+un monitor del mismo estado:
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "monitor", "subtype": "xagt_004018", "cause": "DNS lento",
+    "expr": { "red": "v1>3", "orange": "v1>1" }, "window": 0 },
+  { "kind": "metric", "device": "srv-01.local", "subtype": "xagt_004018", "watch": "DNS lento" } ] }
+```
+
+Las expresiones admiten solo `v1` a `v25`, números, `+ - * /`, comparaciones (`< <= > >= = ==
+!= <>`), `and`, `or`, `&&`, `||` y paréntesis: el motor las evalúa con `eval` de Perl
+(4.155 en `REG-CNM-Seguridad`). Se escriben como la consola: las condiciones por posición en
+`alert_type.expr`, la severidad más grave, `class` y `apptype` del subtipo, y su documentación
+en `tips`. Cambiar un monitor de un subtipo del producto (`custom=0`) avisa: al actualizar su
+plugin, vuelve a como venía.
 
 ## Copiar un dispositivo: `export` y `new profile`
 

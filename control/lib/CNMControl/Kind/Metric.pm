@@ -59,8 +59,10 @@
 #	Latency metrics are created even if the device does not offer them (a warning): a device
 #	that does not answer ping is what disp_icmp is for.
 #	watch: the monitor must exist (alert_type) and be for that subtype (alert_type.mname,
-#	as the console lists the metrics of a monitor, mod_Configure.sql:2604); it is not created
-#	here. It is written as the template of metrics of a device does in the console
+#	as the console lists the metrics of a monitor, mod_Configure.sql:2604). It is named by its
+#	identifier or by its cause (D6, PROY-CNM-cnm-control-Diseno §3.14): the identifier of an
+#	existing monitor; if not, the cause of a monitor of the subtype of the metric, of this state
+#	(CNMControl::Kind::Monitor, that is planned and applied before) or of the database. It is written as the template of metrics of a device does in the console
 #	(mod_dispositivo_plantilla_metricas.php:277-300): metrics.watch and
 #	prov_template_metrics2iid.watch, then workset for those devices.
 #
@@ -76,7 +78,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.56';
+$VERSION='0.57';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -150,7 +152,7 @@ my ($c,$r)=@_;
 		return (undef,'watch tiene que ser texto o null') if (ref($r->{watch}));
 		my $w = $r->{watch};
 		$w = undef if (defined $w && (($w eq '-') || ($w eq '')));		# '-' (inventory) or null: no monitor
-		return (undef,"watch no valido '$w'") if (defined $w && ($w !~ /^[\w\-.]{1,50}$/));
+		return (undef,"watch no valido '$w'") if (defined $w && ((length($w) > 255) || ($w =~ /[\x00-\x1f]/)));
 		$n{watch}=$w;
 	}
 	return (\%n, undef);
@@ -332,6 +334,12 @@ my ($c,$ctx,$rs)=@_;
 	my %w = map { $_->{watch}=>1 } grep { defined $_->{watch} } @$rs;
 	my %mon=();
 	if (%w) { my @w=sort keys %w; $mon{$_->[0]}=$_->[1] foreach (@{ $dbh->selectall_arrayref("SELECT monitor,mname FROM alert_type WHERE monitor IN (".join(',',('?') x @w).")", undef, @w) }); }
+	# ... and by their cause, within the subtypes of the metrics that name one (D6)
+	my %bycause=();
+	my %ws = map { $_->{subtype}=>1 } grep { defined $_->{watch} && ! exists $mon{$_->{watch}} } @$rs;
+	if (%ws) { my @s=sort keys %ws;
+		push @{$bycause{lc $_->[1]}{CNMControl::Kind::Monitor::ncause($_->[2])}}, [ $_->[0], $_->[2] ]
+			foreach (@{ $dbh->selectall_arrayref("SELECT monitor,mname,cause FROM alert_type WHERE mname IN (".join(',',('?') x @s).")", undef, @s) }); }
 	my %cur=();
 	foreach my $r (@$rs) {
 		my $ids = $dev{lc $r->{device}};
@@ -339,7 +347,7 @@ my ($c,$ctx,$rs)=@_;
 		$cur{$c->key($r)} = { dev_ids=>$ids, metric=>$m, in_views=>($m ? ($in_view{$m->{id_metric}}||{}) : {}),
 									 views=>$views, cat=>$cat->{$r->{subtype}},
 									 assistant=>((@$ids == 1) ? ($assist->{$ids->[0]} || {}) : undef),
-									 version=>((@$ids == 1) ? $ver{$ids->[0]} : undef), monitors=>\%mon,
+									 version=>((@$ids == 1) ? $ver{$ids->[0]} : undef), monitors=>\%mon, bycause=>($bycause{lc $r->{subtype}} || {}),
 									 computed=>((@$ids == 1) ? ($done->{$ids->[0]} ? 1 : 0) : undef),
 									 cred_types=>((@$ids == 1) ? ($creds->{$ids->[0]} || {}) : undef) };
 		if ($cat->{$r->{subtype}} && $cat->{$r->{subtype}}{instances} && (@$ids == 1)) {
@@ -391,11 +399,12 @@ my (@acc,@err,@warn);
 		# Derived when the device resource of this state already failed: same cause
 		push @err, _maybe_derived($ctx->{failed}{lc $r->{device}}, "el dispositivo '$r->{device}' no existe ni se crea en este estado");
 	}
-	# The monitor: it must exist and be for this subtype; it is not created here
+	# The monitor: by its identifier, or by its cause within the subtype (D6); it must be for
+	# this subtype. From here on, watch is its identifier
 	if (defined $r->{watch}) {
-		my $mn = ($cur->{monitors} || {})->{$r->{watch}};
-		if (! defined $mn) { push @err, "el monitor '$r->{watch}' no existe: hay que crearlo antes (en la consola)"; }
-		elsif (lc($mn) ne lc($r->{subtype})) { push @err, "el monitor '$r->{watch}' es de la metrica '$mn', no de '$r->{subtype}'"; }
+		my ($id,$show,$e) = _watch_id($r, $cur, $ctx);
+		if ($e) { push @err, $e; }
+		else { $r = { %$r, watch=>$id, _wshow=>$show }; }
 	}
 	foreach my $v (@{$r->{views}||[]}) {
 		next if ((! $cur->{views}{$v}) && $ctx->{pending_view}{lc $v});		# created by this state, before the metrics
@@ -470,7 +479,7 @@ my (@acc,@err,@warn);
 		my $same = ((! defined $before) && (! defined $r->{watch})) || (defined $before && defined $r->{watch} && $before eq $r->{watch});
 		if (! $same) {
 			push @acc, { kind=>'metric', op=>'watch', ref=>$r->{device}, subtype=>$r->{subtype}, before=>$before, after=>$r->{watch},
-							 text=>"$ref: watch ".(defined $before ? "'$before'" : '(sin monitor)').' -> '.(defined $r->{watch} ? "'$r->{watch}'" : '(sin monitor)').' (+ workset)' };
+							 text=>"$ref: watch ".(defined $before ? "'$before'" : '(sin monitor)').' -> '._wshow($r).' (+ workset)' };
 		}
 	}
 	foreach my $v (@{$r->{views}||[]}) {
@@ -499,7 +508,7 @@ my (@acc,@err);
 	my $sel = $r->{instances};
 	my $stext = CNMControl::Instances::selector_text($sel);
 	my %w = exists $r->{watch} ? (set_watch=>1, watch=>$r->{watch}) : ();
-	my $wtext = (exists $r->{watch} && defined $r->{watch}) ? " watch '$r->{watch}'" : '';
+	my $wtext = (exists $r->{watch} && defined $r->{watch}) ? ' watch '._wshow($r) : '';
 	if ($new) {
 		push @acc, { kind=>'metric', op=>'instance', ref=>$r->{device}, subtype=>$r->{subtype}, pending=>1, selector=>$sel, new_device=>1, type=>'snmp',
 						 descr=>$cur->{cat}{descr}, lapse=>$cur->{cat}{lapse}, views=>[ @{$r->{views}||[]} ], %w,
@@ -536,7 +545,7 @@ my (@acc,@err);
 			my $before = (defined $m->{watch} && ($m->{watch} ne '') && ($m->{watch} ne '0')) ? $m->{watch} : undef;
 			my $same = ((! defined $before) && (! defined $r->{watch})) || (defined $before && defined $r->{watch} && $before eq $r->{watch});
 			push @acc, { kind=>'metric', op=>'watch', ref=>$r->{device}, subtype=>$r->{subtype}, mname=>$i->{mname}, before=>$before, after=>$r->{watch},
-							 text=>"$iref: watch ".(defined $before ? "'$before'" : '(sin monitor)').' -> '.(defined $r->{watch} ? "'$r->{watch}'" : '(sin monitor)').' (+ workset)' }
+							 text=>"$iref: watch ".(defined $before ? "'$before'" : '(sin monitor)').' -> '._wshow($r).' (+ workset)' }
 				if (! $same);
 		}
 		# The title of the instance ({instance} = its key). A title of the profile does not
@@ -562,6 +571,33 @@ my (@acc,@err);
 		push @$warn, 'las instancias se activan como en la consola: el motor revisa toda la plantilla del dispositivo (modo 0) y borra sus metricas en azul';
 	}
 	return (\@acc,\@err,$warn);
+}
+
+# The watch as the plan shows it: the identifier, and the cause when it was named by it
+sub _wshow { my $r=shift; return '(sin monitor)' if (! defined $r->{watch}); return defined $r->{_wshow} ? $r->{_wshow} : "'$r->{watch}'"; }
+
+#----------------------------------------------------------------------------
+# _watch_id($r,$cur,$ctx) -> ($id, $show, $error): the monitor that the watch of a metric names
+# (D6): the identifier of an existing monitor; if not, a cause of the subtype, first among the
+# monitors of this state ($ctx->{mon_plan}, left by CNMControl::Kind::Monitor) and then in
+# the database
+#----------------------------------------------------------------------------
+sub _watch_id {
+my ($r,$cur,$ctx)=@_;
+	my $w = $r->{watch}; my $sub = $r->{subtype};
+	my $mn = ($cur->{monitors} || {})->{$w};
+	if (defined $mn) {
+		return (undef,undef,"el monitor '$w' es de la metrica '$mn', no de '$sub'") if (lc($mn) ne lc($sub));
+		return ($w, "'$w'", undef);
+	}
+	my $nc = CNMControl::Kind::Monitor::ncause($w);
+	if (my $p = ($ctx->{mon_plan} || {})->{lc $sub}{$nc}) { return ($p->{id}, "'$p->{cause}' ($p->{id})", undef); }
+	my $l = ($cur->{bycause} || {})->{$nc} || [];
+	return ($l->[0][0], "'$l->[0][1]' ($l->[0][0])", undef) if (@$l == 1);
+	return (undef,undef, scalar(@$l)." monitores de $sub con la causa '$w' (".join(', ', sort map { $_->[0] } @$l)."): usar su identificador") if (@$l > 1);
+	my @c = sort map { $_->[0][1] } values %{$cur->{bycause} || {}};
+	return (undef,undef, "el monitor '$w' no existe para $sub (ni como identificador ni como causa"
+		.(@c ? '; causas de sus monitores: '.join(', ', map { "'$_'" } @c[0 .. ($#c < 4 ? $#c : 4)]).(@c > 5 ? ', ...' : '') : '; no tiene ninguno').'): crearlo con un recurso "monitor"');
 }
 
 # The title of an instance: {instance} is its key; null (undef) takes the title away

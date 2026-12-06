@@ -17,7 +17,7 @@ use CNMControl::Kind::Metric;
 my $V='CNMControl::Kind::View'; my $D='CNMControl::Kind::Device'; my $M='CNMControl::Kind::Metric';
 
 #--- 1. Order of the kinds --------------------------------------------------------
-is_deeply([kinds()], ['view','device','metric'], 'orden: view, device, metric');
+is_deeply([kinds()], ['view','device','monitor','metric'], 'orden: view, device, monitor, metric');
 
 #--- 2. Validation ----------------------------------------------------------------
 my @bad = (
@@ -59,8 +59,8 @@ my ($bk,$err) = validate_state({ version=>1, resources=>[
 	{ kind=>'metric', device=>'A.B', subtype=>'x', c_label=>'dos' } ] });
 is(scalar(@{$bk->{view}}), 1, 'vista repetida e identica: una');
 like($err->[0] // '', qr/repetido con valores distintos/, 'metrica repetida con c_label distinto: error');
-($bk,$err) = validate_state({ version=>1, resources=>[ { kind=>'monitor' } ] });
-like($err->[0] // '', qr/kind desconocido 'monitor'/, 'kind desconocido');
+($bk,$err) = validate_state({ version=>1, resources=>[ { kind=>'alarma' } ] });
+like($err->[0] // '', qr/kind desconocido 'alarma'/, 'kind desconocido');
 
 #--- 3. diff: device --------------------------------------------------------------
 # Each call is a plan of its own: a device that two resources of one plan touch is an error
@@ -127,7 +127,7 @@ my ($rv) = $M->validate({ kind=>'metric', device=>'tda-01.local', subtype=>'disp
 like(join(' ',@$er), qr/es viva/, 'vista viva: error');
 my ($ri) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp', instances=>{ label_like=>'^C:' }, watch=>'s_x' });
 ($acc,$er) = $M->diff($ri, { dev_ids=>[12], metric=>undef, in_views=>{}, views=>{}, cat=>$cat }, $ctx);
-like(join(' ',@$er), qr/instances.*con instancias.*el monitor 's_x' no existe: hay que crearlo antes/s, 'instancias: rechazadas; watch: tiene que existir');
+like(join(' ',@$er), qr/instances.*con instancias.*el monitor 's_x' no existe para disp_icmp/s, 'instancias: rechazadas; watch: tiene que existir');
 ($acc,$er,$wa) = $M->diff($r, { dev_ids=>[12], metric=>{ %$met, status=>3 }, in_views=>{162=>1}, views=>$views, cat=>$cat }, $ctx);
 like(join(' ',@$wa), qr/desactivada/, 'metrica desactivada: aviso');
 
@@ -201,7 +201,9 @@ ok((exists $n->{watch}) && ! defined $n->{watch}, "watch '-': sin monitor (undef
 ok((exists $n->{watch}) && ! defined $n->{watch}, 'watch null: sin monitor');
 ($n,$e) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp' });
 ok(! exists $n->{watch}, 'sin watch: no se gestiona');
-(undef,$e) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp', watch=>"s;x" });
-like($e, qr/watch no valido/, 'watch con caracteres raros: rechazado');
+(undef,$e) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp', watch=>"s\tx" });
+like($e, qr/watch no valido/, 'watch con caracteres de control: rechazado');
+($n,$e) = $M->validate({ kind=>'metric', device=>'a.b', subtype=>'disp_icmp', watch=>'DNS lento (Google): 2 s' });
+is($n->{watch}, 'DNS lento (Google): 2 s', 'watch: tambien la causa de un monitor, con espacios (D6)');
 
 done_testing();

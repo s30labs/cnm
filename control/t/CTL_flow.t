@@ -23,6 +23,7 @@ use JSON;
 package FakeDBH;
 sub new { my $c=shift; return bless { t=>shift, log=>[] }, $c; }
 sub _take { my ($b,$n)=@_; return splice(@$b,0,$n); }
+sub _at { my $t=shift; return (@{$t->{at}||[]}, map { +{ monitor=>$_, mname=>$t->{alert_type}{$_}, cause=>"C:$_", expr=>'v1>0', severity=>1, wsize=>0 } } sort keys %{$t->{alert_type}||{}}); }
 sub selectall_arrayref {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my $slice = $attr && $attr->{Slice};
@@ -35,7 +36,16 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /^SELECT DISTINCT b\.id_dev,c\.type FROM device2credential b JOIN credentials c ON c\.id_credential=b\.id_credential WHERE b\.id_dev IN/) {
 		my %i=map{$_=>1}@b; push @{$t->{cred_reads}}, $q; @r = map { my $d=$_; map { [ $d, $_ ] } @{$t->{creds}{$d}} } grep { $i{$_} } keys %{$t->{creds}||{}}; }
 	elsif ($q =~ /^SELECT id_dev,version FROM devices WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{id_dev}, $_->{version} ] } grep { $i{$_->{id_dev}} } @{$t->{devices}}; }
-	elsif ($q =~ /^SELECT monitor,mname FROM alert_type WHERE monitor IN/) { my %i=map{$_=>1}@b; @r = map { [ $_, $t->{alert_type}{$_} ] } grep { $i{$_} } keys %{$t->{alert_type}||{}}; }
+	elsif ($q =~ /^SELECT monitor,mname FROM alert_type WHERE monitor IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{monitor}, $_->{mname} ] } grep { $i{$_->{monitor}} } FakeDBH::_at($t); }
+	# Monitors (0049): alert_type as a list of rows in at; the old alert_type hash (monitor => mname) too
+	elsif ($q =~ /^SELECT monitor,mname,cause FROM alert_type WHERE mname IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{monitor}, $_->{mname}, $_->{cause} ] } grep { $i{$_->{mname}} } FakeDBH::_at($t); }
+	elsif ($q =~ /^SELECT monitor,cause,expr,severity,wsize,mname FROM alert_type WHERE (mname|monitor) IN/) { my $f=$1; my %i=map{$_=>1}@b; @r = map { +{ %$_ } } grep { $i{$_->{$f}} } FakeDBH::_at($t); }
+	elsif ($q =~ /^SELECT monitor FROM alert_type WHERE monitor IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{monitor} ] } grep { $i{$_->{monitor}} } FakeDBH::_at($t); }
+	elsif ($q =~ /^SELECT watch,COUNT\(\*\),COUNT\(DISTINCT id_dev\) FROM metrics WHERE watch IN/) { my %i=map{$_=>1}@b; my %n=(); my %d=();
+		foreach my $m (grep { defined $_->{watch} && $i{$_->{watch}} } @{$t->{metrics}}) { $n{$m->{watch}}++; $d{$m->{watch}}{$m->{id_dev}}=1; }
+		@r = map { [ $_, $n{$_}, scalar(keys %{$d{$_}}) ] } sort keys %n; }
+	elsif ($q =~ /^SELECT subtype,class,apptype,items,(descr|description AS descr),custom FROM (cfg_monitor_snmp|cfg_monitor_agent) WHERE subtype IN/) { my %i=map{$_=>1}@b;
+		@r = map { +{ subtype=>$_, %{$t->{sinfo}{$_}} } } grep { $i{$_} } sort keys %{$t->{sinfo}||{}}; }
 	elsif ($q =~ /FROM cfg_host_types/)                        { @r = map { [$_] } @{$t->{types}}; }
 	elsif ($q =~ /^SELECT id_cfg_op,descr FROM cfg_organizational_profile$/) { my $i=0; @r = map { [ ++$i, $_ ] } @{$t->{orgp} || ['Global']}; }
 	elsif ($q =~ /^SELECT id_dev,id_cfg_op FROM cfg_devices2organizational_profile WHERE id_dev IN/) { my %i=map{$_=>1}@b;
@@ -113,6 +123,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t};
 sub selectrow_array {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 	return ($t->{last_id}) if ($q =~ /LAST_INSERT_ID/);
+	return (scalar(grep { $_->{monitor} eq $b[0] } FakeDBH::_at($t))) if ($q =~ /^SELECT COUNT\(\*\) FROM alert_type WHERE monitor=\?$/);
 	if ($q =~ /^SELECT p\.profile_name FROM devices d JOIN profiles_snmpv3 p ON p\.id_profile=d\.community WHERE d\.id_dev=\?$/) {
 		my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}}; my $n=($t->{v3}||{})->{$d->{community}}; return defined $n ? ($n) : (); }
 	return (scalar(grep { $_->{ip} eq $b[0] } @{$t->{devices}})) if ($q =~ /^SELECT COUNT\(\*\) FROM devices WHERE ip=\?$/);
@@ -129,7 +140,14 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 sub do {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	die "simulated failure" if ($t->{fail_do} && $q =~ /$t->{fail_do}/);
-	if ($q =~ /^UPDATE metrics SET c_label/) { $_->{c_label}=$b[0] foreach (grep { $_->{id_metric}==$b[1] } @{$t->{metrics}}); }
+	if ($q =~ /^INSERT INTO alert_type \(cause,monitor,expr,severity,mname,type,subtype,wsize,class,apptype\) VALUES/) {
+		die "Duplicate entry '$b[1]'" if (grep { $_->{monitor} eq $b[1] } FakeDBH::_at($t));
+		push @{$t->{at}}, { cause=>$b[0], monitor=>$b[1], expr=>$b[2], severity=>$b[3], mname=>$b[4], type=>$b[5], subtype=>$b[6], wsize=>$b[7], class=>$b[8], apptype=>$b[9] }; }
+	elsif ($q =~ /^UPDATE alert_type SET (.+) WHERE monitor=\?$/) { my @c = map { s/=\?//r } split(/,/,$1); my $id=pop @b;
+		my ($a)=grep { $_->{monitor} eq $id } @{$t->{at}||[]}; die "no row $id" if (! $a); @$a{@c}=@b; }
+	elsif ($q =~ /^INSERT INTO tips \(descr,id_ref,tip_type,date,name,tip_class\) VALUES \(\?,\?,'id_alert_type',\?,'CNM-Info',1\) ON DUPLICATE KEY UPDATE/) {
+		$t->{tips}{$b[1]} = { descr=>$b[0], date=>$b[2] }; }
+	elsif ($q =~ /^UPDATE metrics SET c_label/) { $_->{c_label}=$b[0] foreach (grep { $_->{id_metric}==$b[1] } @{$t->{metrics}}); }
 	elsif ($q =~ /^INSERT IGNORE INTO cfg_views2metrics/) { push @{$t->{v2m}}, [ $b[0],$b[1],$b[2] ] if (! grep { $_->[0]==$b[0] && $_->[1]==$b[1] } @{$t->{v2m}}); }
 	elsif ($q =~ /^UPDATE cfg_views SET nmetrics/) { $_->{nmetrics}=$b[0] foreach (grep { $_->{id_cfg_view}==$b[1] } @{$t->{views}}); }
 	elsif ($q =~ /^INSERT INTO cfg_views \(name,type,itil_type,ruled,global,cid,cid_ip,internal,live_metric,live_remote,sla\)/) {
@@ -1038,7 +1056,7 @@ is(scalar(@{apply_plan($ck3,$plk3)}), 0, '... aplicado');
 is($tk->{metrics}[0]{watch}.' '.$tk->{tpl_watch}{'12|disp_icmp'}, '0 0', "... queda '0', como 'excluir' en la consola");
 my ($plk4) = splan($tk, {}, $m->('tda-00.local','disp_icmp', watch=>undef));
 is(scalar(@{$plk4->{actions}}), 0, 'watch null sobre una metrica sin monitor: sin cambios');
-like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','disp_icmp', watch=>'s_nada')))[0]{errors}}), qr/el monitor 's_nada' no existe: hay que crearlo antes/, 'monitor que no existe: error');
+like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','disp_icmp', watch=>'s_nada')))[0]{errors}}), qr/el monitor 's_nada' no existe para disp_icmp \(ni como identificador ni como causa/, 'monitor que no existe: error');
 like(join(' ',@{(splan(sbase(), {}, $m->('tda-00.local','disp_icmp', watch=>'s_uptime-1')))[0]{errors}}), qr/el monitor 's_uptime-1' es de la metrica 'mib2_uptime', no de 'disp_icmp'/, 'monitor de otra metrica: error');
 my $tk5 = sbase();
 my ($plk5,$ck5) = splan($tk5, {}, $m->('tda-00.local','mib2_uptime', watch=>'s_uptime-1'));
@@ -1519,6 +1537,170 @@ is(scalar(@{$pq2->{actions}}).'/'.scalar(@{$pq2->{errors}}), '0/0', '... y con e
 $_->{type}='snmp' foreach (grep { $_->{subtype} =~ /^custom/ } @{$tg->{tpl}});
 my ($rs) = CNMControl::Export::build((CNMControl::Export::snapshot((ctx($tg))[0],'tda-00.local'))[0], $R, 0);
 is(join(',', map { $_->{subtype} } grep { ($_->{subtype}||'') =~ /^custom/ } @$rs), 'custom_nocred', '... con la fila de la plantilla de otro tipo, lo mismo');
+}
+
+#--- 0049: monitors (PROY-CNM-cnm-control-Diseno §3.14, D1 to D8) ---------------------------
+{
+sub mbase { my $t=abase();
+	$t->{cfg_agent}{xagt_prod} = { lapse=>300, cfg=>1, params=>'[-n;IP;;10.0.0.100]', script=>'a.sh' };
+	$t->{sinfo} = { custom_nocred=>{ class=>'proxy-linux', apptype=>'app.dns', items=>'Tiempo|Errores', descr=>'DNS check', custom=>1 },
+						 xagt_prod=>{ class=>'proxy-linux', apptype=>'app.prod', items=>'Valor', descr=>'Del producto', custom=>0 } };
+	return $t; }
+my $J = JSON->new->canonical(1);
+my $mon = sub { return { kind=>'monitor', subtype=>'custom_nocred', cause=>'DNS lento', expr=>{ red=>'v1>3', orange=>'v1>1' }, @_ } };
+my $id0 = 's_custom_nocred-'.substr(Digest::MD5::md5_hex('dns lento'),0,8);
+my $errs = sub { join(' | ', map { ref($_) ? $_->{text} : $_ } @{$_[0]{errors}}) };
+
+# a) The point: a new monitor and the metrics that use it, on two devices, in one state (D6)
+my $ta = mbase(); my ($ca) = ctx($ta);
+my ($ba,$ea) = validate_state({ version=>1, resources=>[ $mon->(),
+	{ kind=>'metric', device=>'tda-00.local', subtype=>'custom_nocred', watch=>'DNS lento' },
+	{ kind=>'metric', device=>'tda-01.local', subtype=>'custom_nocred', watch=>'dns LENTO ' } ] });
+is(scalar(@$ea), 0, 'monitor y metricas: estado valido') or diag(join("\n",@$ea));
+my $pa = make_plan($ca,$ba);
+is($errs->($pa), '', '... plan sin errores');
+is(join(' | ', map { "$_->{kind}.$_->{op}" } @{$pa->{actions}}), 'monitor.create | metric.provision | metric.watch | metric.provision | metric.watch', '... el monitor, antes que las metricas');
+is($pa->{actions}[0]{text}, "custom_nocred 'DNS lento': crear $id0 (roja v1>3, naranja v1>1)", '... crear, con el identificador de la causa (D2)');
+like($pa->{actions}[2]{text}, qr/watch \(sin monitor\) -> 'DNS lento' \(\Q$id0\E\) \(\+ workset\)$/, '... y la metrica lo usa por su causa, que el plan muestra con el identificador');
+my ($cx2) = ctx($ta); my $pa2 = make_plan($cx2,$ba);
+is($J->encode($pa2->{actions}), $J->encode($pa->{actions}), '... el mismo plan otra vez: el mismo identificador (plan guardado)');
+my ($cap) = ctx($ta);
+my $e = apply_plan($cap,$pa);
+is(scalar(@$e), 0, 'apply sin errores') or diag(join("\n",@$e));
+my ($row) = grep { $_->{monitor} eq $id0 } @{$ta->{at}};
+is($J->encode({ map { $_=>$row->{$_} } qw(cause expr severity mname subtype type wsize class apptype) }),
+	'{"apptype":"app.dns","cause":"DNS lento","class":"proxy-linux","expr":"v1>3:v1>1:","mname":"custom_nocred","severity":1,"subtype":"custom_nocred","type":"xagent","wsize":0}',
+	'... alert_type como la consola: las condiciones por posicion, la severidad mas grave, class y apptype del subtipo (D1, D7)');
+like($ta->{tips}{$id0}{descr}, qr/^Monitor para la metrica "DNS check" .*ROJA .*<strong>Tiempo&gt;3<\/strong>/s, '... y su documentacion en tips (D7)');
+is(join(',', map { "$_->{id_dev}:".($_->{watch}//'') } grep { $_->{name} eq 'custom_nocred' } @{$ta->{metrics}}), "12:$id0,13:$id0", '... las dos metricas con ese monitor');
+my ($cr) = ctx($ta); my $pr = make_plan($cr,$ba);
+is(scalar(@{$pr->{actions}}).'/'.scalar(@{$pr->{errors}}), '0/0', '... y el plan repetido: sin cambios') or diag(join("\n", map { $_->{text} } @{$pr->{actions}}), $errs->($pr));
+
+# b) Change the conditions and the window of an existing monitor (D3): its reach
+my ($bb) = validate_state({ version=>1, resources=>[ $mon->(expr=>{ red=>'v1>5' }, window=>600) ] });
+my ($cb) = ctx($ta); my $pb = make_plan($cb,$bb);
+is(join(' | ', map { $_->{text} } @{$pb->{actions}}),
+	"custom_nocred 'DNS lento' ($id0): condiciones (roja v1>3, naranja v1>1) -> (roja v1>5); ventana 0 s -> 600 s (afecta a 2 metricas de 2 dispositivos)",
+	'modificar: las condiciones y la ventana, con a cuantas metricas afecta');
+is(scalar(@{$pb->{warnings}}), 0, '... sin aviso: el subtipo es del usuario');
+($cb) = ctx($ta); is(scalar(@{apply_plan($cb,$pb)}), 0, '... apply sin errores');
+is("$row->{expr}|$row->{severity}|$row->{wsize}", 'v1>5|1|600', '... la base, cambiada; el identificador, el mismo');
+like($ta->{tips}{$id0}{descr}, qr/v1&gt;5/, '... y la documentacion');
+($cb) = ctx($ta); is(scalar(@{make_plan($cb,$bb)->{actions}}), 0, '... el plan repetido: sin cambios');
+# The same conditions written in another form are not a change
+($bb) = validate_state({ version=>1, resources=>[ $mon->(expr=>{ red=>' V1>5 ' }) ] });
+($cb) = ctx($ta); is(scalar(@{make_plan($cb,$bb)->{actions}}), 0, '... las mismas condiciones escritas de otra forma: sin cambios');
+
+# c) Change the cause, naming the monitor (D2); a metric uses it by the new cause in the same state
+my ($bc) = validate_state({ version=>1, resources=>[ $mon->(cause=>'DNS muy lento', monitor=>$id0, expr=>{ red=>'v1>5' }),
+	{ kind=>'metric', device=>'tda-00.local', subtype=>'custom_nocred', watch=>'DNS muy lento' } ] });
+my ($cc) = ctx($ta); my $pc = make_plan($cc,$bc);
+is(join(' | ', map { $_->{text} } @{$pc->{actions}}), "custom_nocred 'DNS muy lento' ($id0): causa 'DNS lento' -> 'DNS muy lento' (afecta a 2 metricas de 2 dispositivos)",
+	'cambiar la causa con "monitor": el mismo identificador; la metrica ya lo tiene');
+is($errs->($pc), '', '... sin errores');
+($cc) = ctx($ta); apply_plan($cc,$pc); is($row->{cause}, 'DNS muy lento', '... aplicado');
+
+# d) What is not accepted
+my @bad = (
+	[ { subtype=>'disp_icmp' }, qr/monitores de latencia: no/ ],
+	[ { subtype=>'custom_inst' }, qr/xagent con cfg=2: cnm-control solo provisiona cfg=1/ ],
+	[ { subtype=>'custom_noip' }, qr/xagent que no se asocia a dispositivos \(iptab=0\)/ ],
+	[ { subtype=>'no_existe' }, qr/subtipo 'no_existe' no existe/ ],
+	[ { expr=>{ red=>'v3>1' } }, qr/usa v3 y el subtipo da 2 valores \(v1=Tiempo, v2=Errores\)/ ],
+	[ { monitor=>'s_nada-00000000' }, qr/el monitor 's_nada-00000000' no existe/ ],
+	[ { monitor=>'s_icmp-1' }, qr/el monitor 's_icmp-1' es de la metrica 'disp_icmp', no de 'custom_nocred'/ ],
+);
+foreach my $x (@bad) {
+	my $tb = mbase(); $tb->{alert_type} = { 's_icmp-1'=>'disp_icmp' }; my ($cx) = ctx($tb);
+	my ($bx,$ex) = validate_state({ version=>1, resources=>[ $mon->(%{$x->[0]}) ] });
+	my $px = make_plan($cx,$bx);
+	like($errs->($px), $x->[1], "no se acepta: $x->[1]");
+	is(scalar(@{$px->{actions}}), 0, '... y sin acciones');
+}
+# Two monitors of the subtype with the same cause in the database: which one? (D2)
+my $td = mbase(); $td->{at} = [ map { +{ monitor=>"s_custom_nocred-$_", mname=>'custom_nocred', cause=>'DNS lento', expr=>'v1>1', severity=>1, wsize=>0 } } ('a','b') ];
+my ($cd) = ctx($td); my ($bd) = validate_state({ version=>1, resources=>[ $mon->(),
+	{ kind=>'metric', device=>'tda-00.local', subtype=>'custom_nocred', watch=>'DNS lento' } ] });
+my $pd = make_plan($cd,$bd);
+like($errs->($pd), qr/2 monitores de custom_nocred con la causa 'DNS lento' \(s_custom_nocred-a, s_custom_nocred-b\): decir cual con "monitor"/, 'dos monitores con la misma causa: error en el monitor');
+like($errs->($pd), qr/metric .*2 monitores de custom_nocred con la causa 'DNS lento' .*: usar su identificador/, '... y en la metrica que la nombra');
+# A cause that no monitor of the subtype has
+($bd) = validate_state({ version=>1, resources=>[ { kind=>'metric', device=>'tda-00.local', subtype=>'custom_nocred', watch=>'DNS lentos' } ] });
+($cd) = ctx($td); like($errs->(make_plan($cd,$bd)), qr/el monitor 'DNS lentos' no existe para custom_nocred \(ni como identificador ni como causa; causas de sus monitores: 'DNS lento'\)/,
+	'una causa que no existe: error, con las que hay');
+
+# e) The identifier of the cause, taken by another monitor: the next one (D2)
+my $te = mbase(); $te->{at} = [ { monitor=>$id0, mname=>'xagt_prod', cause=>'Otra', expr=>'v1>1', severity=>1, wsize=>0 } ];
+my ($ce) = ctx($te); my ($be) = validate_state({ version=>1, resources=>[ $mon->() ] });
+my $pe = make_plan($ce,$be);
+my $id1 = 's_custom_nocred-'.substr(Digest::MD5::md5_hex("dns lento\0001"),0,8);
+is($pe->{actions}[0]{id}, $id1, 'identificador ocupado: el siguiente, md5 de la causa y 1');
+# Two new monitors of the state whose identifiers would collide: not the same one twice
+my ($be2) = validate_state({ version=>1, resources=>[ $mon->(), $mon->(cause=>'DNS LENTO') ] });
+is(scalar(@{$be2->{monitor}}), 1, 'la misma causa con otras mayusculas: el mismo monitor (un recurso)');
+
+# f) The product subtype (custom=0): a change is undone by its plugin (D3); also a change of
+#    its cause by its conditions; a new monitor in it, no
+my $tf = mbase(); $tf->{at} = [ { monitor=>'s_xagt_prod-11111111', mname=>'xagt_prod', cause=>'Alto', expr=>'v1>1', severity=>1, wsize=>0 } ];
+my ($cf) = ctx($tf); my ($bf) = validate_state({ version=>1, resources=>[ { kind=>'monitor', subtype=>'xagt_prod', cause=>'Alto', expr=>{ red=>'v1>2' } } ] });
+like(join(' ',@{make_plan($cf,$bf)->{warnings}}), qr/s_xagt_prod-11111111 es de un subtipo del producto \(custom=0\): al actualizar su plugin, el monitor vuelve a como venia/, 'subtipo del producto: aviso al modificar');
+($cf) = ctx($tf); ($bf) = validate_state({ version=>1, resources=>[ { kind=>'monitor', subtype=>'xagt_prod', cause=>'Muy alto', expr=>{ red=>'v1>1' } } ] });
+my $pf = make_plan($cf,$bf);
+like(join(' ',@{$pf->{warnings}}), qr/custom=0/, '... y al cambiarle la causa por sus condiciones');
+($cf) = ctx($tf); ($bf) = validate_state({ version=>1, resources=>[ { kind=>'monitor', subtype=>'xagt_prod', cause=>'Muy alto', expr=>{ red=>'v1>7' } } ] });
+$pf = make_plan($cf,$bf);
+is(join(' ',map { $_->{op} } @{$pf->{actions}}).'|'.join(' ',@{$pf->{warnings}}), 'create|', '... y crear uno en un subtipo del producto no avisa: su plugin no lo toca');
+
+# h) Identity C (6-dic-2026): by cause; if no monitor has it, by its conditions
+my $th = mbase(); $th->{at} = [ { monitor=>'s_custom_nocred-aaaaaaaa', mname=>'custom_nocred', cause=>'DNS lento', expr=>'v1>3:v2=0 and v1<>2:', severity=>1, wsize=>0 } ];
+$th->{metrics} = [ grep { $_->{name} ne 'custom_nocred' } @{$th->{metrics}} ];
+push @{$th->{metrics}}, { id_metric=>901, id_dev=>12, name=>'custom_nocred', status=>'0', c_label=>undef, watch=>'s_custom_nocred-aaaaaaaa' };
+my $hp = sub { my ($ch) = ctx($th); my ($bh,$eh) = validate_state({ version=>1, resources=>[ @_ ] }); die join("\n",@$eh) if (@$eh); return make_plan($ch,$bh); };
+# The same conditions written in another form: the same monitor, and no change
+my $ph = $hp->($mon->(cause=>'Resolucion lenta', expr=>{ red=>' V1 > 3.0 ', orange=>'v2==0 && v1!=2' }));
+is(join(' | ', map { $_->{text} } @{$ph->{actions}}),
+	"custom_nocred 'Resolucion lenta' (s_custom_nocred-aaaaaaaa): causa 'DNS lento' -> 'Resolucion lenta' (tiene las mismas condiciones) (afecta a 1 metricas de 1 dispositivos)",
+	'otra causa y las mismas condiciones, escritas de otra forma (=, ==; and, &&; <>, !=; 3.0, 3): se le cambia la causa');
+is($errs->($ph), '', '... sin errores');
+# ... and a metric of the state uses it by its new cause
+$ph = $hp->($mon->(cause=>'Resolucion lenta', expr=>{ red=>'v1>3', orange=>'v2=0 and v1<>2' }),
+				{ kind=>'metric', device=>'tda-01.local', subtype=>'custom_nocred', watch=>'Resolucion lenta' });
+like(join(' | ', map { $_->{text} } @{$ph->{actions}}), qr/watch \(sin monitor\) -> 'Resolucion lenta' \(s_custom_nocred-aaaaaaaa\)/, '... y una metrica del estado lo usa por la causa nueva');
+my ($chx) = ctx($th); my ($bhx) = validate_state({ version=>1, resources=>[ $mon->(cause=>'Resolucion lenta', expr=>{ red=>'v1>3', orange=>'v2=0 and v1<>2' }) ] });
+apply_plan($chx, make_plan($chx,$bhx));
+is($th->{at}[0]{cause}.'|'.$th->{at}[0]{expr}, 'Resolucion lenta|v1>3:v2=0 and v1<>2:', 'aplicado: la causa nueva; las condiciones, como estaban');
+# Other cause and other conditions: a new one
+$ph = $hp->($mon->(cause=>'Otra', expr=>{ red=>'v1>4' }));
+is(join(' ', map { $_->{op} } @{$ph->{actions}}), 'create', 'otra causa y otras condiciones: uno nuevo');
+# The severity counts: the same text in another severity is other conditions
+$ph = $hp->($mon->(cause=>'Otra', expr=>{ orange=>'v1>3', red=>'v2=0 and v1<>2' }));
+is(join(' ', map { $_->{op} } @{$ph->{actions}}), 'create', '... las mismas condiciones en otras severidades, tambien');
+# Its cause named by another resource of the state: not taken by its conditions
+$ph = $hp->($mon->(cause=>'Otra', expr=>{ red=>'v1>3', orange=>'v2=0 and v1<>2' }), $mon->(cause=>'Resolucion lenta', expr=>{ red=>'v1>9' }));
+is(join(' | ', map { "$_->{op}:".($_->{set} ? join(',',sort keys %{$_->{set}}) : $_->{cause}) } @{$ph->{actions}}), 'create:Otra | update:expr,severity',
+	'su causa la nombra otro recurso del estado: ese lo cambia, y el de las mismas condiciones es nuevo');
+# Two monitors of the subtype with those conditions and none with the cause: which one?
+push @{$th->{at}}, { monitor=>'s_custom_nocred-bbbbbbbb', mname=>'custom_nocred', cause=>'Duplicado', expr=>'v1>3:v2==0 && v1!=2:', severity=>1, wsize=>0 };
+$ph = $hp->($mon->(cause=>'Tercera', expr=>{ red=>'v1>3', orange=>'v2=0 and v1<>2' }));
+like($errs->($ph), qr/2 monitores de custom_nocred con esas condiciones y ninguno con la causa 'Tercera' \(s_custom_nocred-aaaaaaaa 'Resolucion lenta', s_custom_nocred-bbbbbbbb 'Duplicado'\): decir a cual se le cambia la causa con "monitor"/,
+	'dos con esas condiciones y ninguno con la causa: error');
+# Two resources of the state, new causes and the same conditions: the first takes it, the second is new
+pop @{$th->{at}};
+$ph = $hp->($mon->(cause=>'Uno', expr=>{ red=>'v1>3', orange=>'v2=0 and v1<>2' }), $mon->(cause=>'Dos', expr=>{ red=>'v1>3', orange=>'v2=0 and v1<>2' }));
+is(join(' | ', map { $_->{op} } @{$ph->{actions}}), 'update | create', 'dos causas nuevas con las mismas condiciones: el primero se queda el monitor y el segundo es nuevo');
+is($errs->($ph), '', '... sin errores');
+
+# g) apply: a monitor created with that identifier since the plan is not overwritten; nothing is written
+my $tg = mbase(); my ($cg) = ctx($tg);
+my ($bg) = validate_state({ version=>1, resources=>[ $mon->(), $mon->(cause=>'Errores', expr=>{ yellow=>'v2>0' }) ] });
+my $pg = make_plan($cg,$bg);
+# (the second one: the first is already written when it fails)
+my $idE = 's_custom_nocred-'.substr(Digest::MD5::md5_hex('errores'),0,8);
+is(join(',', map { $_->{id} } @{$pg->{actions}}), "$id0,$idE", 'apply: dos monitores nuevos');
+push @{$tg->{at}}, { monitor=>$idE, mname=>'custom_nocred', cause=>'De otro', expr=>'v1>9', severity=>1, wsize=>0 };
+($cg) = ctx($tg); my $eg = apply_plan($cg,$pg);
+like(join(' ',@$eg), qr/el monitor \Q$idE\E ya existe \(creado despues del plan\)/, '... el segundo identificador ya existe: error');
+is(join(',', map { $_->{monitor} } @{$tg->{at}}).' '.scalar(keys %{$tg->{tips}||{}}), "$idE 0", '... y no se escribe nada (deshecho), tampoco el primero');
 }
 
 #--- 0046: the assistant warning of latency, only when the assistant can detect the metric --
