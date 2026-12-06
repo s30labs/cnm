@@ -8,7 +8,7 @@ calcula la diferencia con la base de datos `onm`, la enseña (`plan`) y la aplic
 español, sin tildes.
 
 **Estado:** tipos de recurso (`kind`) `view` (alta, padre, usuarios), `device` (alta y modificación,
-SNMP v1, v2 y v3), `monitor` (alta y cambio de monitores SNMP y xagent) y `metric` (latencia, SNMP
+SNMP v1, v2 y v3), `monitor` (alta y cambio de monitores SNMP y xagent) y `metric-def` (métricas de latencia configuradas desde una base) y `metric` (latencia, SNMP
 con y sin instancias, y xagent sin instancias: provisión, monitor, `c_label` y asociación a
 vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un dispositivo. Plan guardado (`plan --save`, `apply --plan ID`). Cola de `actionsd` (`apply`, `--wait`, `status`; `--sync`). Sin borrados.
 
@@ -19,7 +19,7 @@ vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un
   bin/cnm-control                   orden de línea de órdenes
   lib/CNMControl/Core.pm            registro de tipos de recurso, validación, plan y aplicación
   lib/CNMControl/Profile.pm         perfil + inventario  =>  estado deseado
-  lib/CNMControl/Kind/*.pm          un módulo por tipo de recurso (View, Device, Monitor, Metric)
+  lib/CNMControl/Kind/*.pm          un módulo por tipo de recurso (View, Device, MetricDef, Monitor, Metric)
   lib/CNMControl/Instances.pm       instancias SNMP: texto, clave y selectores
   lib/CNMControl/Export.pm          un dispositivo como estado (export) o como perfil
   lib/CNMControl/Engine.pm          trabajo del motor compartido (workset, leer instancias)
@@ -245,6 +245,23 @@ Las expresiones admiten solo `v1` a `v25`, números, `+ - * /`, comparaciones (`
 `alert_type.expr`, la severidad más grave, `class` y `apptype` del subtipo, y su documentación
 en `tips`. Cambiar un monitor de un subtipo del producto (`custom=0`) avisa: al actualizar su
 plugin, vuelve a como venía.
+
+## Métricas propias: latencia configurada
+
+Una métrica de latencia configurada desde una base (`cfg_monitor` con `cfg=0`, menos
+`mon_snmp` y `mon_xagent`) se identifica por su descripción; si ninguna la tiene, por sus
+parámetros, y entonces se le cambia la descripción. Se crea como la consola, con el
+identificador `w_<base>-<md5(params)[1:9]>`. Cambiar sus parámetros vuelve a provisionar las
+métricas de los dispositivos que la usan. Los parámetros secretos (los que acaban en `pwd`)
+tienen que ir vacíos: la latencia los guarda como texto. Una métrica de un dispositivo puede
+nombrarla por su descripción, también en el mismo estado:
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "metric-def", "type": "latency", "from": "mon_tcp", "description": "TCP 8080 app",
+    "params": { "port": "8080" } },
+  { "kind": "metric", "device": "srv-01.local", "subtype": "TCP 8080 app" } ] }
+```
 
 ## Copiar un dispositivo: `export` y `new profile`
 

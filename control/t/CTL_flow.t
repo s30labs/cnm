@@ -29,7 +29,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my $slice = $attr && $attr->{Slice};
 	my @r;
 	if    ($q =~ /^SELECT id_profile,profile_name FROM profiles_snmpv3$/) { @r = map { [ $_, $t->{v3}{$_} ] } sort keys %{$t->{v3}||{}}; }
-	elsif ($q =~ /^SELECT monitor,lapse,cfg,port FROM cfg_monitor$/)   { @r = map { my $v=$t->{cfg_monitor}{$_}; ref($v) ? [$_, $v->{lapse}, $v->{cfg}, $v->{port}] : [$_, $v, 1, 0] } keys %{$t->{cfg_monitor}}; }
+	elsif ($q =~ /^SELECT monitor,lapse,cfg,port,description FROM cfg_monitor$/)   { @r = map { my $v=$t->{cfg_monitor}{$_}; ref($v) ? [$_, $v->{lapse}, $v->{cfg}, $v->{port}, $v->{description}] : [$_, $v, 1, 0, undef] } keys %{$t->{cfg_monitor}}; }
 	elsif ($q =~ /^SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
 	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script,a\.iptab FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script$/) {
 		@r = map { my $a=$t->{cfg_agent}{$_}; [ $_, $a->{lapse}, $a->{cfg}, $a->{params}, $a->{script}, ($a->{no_script} ? undef : $a->{script}), (exists $a->{iptab} ? $a->{iptab} : 1) ] } keys %{$t->{cfg_agent}||{}}; }
@@ -37,6 +37,17 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 		my %i=map{$_=>1}@b; push @{$t->{cred_reads}}, $q; @r = map { my $d=$_; map { [ $d, $_ ] } @{$t->{creds}{$d}} } grep { $i{$_} } keys %{$t->{creds}||{}}; }
 	elsif ($q =~ /^SELECT id_dev,version FROM devices WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{id_dev}, $_->{version} ] } grep { $i{$_->{id_dev}} } @{$t->{devices}}; }
 	elsif ($q =~ /^SELECT monitor,mname FROM alert_type WHERE monitor IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{monitor}, $_->{mname} ] } grep { $i{$_->{monitor}} } FakeDBH::_at($t); }
+	# Own metrics (0050): cfg_monitor as hashes; ltips, the documentation of latency
+	elsif ($q =~ /^SELECT monitor,params,items,mtype,vlabel,module,itil_type,top_value,mode,severity,apptype,cfg FROM cfg_monitor WHERE monitor IN/) { my %i=map{$_=>1}@b;
+		@r = map { my $v=$t->{cfg_monitor}{$_}; +{ monitor=>$_, (ref($v) ? %$v : (cfg=>1)) } } grep { $i{$_} } sort keys %{$t->{cfg_monitor}}; }
+	elsif ($q =~ /^SELECT id_ref,descr FROM tips WHERE tip_type='latency' AND tip_class=1 AND id_ref IN/) { my %i=map{$_=>1}@b; @r = map { [ $_, $t->{ltips}{$_} ] } grep { $i{$_} } sort keys %{$t->{ltips}||{}}; }
+	elsif ($q =~ /^SELECT monitor,subtype,description,params,severity,apptype FROM cfg_monitor WHERE cfg=1 AND custom=1 AND subtype IN/) { my %i=map{$_=>1}@b;
+		@r = map { my $v=$t->{cfg_monitor}{$_}; +{ monitor=>$_, map { $_=>$v->{$_} } qw(subtype description params severity apptype) } }
+			  grep { my $v=$t->{cfg_monitor}{$_}; ref($v) && (($v->{cfg}//'') eq '1') && (($v->{custom}//'') eq '1') && $i{$v->{subtype}//''} } sort keys %{$t->{cfg_monitor}}; }
+	elsif ($q =~ /^SELECT monitor FROM cfg_monitor WHERE monitor IN/) { my %i=map{$_=>1}@b; @r = map { [ $_ ] } grep { $i{$_} } sort keys %{$t->{cfg_monitor}}; }
+	elsif ($q =~ /^SELECT DISTINCT mname,id_dev FROM prov_template_metrics2iid WHERE status=0 AND mname IN/) { my %i=map{$_=>1}@b; my %u=();
+		foreach my $tm (@{$t->{tpl}||[]}) { foreach my $x (@{$tm->{rows}}) { $u{"$x->{mname}|$tm->{id_dev}"}=[ $x->{mname}, $tm->{id_dev} ] if ($i{$x->{mname}} && ("$x->{status}" eq '0')); } }
+		@r = map { $u{$_} } sort keys %u; }
 	# Monitors (0049): alert_type as a list of rows in at; the old alert_type hash (monitor => mname) too
 	elsif ($q =~ /^SELECT monitor,mname,cause FROM alert_type WHERE mname IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{monitor}, $_->{mname}, $_->{cause} ] } grep { $i{$_->{mname}} } FakeDBH::_at($t); }
 	elsif ($q =~ /^SELECT monitor,cause,expr,severity,wsize,mname FROM alert_type WHERE (mname|monitor) IN/) { my $f=$1; my %i=map{$_=>1}@b; @r = map { +{ %$_ } } grep { $i{$_->{$f}} } FakeDBH::_at($t); }
@@ -124,6 +135,7 @@ sub selectrow_array {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 	return ($t->{last_id}) if ($q =~ /LAST_INSERT_ID/);
 	return (scalar(grep { $_->{monitor} eq $b[0] } FakeDBH::_at($t))) if ($q =~ /^SELECT COUNT\(\*\) FROM alert_type WHERE monitor=\?$/);
+	return (exists $t->{cfg_monitor}{$b[0]} ? 1 : 0) if ($q =~ /^SELECT COUNT\(\*\) FROM cfg_monitor WHERE monitor=\?$/);
 	if ($q =~ /^SELECT p\.profile_name FROM devices d JOIN profiles_snmpv3 p ON p\.id_profile=d\.community WHERE d\.id_dev=\?$/) {
 		my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}}; my $n=($t->{v3}||{})->{$d->{community}}; return defined $n ? ($n) : (); }
 	return (scalar(grep { $_->{ip} eq $b[0] } @{$t->{devices}})) if ($q =~ /^SELECT COUNT\(\*\) FROM devices WHERE ip=\?$/);
@@ -140,7 +152,15 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 sub do {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	die "simulated failure" if ($t->{fail_do} && $q =~ /$t->{fail_do}/);
-	if ($q =~ /^INSERT INTO alert_type \(cause,monitor,expr,severity,mname,type,subtype,wsize,class,apptype\) VALUES/) {
+	if ($q =~ /^INSERT INTO cfg_monitor \(monitor,description,port,subtype,params,severity,items,mtype,vlabel,module,top_value,mode,cfg,custom,itil_type,lapse,include,apptype\) VALUES \(\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,1,1,\?,300,0,\?\)$/) {
+		die "Duplicate entry '$b[0]'" if (exists $t->{cfg_monitor}{$b[0]});
+		my %v; @v{qw(description port subtype params severity items mtype vlabel module top_value mode itil_type apptype)} = @b[1..13];
+		$t->{cfg_monitor}{$b[0]} = { %v, cfg=>1, custom=>1, lapse=>300, include=>0 }; }
+	elsif ($q =~ /^UPDATE cfg_monitor SET (.+) WHERE monitor=\?$/) { my @c = map { s/=\?//r } split(/,/,$1); my $id=pop @b;
+		die "no cfg_monitor $id" if (! ref $t->{cfg_monitor}{$id}); @{$t->{cfg_monitor}{$id}}{@c}=@b; }
+	elsif ($q =~ /^INSERT INTO tips \(descr,id_ref,tip_type,date,name,tip_class\) VALUES \(\?,\?,'latency',\?,'CNM-Info',1\) ON DUPLICATE KEY UPDATE/) {
+		$t->{ltipsw}{$b[1]} = { descr=>$b[0], date=>$b[2] }; }
+	elsif ($q =~ /^INSERT INTO alert_type \(cause,monitor,expr,severity,mname,type,subtype,wsize,class,apptype\) VALUES/) {
 		die "Duplicate entry '$b[1]'" if (grep { $_->{monitor} eq $b[1] } FakeDBH::_at($t));
 		push @{$t->{at}}, { cause=>$b[0], monitor=>$b[1], expr=>$b[2], severity=>$b[3], mname=>$b[4], type=>$b[5], subtype=>$b[6], wsize=>$b[7], class=>$b[8], apptype=>$b[9] }; }
 	elsif ($q =~ /^UPDATE alert_type SET (.+) WHERE monitor=\?$/) { my @c = map { s/=\?//r } split(/,/,$1); my $id=pop @b;
@@ -1493,6 +1513,112 @@ is(scalar(grep { $_->{op} eq 'provision' } @{$pl->{actions}}), 0, '... y sin pro
 ($cl) = ctx($tl); $pl = make_plan($cl,$bl);
 is(scalar(@{$pl->{errors}}), 0, 'latencia: la configurada (cfg=1), sin error') or diag(join("\n", map { ref($_) ? $_->{text} : $_ } @{$pl->{errors}}));
 is(join(',', map { "$_->{subtype}:$_->{type}" } grep { $_->{op} eq 'provision' } @{$pl->{actions}}), 'w_mon_tcp-1a2b3c4d:latency', '... y se provisiona');
+}
+
+#--- 0050: own metrics, latency configured from a base (PROY-CNM-cnm-control-Diseno §3.15) ---
+{
+my $id22 = 'w_mon_tcp-'.substr(Digest::MD5::md5_hex('port=22'),1,8);
+sub ldbase { my $t=base();
+	$t->{cfg_monitor}{mon_tcp}  = { lapse=>300, cfg=>0, params=>'port', items=>'Tiempo', mtype=>'STD_BASE', vlabel=>'s', module=>'mod_tcp', itil_type=>1, top_value=>1, mode=>'GAUGE', severity=>2, apptype=>'IPSERV.TCP', description=>'TCP' };
+	$t->{cfg_monitor}{mon_dns}  = { lapse=>300, cfg=>0, params=>'rr|port=53', items=>'Tiempo', severity=>2, apptype=>'IPSERV.DNS', description=>'DNS' };
+	$t->{cfg_monitor}{mon_http} = { lapse=>300, cfg=>0, params=>'url|url_type|port|url_params|use_proxy|proxy_user|proxy_pwd|proxy_host|proxy_port|use_realm|realm_user|realm_pwd', severity=>2, description=>'HTTP' };
+	$t->{cfg_monitor}{mon_snmp} = { lapse=>300, cfg=>0, params=>'community|version|port' };
+	$t->{cfg_monitor}{'w_mon_tcp-'.substr(Digest::MD5::md5_hex('port=22'),1,8)} = { lapse=>300, cfg=>1, custom=>1, subtype=>'mon_tcp', description=>'SSH 22', params=>'port=22', port=>22, severity=>2, apptype=>'IPSERV.TCP' };
+	$t->{ltips}{mon_tcp} = 'Conexion TCP';
+	push @{$t->{tpl}}, { id_template_metric=>700, id_dev=>12, type=>'latency', subtype=>'mon_tcp', lapse=>300, id_dest=>12, rows=>[ { iid=>'ALL', label=>'SSH 22', status=>'0', watch=>'0', mname=>$id22, hiid=>'h700' } ] };
+	return $t; }
+my $errs = sub { join(' | ', map { ref($_) ? $_->{text} : $_ } @{$_[0]{errors}}) };
+my $def = sub { return { kind=>'metric-def', type=>'latency', from=>'mon_tcp', description=>'TCP 8080 app', params=>{ port=>'8080' }, @_ } };
+my $id8080 = 'w_mon_tcp-'.substr(Digest::MD5::md5_hex('port=8080'),1,8);
+
+# a) The point: the metric of one's own and the device that uses it, by its description, in one state (M3)
+my $ta = ldbase(); my ($ca,$pa_) = ctx($ta);
+my ($ba,$ea) = validate_state({ version=>1, resources=>[ $def->(), { kind=>'metric', device=>'tda-00.local', subtype=>'TCP 8080 app' } ] });
+is(scalar(@$ea), 0, 'metrica propia y metrica: estado valido') or diag(join("\n",@$ea));
+my $pa = make_plan($ca,$ba);
+is($errs->($pa), '', '... plan sin errores');
+is(join(' | ', map { "$_->{kind}.$_->{op}" } @{$pa->{actions}}), 'metric-def.create | metric.provision', '... la definicion antes que la metrica');
+is($pa->{actions}[0]{text}, "latency mon_tcp 'TCP 8080 app': crear $id8080 (port=8080)", '... crear, con el identificador de la consola, md5 de sus parametros');
+is("$pa->{actions}[1]{subtype}:$pa->{actions}[1]{type}", "$id8080:latency", '... y la metrica la nombra por su descripcion');
+my ($c2) = ctx($ta); is(JSON->new->canonical(1)->encode(make_plan($c2,$ba)->{actions}), JSON->new->canonical(1)->encode($pa->{actions}), '... el mismo plan otra vez (plan guardado)');
+($ca,$pa_) = ctx($ta);
+my $e = apply_plan($ca,$pa);
+is(scalar(@$e), 0, 'apply sin errores') or diag(join("\n",@$e));
+my $row = $ta->{cfg_monitor}{$id8080};
+is(join(',', map { "$_=".($row->{$_}//'') } qw(subtype description params port severity apptype items mtype module cfg custom lapse include)),
+	'subtype=mon_tcp,description=TCP 8080 app,params=port=8080,port=8080,severity=2,apptype=IPSERV.TCP,items=Tiempo,mtype=STD_BASE,module=mod_tcp,cfg=1,custom=1,lapse=300,include=0',
+	'... cfg_monitor como la consola: lo de la base, lapse 300, include 0 (M7)');
+is($ta->{ltipsw}{$id8080}{descr}, 'Conexion TCP<br>Configurada con los siguientes parámetros:&nbsp;<strong>port=8080</strong>', '... y su documentacion');
+like(join(' ', map { $_->{default} // '' } grep { $_->{init}==1 } @{$pa_->{calls}}), qr/1\.300\.latency\.\Q$id8080\E/, '... y la metrica del dispositivo, provisionada');
+my ($cr) = ctx($ta); my $pr = make_plan($cr,$ba);
+is(scalar(@{$pr->{actions}}).'/'.scalar(@{$pr->{errors}}), '0/0', '... y el plan repetido: sin cambios') or diag(join("\n", map { $_->{text} } @{$pr->{actions}}), $errs->($pr));
+
+# b) Change the params of one in use (M4): the devices that use it, provisioned again
+my ($bb) = validate_state({ version=>1, resources=>[ $def->(description=>'ssh 22', params=>{ port=>'2222' }) ] });
+my ($cb,$pb_) = ctx($ta); my $pb = make_plan($cb,$bb);
+is(join(' | ', map { $_->{text} } @{$pb->{actions}}), "latency mon_tcp 'ssh 22' ($id22): parametros: port '22' -> '2222' (se vuelven a provisionar sus metricas en 1 dispositivos)",
+	'cambiar los parametros: por su descripcion, sin mayusculas; el mismo identificador; con su alcance');
+($cb,$pb_) = ctx($ta); is(scalar(@{apply_plan($cb,$pb)}), 0, '... apply sin errores');
+is("$ta->{cfg_monitor}{$id22}{params}|$ta->{cfg_monitor}{$id22}{port}|$ta->{cfg_monitor}{$id22}{description}", 'port=2222|2222|SSH 22', '... los parametros y el puerto; la descripcion, como estaba');
+is(join(' ', map { "$_->{init}:$_->{id_dev}:".($_->{fast}//'') } @{$pb_->{calls}}), '0:12:1', '... y el dispositivo que la usa, provisionado otra vez (modo 0, fast)');
+
+# c) Another description and the same params: its description changes (M2, C)
+my ($bc) = validate_state({ version=>1, resources=>[ $def->(description=>'SSH alternativo', params=>{ port=>'2222' }) ] });
+my ($cc) = ctx($ta); my $pc = make_plan($cc,$bc);
+is(join(' | ', map { $_->{text} } @{$pc->{actions}}), "latency mon_tcp 'SSH alternativo' ($id22): descripcion 'SSH 22' -> 'SSH alternativo' (tiene los mismos parametros)",
+	'otra descripcion y los mismos parametros: se le cambia la descripcion, sin provisionar');
+# ... and a metric of the state names it by its new description
+($bc) = validate_state({ version=>1, resources=>[ $def->(description=>'SSH alternativo', params=>{ port=>'2222' }), { kind=>'metric', device=>'tda-00.local', subtype=>'SSH alternativo' } ] });
+($cc) = ctx($ta); $pc = make_plan($cc,$bc);
+is($errs->($pc).'|'.scalar(grep { $_->{kind} eq 'metric' } @{$pc->{actions}}), '|0', '... y una metrica del estado la nombra por su descripcion nueva (la que ya tiene: sin cambios)');
+# Its description named by another resource of the state: not taken by its params
+($bc) = validate_state({ version=>1, resources=>[ $def->(description=>'Otra', params=>{ port=>'2222' }), $def->(description=>'SSH 22', params=>{ port=>'23' }) ] });
+($cc) = ctx($ta); $pc = make_plan($cc,$bc);
+is(join(' | ', map { $_->{op} } @{$pc->{actions}}), 'create | update', '... salvo que su descripcion la nombre otro recurso del estado');
+
+# d) Defaults of the base, severity and apptype
+my ($bd) = validate_state({ version=>1, resources=>[ { kind=>'metric-def', type=>'latency', from=>'mon_dns', description=>'DNS interno', params=>{ rr=>'www.local' }, severity=>3, apptype=>'X.Y' } ] });
+my ($cd) = ctx($ta); my $pd = make_plan($cd,$bd);
+is($pd->{actions}[0]{params}.'|'.$pd->{actions}[0]{port}.'|'.$pd->{actions}[0]{severity}.'|'.$pd->{actions}[0]{apptype}, 'rr=www.local|port=53|53|3|X.Y', 'el puerto por defecto de la base; severidad y apptype dados');
+
+# e) What is not accepted
+foreach my $x ([ { params=>{ puerto=>'1' } }, qr/parametro 'puerto' desconocido en mon_tcp \(los suyos: port\)/ ],
+					[ { from=>'mon_http', params=>{ url=>'http://x', port=>'80', realm_pwd=>'secreto' } }, qr/parametro 'realm_pwd': un secreto; la latencia los guarda como texto/ ],
+					[ { from=>'mon_snmp', params=>{ port=>'161' } }, qr/'mon_snmp' no es una metrica base de latencia/ ],
+					[ { from=>$id22 }, qr/no es una metrica base de latencia \(cfg=1\)/ ],
+					[ { from=>'mon_nada' }, qr/la metrica base 'mon_nada' no existe/ ],
+					[ { params=>{} }, qr/falta el puerto/ ],
+					[ { params=>{ port=>'80a' } }, qr/params\.port: un numero/ ]) {
+	my ($bx,$ex) = validate_state({ version=>1, resources=>[ $def->(%{$x->[0]}) ] });
+	my ($cx) = ctx($ta); my $px = make_plan($cx,$bx);
+	like($errs->($px), $x->[1], "no se acepta: $x->[1]");
+	is(scalar(@{$px->{actions}}), 0, '... y sin acciones');
+}
+my (undef,$ve) = validate_state({ version=>1, resources=>[ $def->(params=>{ port=>'80|x' }) ] });
+like(join(' ',@$ve), qr/params\.port: no puede llevar '\|'/, "un '|' en un valor: rechazado");
+(undef,$ve) = validate_state({ version=>1, resources=>[ $def->(type=>'xagent') ] });
+like(join(' ',@$ve), qr/las copias de xagent llegan en el parche siguiente/, 'xagent: todavia no');
+# A description of two subtypes: the metric that names it, an error
+$ta->{cfg_monitor}{'w_mon_dns-x'} = { lapse=>300, cfg=>1, custom=>1, subtype=>'mon_dns', description=>'TCP 8080 APP', params=>'rr=a|port=53' };
+my ($bm) = validate_state({ version=>1, resources=>[ { kind=>'metric', device=>'tda-00.local', subtype=>'TCP 8080 app' } ] });
+my ($cm) = ctx($ta);
+like($errs->(make_plan($cm,$bm)), qr/la descripcion 'TCP 8080 app' es de 2 subtipos \(w_mon_dns-x, \Q$id8080\E\): usar su identificador/, 'una descripcion de dos subtipos: error en la metrica');
+delete $ta->{cfg_monitor}{'w_mon_dns-x'};
+
+# f) The identifier of its params, taken: the next one
+my $tf = ldbase(); $tf->{cfg_monitor}{$id8080} = { lapse=>300, cfg=>1, custom=>1, subtype=>'mon_otra', description=>'Otra', params=>'port=1' };
+my ($cf) = ctx($tf); my ($bf) = validate_state({ version=>1, resources=>[ $def->() ] });
+is(make_plan($cf,$bf)->{actions}[0]{id}, 'w_mon_tcp-'.substr(Digest::MD5::md5_hex("port=8080\0001"),1,8), 'identificador ocupado: el siguiente');
+
+# g) apply: one created with that identifier since the plan; nothing is written
+my $tg = ldbase(); my ($cg) = ctx($tg);
+my ($bg) = validate_state({ version=>1, resources=>[ $def->(), $def->(description=>'TCP 9090', params=>{ port=>'9090' }) ] });
+my $pg = make_plan($cg,$bg);
+my $id9090 = 'w_mon_tcp-'.substr(Digest::MD5::md5_hex('port=9090'),1,8);
+$tg->{cfg_monitor}{$id9090} = { cfg=>1, custom=>1, subtype=>'mon_tcp', description=>'De otro', params=>'port=1' };
+($cg) = ctx($tg); my $eg = apply_plan($cg,$pg);
+like(join(' ',@$eg), qr/la metrica \Q$id9090\E ya existe \(creada despues del plan\)/, 'apply: el identificador ya existe: error');
+ok(! exists $tg->{cfg_monitor}{$id8080} && ! %{$tg->{ltipsw}||{}}, '... y no se escribe nada (deshecho), tampoco la primera');
 }
 
 #--- 0048: export and new profile copy xagent without instances (cfg=1, iptab=1) ------------

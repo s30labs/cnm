@@ -6,7 +6,10 @@
 #
 #	{ "kind": "metric",
 #	  "device": "tda-norte-01.tiendas.local",          name.domain or IP
-#	  "subtype": "disp_icmp",                          for latency, cfg_monitor.monitor
+#	  "subtype": "disp_icmp",                          for latency, cfg_monitor.monitor; or the
+#	                                                   description of a subtype (M3,
+#	                                                   CNMControl::Kind::MetricDef::resolve_subtype),
+#	                                                   also of one made in the same state
 #	  "instances": "ALL",                              without instances; for an SNMP metric
 #	                                                   with a table (cfg 2): {"all": true},
 #	                                                   {"key": [...]}, {"label_like": "..."} or
@@ -78,7 +81,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.57';
+$VERSION='0.58';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -104,7 +107,7 @@ my ($c,$r)=@_;
 	foreach my $k ('device','subtype') { return (undef,"falta \"$k\"") if ((! defined $r->{$k}) || ($r->{$k} eq '')); }
 	return (undef,"dispositivo no valido '$r->{device}'")
 		if (($r->{device} !~ $IP_RE) && ($r->{device} !~ /^[A-Za-z0-9][\w\-]*\.[A-Za-z0-9][\w.\-]*$/));
-	return (undef,"subtipo no valido '$r->{subtype}'") if ($r->{subtype} !~ /^[\w\-]{1,50}$/);
+	return (undef,"subtipo no valido '$r->{subtype}'") if (ref($r->{subtype}) || (length($r->{subtype}) > 255) || ($r->{subtype} =~ /[\x00-\x1f]/) || ($r->{subtype} =~ /^\s|\s$/));
 	my %n = ( kind=>'metric', device=>$r->{device}, subtype=>$r->{subtype} );
 	my $i = defined $r->{instances} ? $r->{instances} : 'ALL';
 	if (ref($i) eq 'HASH') {
@@ -215,8 +218,8 @@ my ($c,$ctx)=@_;
 	# base metric: w_<subtype>-<hash>). cfg 1: it can be applied to a device; cfg 0: a base
 	# metric of the repository, that needs a configuration first (at least the port)
 	# (custom_pro onm/sql/mod_Configure.sql:1481-1482, onm/mod_latency_detalle.php:166-194)
-	$cat{$_->[0]} = { type=>'latency', lapse=>$_->[1], cfg=>$_->[2], detectable=>_latency_detectable($_->[0],$_->[3]) }
-		foreach (@{ $dbh->selectall_arrayref("SELECT monitor,lapse,cfg,port FROM cfg_monitor") });
+	$cat{$_->[0]} = { type=>'latency', lapse=>$_->[1], cfg=>$_->[2], detectable=>_latency_detectable($_->[0],$_->[3]), descr=>$_->[4] }
+		foreach (@{ $dbh->selectall_arrayref("SELECT monitor,lapse,cfg,port,description FROM cfg_monitor") });
 	# cfg 2 with an esp TABLE(...) is one metric (iid TABLE); the rest of cfg 2 has instances
 	foreach (@{ $dbh->selectall_arrayref("SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp") })  {
 		my $table = (defined $_->[3] && ($_->[3] =~ /^TABLE/)) ? 1 : 0;
@@ -280,6 +283,13 @@ sub read {
 my ($c,$ctx,$rs)=@_;
 	my $dbh=$ctx->{dbh};
 	my $cat = $c->catalog($ctx);
+	# The subtype as written: an identifier or a description (M3). From the text written, every
+	# time (a plan is computed again with the same state)
+	foreach my $r (@$rs) {
+		$r->{_sub0} = $r->{subtype} if (! defined $r->{_sub0});
+		my ($s,$e) = CNMControl::Kind::MetricDef::resolve_subtype($ctx, $r->{_sub0});
+		if ($e) { $r->{_suberr}=$e; $r->{subtype}=$r->{_sub0}; } else { delete $r->{_suberr}; $r->{subtype}=$s; }
+	}
 	my %dev=(); $dev{lc $_->{device}} ||= _dev_ids($dbh,$_->{device},$ctx) foreach (@$rs);
 	my %ids = map { $_->[0]=>1 } grep { @$_ == 1 } values %dev;
 	my %subs = map { $_->{subtype}=>1 } @$rs;
@@ -370,6 +380,7 @@ my (@acc,@err,@warn);
 	my $ref = (($ctx->{fqdn_alias} && $ctx->{fqdn_alias}{lc $r->{device}}) || $r->{device})." $r->{subtype}";
 	my $cat = $cur->{cat};
 	my $new = ($ctx->{pending}{lc $r->{device}}) ? 1 : 0;
+	if ($r->{_suberr}) { return ([], [ $r->{_suberr} ], []); }
 	if (! $cat) { push @err, "subtipo '$r->{subtype}' no existe en el repositorio (cnm-control list subtypes)"; }
 	elsif ($cat->{type} eq 'xagent') {
 		# Only the ones that can be associated to a device (iptab=1), and without instances (cfg=1), §3.12 (X5)

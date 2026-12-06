@@ -17,7 +17,7 @@ use CNMControl::Kind::Metric;
 my $V='CNMControl::Kind::View'; my $D='CNMControl::Kind::Device'; my $M='CNMControl::Kind::Metric';
 
 #--- 1. Order of the kinds --------------------------------------------------------
-is_deeply([kinds()], ['view','device','monitor','metric'], 'orden: view, device, monitor, metric');
+is_deeply([kinds()], ['view','device','metric-def','monitor','metric'], 'orden: view, device, metric-def, monitor, metric');
 
 #--- 2. Validation ----------------------------------------------------------------
 my @bad = (
