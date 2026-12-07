@@ -21,6 +21,7 @@ use SupportDir qw(support_dir new_run_dir);
 use CNMControl::Core qw(kinds validate_state make_plan apply_plan plan_text summary blocked);
 use CNMControl::Profile qw(check_profile parse_inventory expand read_file);
 use CNMControl::Kind::Metric;
+use CNMControl::Kind::AlertResponse;
 use CNMControl::Audit qw(audit_row audit_write);
 use CNMControl::Export;
 use CNMControl::Instances;
@@ -31,7 +32,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.25';
+my $VERSION     = '0.26';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -53,8 +54,12 @@ $fpth[$#fpth] apply  ENTRADA --plan ID --confirm [...]          aplica ese plan 
 $fpth[$#fpth] status ID                                          estado de un apply en la cola y su salida
 $fpth[$#fpth] expand --profile P --inventory F.csv             imprime los recursos que resultan
 $fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type latency|snmp|xagent] | fields | types | profiles | plans
+$fpth[$#fpth] list   alert-responses [--search TXT] [--monitor TXT] [--device D] [--transport TXT]
+                                                          avisos (respuesta a alertas) con su id
+$fpth[$#fpth] list   transports                                  transportes por nombre (nunca su destino)
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
 $fpth[$#fpth] export --device D [-o FICHERO]                    el estado del dispositivo D (nombre.dominio o IP), para -f
+$fpth[$#fpth] export --alert-response ID [-o FICHERO]          el estado de ese aviso, con su id, para -f
 $fpth[$#fpth] new    profile NOMBRE --from-device D [-o FICHERO] [--force]
                                                           un perfil con la configuracion de D, en
                                                           $DIR_PROFILE/NOMBRE.json
@@ -112,6 +117,17 @@ $fpth[$#fpth] -h  : Ayuda
   solo \$sec.<tipo>.user|pwd. Cambiar sus parametros regenera los datos de los crawlers.
   Una metrica o un monitor pueden nombrar su subtipo por la descripcion, tambien la de una
   metrica propia del mismo estado.
+  Crea y cambia avisos de la respuesta a alertas ("kind": "alert-response": name, monitor,
+  severity, transports, apps, devices, notify_on_clear, app_on_clear, app_immediate,
+  multi_severity_once, window, template, title_template). Se cambian por su "id" (cnm-control
+  list alert-responses o export --alert-response), tambien el monitor y el nombre; sin id es
+  uno nuevo, y si ya hay uno con ese monitor y ese nombre, es el mismo si no difiere en nada
+  y un error que da su id si difiere. El monitor, por identificador o causa (tambien de uno
+  del mismo estado), o una metrica de latencia por identificador o descripcion, o mon_icmp,
+  disp_icmp, mon_snmp. Solo transportes de correo, por su nombre. Transportes y aplicaciones
+  son la lista entera; los dispositivos se anaden (los que tengan una metrica activa con ese
+  monitor, tambien del mismo estado) y nunca se quitan. Lo que no se da: al crear, sin marcar,
+  ventana 0 y plantillas vacias; al cambiar, no se toca.
   A las vistas que ya existen les pone o cambia el padre (una vista tiene un solo padre;
   cambiarlo es moverla), les anade usuarios y les cambia type, itil_type y global. A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP
   (version 0, 1 o 2 y community, o 3 y el nombre de su perfil SNMPv3), campos de usuario
@@ -161,7 +177,7 @@ my $cmd = shift @ARGS;
 if ((defined $cmd) && ($cmd =~ /^--?h(elp)?$/)) { print $USAGE; exit 0; }
 usage("falta la orden") if (! defined $cmd);
 my %o=();
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -320,7 +336,8 @@ my ($ref)=@_;
 }
 
 sub cmd_export {
-	usage("export: falta --device") if (! defined $o{device});
+	return cmd_export_response() if (defined $o{'alert-response'});
+	usage("export: falta --device o --alert-response") if (! defined $o{device});
 	my ($snap,$rules) = _snapshot($o{device});
 	my ($res,$warn) = CNMControl::Export::build($snap, $rules, 0);
 	my (undef,$err) = validate_state({ version=>1, resources=>$res });
@@ -328,6 +345,19 @@ sub cmd_export {
 	print STDERR "AVISO  $_\n" foreach (@$warn);
 	# A new hash: validate_state compares the version as text, and JSON would then write "1"
 	return _write_out({ version=>1, resources=>$res }, $o{output}, 'estado escrito');
+}
+
+# export --alert-response ID: one response, with its id (CNMControl::Kind::AlertResponse)
+sub cmd_export_response {
+	usage("export: --alert-response y --device no van juntos") if (defined $o{device});
+	usage("export --alert-response: el numero del aviso (cnm-control list alert-responses)") if ($o{'alert-response'} !~ /^\d{1,10}$/);
+	my $ctx = context();
+	my ($res,$warn) = CNMControl::Kind::AlertResponse->export_one($ctx, $o{'alert-response'});
+	fail($warn) if (! $res);
+	my (undef,$err) = validate_state({ version=>1, resources=>[$res] });
+	fail(join("\n", 'el estado exportado no es valido (es un fallo de cnm-control):', @$err)) if (@$err);
+	print STDERR "AVISO  $_\n" foreach (@$warn);
+	return _write_out({ version=>1, resources=>[$res] }, $o{output}, 'estado escrito');
 }
 
 sub cmd_new {
@@ -725,13 +755,28 @@ sub list_profiles {
 
 sub cmd_list {
 my ($what)=@_;
-	usage("list: views | viewtypes | users | subtypes | fields | types | profiles | plans") if (! defined $what);
-	usage("list: views | viewtypes | users | subtypes | fields | types | profiles | plans") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans)$/);
+	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | transports';
+	usage("list: $ok") if (! defined $what);
+	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|transports)$/);
+	usage("--monitor, --device y --transport solo valen con list alert-responses")
+		if (($what ne 'alert-responses') && grep { defined $o{$_} } qw(monitor device transport));
 	return list_profiles() if ($what eq 'profiles');
 	return list_saved_plans() if ($what eq 'plans');
 	my $ctx = context(); my $dbh=$ctx->{dbh};
 	my @rows=(); my @head=();
-	if ($what eq 'views') {
+	if ($what eq 'alert-responses') {
+		my ($l,$e) = CNMControl::Kind::AlertResponse->listing($ctx, { map { $_=>$o{$_} } grep { defined $o{$_} } qw(search monitor device transport) });
+		fail($e) if ($e);
+		@head=('id','aviso','monitor','severidad','dispositivos','transportes','aplicaciones');
+		@rows = map { my $x=$_; [ map { $x->{$_} } @head ] } @$l;
+	}
+	elsif ($what eq 'transports') {
+		# The name and the type; never the value (an address or a number)
+		my %ty = (1=>'correo', 2=>'sms', 4=>'telegram');
+		@head=('transporte','tipo');
+		@rows = map { [ $_->[0], $ty{$_->[1]} // "tipo $_->[1]" ] } @{ $dbh->selectall_arrayref("SELECT name,id_notification_type FROM cfg_register_transports ORDER BY name") };
+	}
+	elsif ($what eq 'views') {
 		my $sql="SELECT name,id_cfg_view,IF(live_metric=1,'viva','estatica'),nmetrics FROM cfg_views WHERE cid=?";
 		my @b=($CID);
 		if (defined $o{search}) { $sql.=" AND name LIKE ?"; push @b, '%'.$o{search}.'%'; }

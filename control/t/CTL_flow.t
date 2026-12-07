@@ -107,6 +107,24 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 		foreach my $d (grep { $i{$_} } keys %{$t->{assist}||{}}) { push @r, [ $d, $_, 1 ] foreach (keys %{$t->{assist}{$d}}); } }
 	elsif ($q =~ /FROM cfg_views2metrics WHERE id_metric IN/)  { my %m=map{$_=>1}@b;
 		@r = map { [$_->[0],$_->[1]] } grep { $m{$_->[1]} } @{$t->{v2m}}; }
+	# Responses to alerts (0052): notif, n2t, n2a, n2d, tr (transports), mapps (applications)
+	elsif ($q eq 'SELECT monitor,cause,mname,expr,severity,hide FROM alert_type') { @r = map { +{ monitor=>$_->{monitor}, cause=>$_->{cause}, mname=>$_->{mname}, expr=>$_->{expr}, severity=>$_->{severity}, hide=>0 } } FakeDBH::_at($t); }
+	elsif ($q eq 'SELECT monitor,description,severity,cfg FROM cfg_monitor') { @r = map { my $v=$t->{cfg_monitor}{$_}; +{ monitor=>$_, (ref($v) ? (description=>$v->{description}, severity=>$v->{severity}, cfg=>$v->{cfg}) : (cfg=>1, severity=>1)) } } sort keys %{$t->{cfg_monitor}}; }
+	elsif ($q =~ /^SELECT id_cfg_notification,monitor,name,severity,type,type_app,type_run,type_mwatch,wsize,template,title_template FROM cfg_notifications WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; @r = map { +{ %$_ } } grep { $i{$_->{id_cfg_notification}} } @{$t->{notif}||[]}; }
+	elsif ($q eq 'SELECT id_cfg_notification,monitor,name,severity,type,type_app,type_run,type_mwatch,wsize,template,title_template FROM cfg_notifications WHERE monitor=? AND name=?') { @r = map { +{ %$_ } } grep { $_->{monitor} eq $b[0] && lc($_->{name}) eq lc($b[1]) } @{$t->{notif}||[]}; }
+	elsif ($q eq 'SELECT id_cfg_notification,monitor FROM cfg_notifications WHERE name=? AND monitor<>?') { @r = map { +{ id_cfg_notification=>$_->{id_cfg_notification}, monitor=>$_->{monitor} } } grep { lc($_->{name}) eq lc($b[0]) && $_->{monitor} ne $b[1] } @{$t->{notif}||[]}; }
+	elsif ($q =~ /^SELECT id_cfg_notification,id_register_transport FROM cfg_notification2transport WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; @r = map { [ @$_ ] } grep { $i{$_->[0]} } @{$t->{n2t}||[]}; }
+	elsif ($q =~ /^SELECT id_cfg_notification,id_monitor_app FROM cfg_notification2app WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; @r = map { [ @$_ ] } grep { $i{$_->[0]} } @{$t->{n2a}||[]}; }
+	elsif ($q =~ /^SELECT DISTINCT id_cfg_notification,id_device FROM cfg_notification2device WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; my %u=();
+		$u{"$_->{nid}|$_->{dev}"}=[ $_->{nid}, $_->{dev} ] foreach (grep { $i{$_->{nid}} } @{$t->{n2d}||[]}); @r = map { $u{$_} } sort keys %u; }
+	elsif ($q eq 'SELECT id_register_transport,id_notification_type,name FROM cfg_register_transports') { @r = map { +{ %$_ } } @{$t->{tr}||[]}; }
+	elsif ($q =~ /^SELECT a\.id_monitor_app,a\.name,a\.script,s\.script AS script_ok FROM cfg_monitor_apps a/) { @r = map { +{ %$_ } } @{$t->{mapps}||[]}; }
+	elsif ($q =~ /^SELECT DISTINCT b\.id_dev,c\.watch,b\.subtype FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev IN \(([?,]+)\) AND \(c\.watch IN \(([?,]+)\) OR b\.subtype IN/) {
+		my ($nd,$nm)=(($1=~tr/?//),($2=~tr/?//)); my %d=map{$_=>1} splice(@b,0,$nd); my %m=map{$_=>1} splice(@b,0,$nm); my %u=();
+		foreach my $tm (grep { $d{$_->{id_dev}} } @{$t->{tpl}||[]}) { foreach my $x (grep { "$_->{status}" eq '0' && ($m{$_->{watch}//''} || $m{$tm->{subtype}}) } @{$tm->{rows}}) { $u{"$tm->{id_dev}|".($x->{watch}//'')."|$tm->{subtype}"}=[ $tm->{id_dev}, $x->{watch}, $tm->{subtype} ]; } }
+		@r = map { $u{$_} } sort keys %u; }
+	elsif ($q =~ /^SELECT DISTINCT c\.iid,c\.hiid,c\.mname FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev=\? AND \(c\.watch=\? OR b\.subtype=\?\) ORDER BY c\.mname$/) {
+		foreach my $tm (grep { $_->{id_dev}==$b[0] } @{$t->{tpl}||[]}) { push @r, map { [ $_->{iid}, $_->{hiid}, $_->{mname} ] } grep { "$_->{status}" eq '0' && ((($_->{watch}//'') eq $b[1]) || ($tm->{subtype} eq $b[2])) } @{$tm->{rows}}; } }
 	else { die "query not simulated: $q"; }
 	return [ map { $slice ? {%$_} : $_ } @r ];
 }
@@ -145,6 +163,11 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t};
 sub selectrow_array {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 	return ($t->{last_id}) if ($q =~ /LAST_INSERT_ID/);
+	if ($q eq 'SELECT id_alert_type FROM alert_type WHERE monitor=?') { my @a = FakeDBH::_at($t); my ($i) = grep { $a[$_]{monitor} eq $b[0] } 0..$#a; return defined $i ? (1000+$i) : (); }
+	return (scalar(grep { $_->{monitor} eq $b[0] && lc($_->{name}) eq lc($b[1]) } @{$t->{notif}||[]})) if ($q eq 'SELECT COUNT(*) FROM cfg_notifications WHERE monitor=? AND name=?');
+	return (scalar(grep { $_->{id_cfg_notification}==$b[0] } @{$t->{notif}||[]})) if ($q eq 'SELECT COUNT(*) FROM cfg_notifications WHERE id_cfg_notification=?');
+	return (scalar(grep { $_->{nid}==$b[0] && $_->{dev}==$b[1] } @{$t->{n2d}||[]})) if ($q eq 'SELECT COUNT(*) FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=?');
+	if ($q eq 'SELECT status FROM devices WHERE id_dev=?') { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}}; return $d ? ($d->{status} // 0) : (); }
 	return (scalar(grep { $_->{monitor} eq $b[0] } FakeDBH::_at($t))) if ($q =~ /^SELECT COUNT\(\*\) FROM alert_type WHERE monitor=\?$/);
 	return (exists $t->{cfg_monitor}{$b[0]} ? 1 : 0) if ($q =~ /^SELECT COUNT\(\*\) FROM cfg_monitor WHERE monitor=\?$/);
 	return (exists $t->{cfg_agent}{$b[0]} ? 1 : 0) if ($q =~ /^SELECT COUNT\(\*\) FROM cfg_monitor_agent WHERE subtype=\?$/);
@@ -232,6 +255,14 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 		$t->{custom}{$d->{ip}}{$name{$c[$_]}}=$b[$_] for (0..$#c); }
 	elsif ($q =~ /^UPDATE cfg_views SET (.+) WHERE id_cfg_view=\? AND cid=\? AND cid_ip=\?$/) { my @c = map { s/=\?//r } split(/,/,$1);
 		my (undef,undef)=(pop @b, pop @b); my $id=pop @b; my ($v)=grep { $_->{id_cfg_view}==$id } @{$t->{views}}; @$v{@c}=@b; }
+	elsif ($q eq 'INSERT INTO cfg_notifications (monitor,type,type_app,type_run,type_mwatch,name,id_alert_type,severity,wsize,template,title_template) VALUES (?,?,?,?,?,?,?,?,?,?,?)') {
+		my %n; @n{qw(monitor type type_app type_run type_mwatch name id_alert_type severity wsize template title_template)} = @b;
+		$n{id_cfg_notification} = ++$t->{seq_notif}; push @{$t->{notif}}, \%n; $t->{last_id}=$t->{seq_notif}; }
+	elsif ($q =~ /^UPDATE cfg_notifications SET (.+) WHERE id_cfg_notification=\?$/) { my @c = map { s/=\?//r } split(/,/,$1); my $id=pop @b; my ($n)=grep { $_->{id_cfg_notification}==$id } @{$t->{notif}}; @$n{@c}=@b; }
+	elsif ($q eq 'DELETE FROM cfg_notification2transport WHERE id_cfg_notification=?') { $t->{n2t} = [ grep { $_->[0]!=$b[0] } @{$t->{n2t}||[]} ]; }
+	elsif ($q eq 'INSERT INTO cfg_notification2transport (id_cfg_notification,id_register_transport) VALUES (?,?)') { push @{$t->{n2t}}, [ @b ]; }
+	elsif ($q eq 'INSERT IGNORE INTO cfg_notification2device (id_cfg_notification,id_device,status,iid,hiid,mname) VALUES (?,?,?,?,?,?)') {
+		push @{$t->{n2d}}, { nid=>$b[0], dev=>$b[1], status=>$b[2], iid=>$b[3], hiid=>$b[4], mname=>$b[5] }; }
 	else { die "do not simulated: $q"; }
 	return 1;
 }
@@ -320,7 +351,9 @@ my ($s,$in)=@_; my $t=$s->{t}; push @{$s->{calls}}, { %$in };
 			# SNMP: the engine creates it only if the device answers its OID
 			my ($d)=grep { $_->{id_dev}==$id } @{$t->{devices}};
 			next if (($type eq 'snmp') && ! $t->{snmp_answers}{$d->{ip}}{$sub});
-			push @{$t->{metrics}}, { id_metric=>++$t->{seq_met}, id_dev=>$id, name=>$sub, status=>'0', c_label=>undef, watch=>'0' }; } }
+			push @{$t->{metrics}}, { id_metric=>++$t->{seq_met}, id_dev=>$id, name=>$sub, status=>'0', c_label=>undef, watch=>'0' };
+			# The engine also writes its template (ProvisionLite.pm:2213): only when a test asks for it
+			push @{$t->{tpl}}, { id_template_metric=>++$t->{seq_tpl}, id_dev=>$id, subtype=>$sub, rows=>[ { iid=>'ALL', label=>$sub, status=>'0', watch=>'0', mname=>$sub, hiid=>"h-$sub" } ] } if ($t->{tpl_on_provision}); } }
 	}
 }
 
@@ -1972,6 +2005,60 @@ unlike($wt, qr/w_mon_http-1/, 'aviso: las de mon_http, que el asistente nunca in
 is(scalar(@{$pw->{errors}}), 0, '... y sin errores');
 is(CNMControl::Kind::Metric::_latency_detectable('disp_icmp',0).CNMControl::Kind::Metric::_latency_detectable('mon_ip_icmp2',0), '11', 'detectable: icmp siempre');
 is(CNMControl::Kind::Metric::_latency_detectable('w_mon_ssh-1',22).CNMControl::Kind::Metric::_latency_detectable('w_mon_tcp-1',undef), '10', 'detectable: puerto en la lista si; sin puerto no');
+}
+
+# Responses to alerts (0052, PROY-CNM-cnm-control-Diseno §3.16): a new monitor, the metric that
+# uses it and the response to its alerts, in one state; the response names the monitor by its
+# cause and the device by its name, and takes the instance that the metric leaves in the template
+{
+	my $mon = sub { return { kind=>'monitor', subtype=>'custom_nocred', cause=>'DNS lento', expr=>{ red=>'v1>3', orange=>'v1>1' }, @_ } };
+	my $errs = sub { join(' | ', map { ref($_) ? $_->{text} : $_ } @{$_[0]{errors}}, @{$_[0]{derived}||[]}) };
+	my $t = mbase(); $t->{tpl_on_provision}=1; $t->{seq_notif}=40;
+	$t->{tr} = [ { id_register_transport=>7, id_notification_type=>1, name=>'NOC' } ];
+	my $st = { version=>1, resources=>[ $mon->(cause=>'Correo lento', expr=>{ red=>'v1>9' }),
+		{ kind=>'metric', device=>'tda-00.local', subtype=>'custom_nocred', watch=>'Correo lento' },
+		{ kind=>'alert-response', name=>'Correo lento - NOC', monitor=>'correo LENTO', transports=>['NOC'], devices=>['tda-00.local'] } ] };
+	my ($b,$e) = validate_state($st);
+	is(scalar(@$e), 0, 'avisos: estado valido') or diag(join("\n",@$e));
+	my ($c) = ctx($t); my $p = make_plan($c,$b);
+	is($errs->($p), '', 'avisos: monitor, metrica y aviso en un paso, sin errores');
+	is(join(' | ', map { "$_->{kind}.$_->{op}" } @{$p->{actions}}), 'monitor.create | metric.provision | metric.watch | alert-response.create', 'avisos: el aviso, despues de la metrica');
+	my $id = 's_custom_nocred-'.substr(Digest::MD5::md5_hex('correo lento'),0,8);
+	like($p->{actions}[-1]{text}, qr/crear sobre 'Correo lento' \(\Q$id\E\), severidad roja; transportes NOC; ninguna marca; dispositivos tda-00\.local$/, 'avisos: el monitor del mismo estado, por su causa');
+	($c) = ctx($t); $e = apply_plan($c,$p);
+	is(scalar(@$e), 0, 'avisos: apply sin errores') or diag(join("\n",@$e));
+	my ($n) = @{$t->{notif}||[]};
+	is(join('|', map { $n->{$_} } qw(id_cfg_notification monitor name severity)), "41|$id|Correo lento - NOC|1", 'avisos: creado sobre el monitor nuevo');
+	ok($n->{id_alert_type} >= 1000, 'avisos: id_alert_type del monitor recien creado');
+	is(join(',', map { "$_->{nid}:$_->{dev}:$_->{iid}:$_->{mname}" } @{$t->{n2d}||[]}), '41:12:ALL:custom_nocred', 'avisos: el dispositivo, con la instancia que deja la metrica');
+	($c) = ctx($t); my $p2 = make_plan($c,$b);
+	is(scalar(@{$p2->{actions}}).'/'.$errs->($p2), '0/', 'avisos: el plan otra vez, sin cambios') or diag(join("\n", map { $_->{text} } @{$p2->{actions}}));
+	# Without the metric in the state, a device that does not have it is an error
+	my ($b3) = validate_state({ version=>1, resources=>[ { kind=>'alert-response', name=>'Otro', monitor=>'Correo lento', transports=>['NOC'], devices=>['tda-01.local'] } ] });
+	($c) = ctx($t); my $p3 = make_plan($c,$b3);
+	like($errs->($p3), qr/el dispositivo 'tda-01\.local' no tiene ninguna metrica activa con 'Correo lento'/, 'avisos: sin la metrica, error');
+	# ... and with it, in the same state, it is not
+	my ($b4) = validate_state({ version=>1, resources=>[ { kind=>'metric', device=>'tda-01.local', subtype=>'custom_nocred', watch=>$id },
+		{ kind=>'alert-response', id=>41, name=>'Correo lento - NOC', monitor=>$id, devices=>['tda-01.local'] } ] });
+	($c) = ctx($t); my $p4 = make_plan($c,$b4);
+	is($errs->($p4), '', 'avisos: anadir un dispositivo con su metrica, por id');
+	like($p4->{actions}[-1]{text}, qr/^41 'Correo lento - NOC': dispositivos \+ tda-01\.local$/, 'avisos: el plan lo dice');
+	($c) = ctx($t); $e = apply_plan($c,$p4);
+	is(join(',', map { "$_->{dev}" } grep { $_->{nid}==41 } @{$t->{n2d}}), '12,13', 'avisos: anadido');
+}
+# A latency metric of the same state: the response takes its severity (A4), the one of the state
+{
+	my $errs = sub { join(' | ', map { ref($_) ? $_->{text} : $_ } @{$_[0]{errors}}, @{$_[0]{derived}||[]}) };
+	my $t = ldbase(); $t->{tr} = [ { id_register_transport=>7, id_notification_type=>1, name=>'NOC' } ];
+	my ($b) = validate_state({ version=>1, resources=>[ { kind=>'metric-def', type=>'latency', from=>'mon_tcp', description=>'TCP 9090', params=>{ port=>'9090' }, severity=>3 },
+		{ kind=>'alert-response', name=>'TCP 9090 caido', monitor=>'tcp 9090', transports=>['NOC'] } ] });
+	my ($c) = ctx($t); my $p = make_plan($c,$b);
+	is($errs->($p), '', 'avisos: metrica de latencia del mismo estado, por su descripcion');
+	like($p->{actions}[-1]{text}, qr/crear sobre 'TCP 9090' \(w_mon_tcp-\w+\), severidad amarilla;/, 'avisos: con la severidad que le da el estado');
+	($b) = validate_state({ version=>1, resources=>[ { kind=>'metric-def', type=>'latency', from=>'mon_tcp', description=>'SSH 22', params=>{ port=>'22' }, severity=>3 },
+		{ kind=>'alert-response', name=>'SSH caido', monitor=>'SSH 22', transports=>['NOC'] } ] });
+	($c) = ctx($t); $p = make_plan($c,$b);
+	like($p->{actions}[-1]{text}, qr/crear sobre 'SSH 22' \(w_mon_tcp-\w+\), severidad amarilla;/, 'avisos: la severidad que el estado le cambia a una metrica que ya existe (era naranja)');
 }
 
 done_testing();

@@ -8,7 +8,7 @@ calcula la diferencia con la base de datos `onm`, la enseña (`plan`) y la aplic
 español, sin tildes.
 
 **Estado:** tipos de recurso (`kind`) `view` (alta, padre, usuarios), `device` (alta y modificación,
-SNMP v1, v2 y v3), `monitor` (alta y cambio de monitores SNMP y xagent) y `metric-def` (métricas de latencia configuradas desde una base y copias de xagent) y `metric` (latencia, SNMP
+SNMP v1, v2 y v3), `monitor` (alta y cambio de monitores SNMP y xagent), `metric-def` (métricas de latencia configuradas desde una base y copias de xagent), `alert-response` (avisos de la respuesta a alertas: correo y aplicaciones) y `metric` (latencia, SNMP
 con y sin instancias, y xagent sin instancias: provisión, monitor, `c_label` y asociación a
 vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un dispositivo. Plan guardado (`plan --save`, `apply --plan ID`). Cola de `actionsd` (`apply`, `--wait`, `status`; `--sync`). Sin borrados.
 
@@ -19,7 +19,8 @@ vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un
   bin/cnm-control                   orden de línea de órdenes
   lib/CNMControl/Core.pm            registro de tipos de recurso, validación, plan y aplicación
   lib/CNMControl/Profile.pm         perfil + inventario  =>  estado deseado
-  lib/CNMControl/Kind/*.pm          un módulo por tipo de recurso (View, Device, MetricDef, Monitor, Metric)
+  lib/CNMControl/Kind/*.pm          un módulo por tipo de recurso (View, Device, MetricDef, Monitor, Metric,
+                                    AlertResponse)
   lib/CNMControl/Instances.pm       instancias SNMP: texto, clave y selectores
   lib/CNMControl/Export.pm          un dispositivo como estado (export) o como perfil
   lib/CNMControl/Engine.pm          trabajo del motor compartido (workset, leer instancias)
@@ -281,6 +282,47 @@ los crawlers de los dispositivos que la usan:
   { "kind": "monitor", "subtype": "vCenter rendimiento", "cause": "Latencia alta", "expr": { "red": "v1>100" } },
   { "kind": "metric", "device": "vc01.local", "subtype": "vCenter rendimiento", "watch": "Latencia alta" } ] }
 ```
+
+## Avisos: respuesta a alertas
+
+Un aviso de la rama «Respuesta a alertas» de la consola: un correo y/o una aplicación cuando un
+monitor pone (y, si se pide, quita) una alerta en sus dispositivos. **Se cambia por su `id`**, que
+la consola no enseña y cnm-control sí:
+
+```
+bin/cnm-control list alert-responses --device srv-01.local      # tambien --search, --monitor, --transport
+bin/cnm-control export --alert-response 1332 -o /tmp/aviso.json   # el aviso entero, con su id
+bin/cnm-control list transports                                   # por nombre; nunca su destino
+```
+
+Con `id` se puede cambiar todo, también el monitor y el nombre, como en la consola; un `id` que
+no existe es un error, nunca un alta. Sin `id` es uno nuevo: si ya hay uno con ese monitor y ese
+nombre, es el mismo si no difiere en nada (aplicar dos veces no duplica) y un error que da su
+`id` si difiere. Nada se adivina.
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "monitor", "subtype": "xagt_004018", "cause": "DNS lento", "expr": { "red": "v1>3" } },
+  { "kind": "metric", "device": "srv-01.local", "subtype": "xagt_004018", "watch": "DNS lento" },
+  { "kind": "alert-response", "name": "DNS lento - NOC", "monitor": "DNS lento",
+    "transports": ["NOC"], "devices": ["srv-01.local"], "notify_on_clear": true, "window": 300 } ] }
+```
+
+- `monitor`: identificador o causa de un monitor (también del mismo estado; con `subtype` si la
+  causa está en varios subtipos), una métrica de latencia por identificador o descripción, o
+  `mon_icmp`, `disp_icmp`, `mon_snmp`. Las alertas remotas, más adelante.
+- `severity` (`red`, `orange`, `yellow`): solo en un monitor de varias severidades, y entonces
+  obligatoria; los demás heredan la suya.
+- `transports`: solo de correo, por su nombre. `transports` y `apps` son la lista entera.
+- `devices`: se añaden y nunca se quitan. Uno vale si tiene una métrica activa con ese monitor,
+  en la base o en el mismo estado; se escribe una fila por instancia, como la consola (`ALL` en
+  `mon_snmp`). Uno que ya tiene alguna fila del aviso no se toca.
+- `notify_on_clear`, `app_on_clear`, `app_immediate`, `multi_severity_once`, `window`,
+  `template`, `title_template`: al crear, lo que no se da queda sin marcar, con ventana 0 y
+  plantillas vacías; al cambiar, no se toca.
+
+No se borra ningún aviso. El motor solo mira el dispositivo, no la instancia
+(`Store.pm:6870-6872`): pendiente de medir (I1).
 
 ## Copiar un dispositivo: `export` y `new profile`
 

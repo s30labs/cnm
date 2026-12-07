@@ -35,12 +35,14 @@
 #	A change to a monitor of a product subtype (custom=0) is undone by an update of its plugin
 #	(update/db/DB-Scheme-Lib.php:1443-1460): a warning (D3).
 #	diff() leaves in $ctx->{mon_plan} the monitor of each subtype and cause of the state, so
-#	that the watch of a metric can name a monitor by its cause (D6, CNMControl::Kind::Metric).
+#	that the watch of a metric can name a monitor by its cause (D6, CNMControl::Kind::Metric),
+#	with its conditions: the severities that a response to alerts can take (A4,
+#	CNMControl::Kind::AlertResponse).
 #	validate, key and diff are pure; read and apply use $ctx->{dbh}.
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Monitor;
-$VERSION='0.3';
+$VERSION='0.4';
 use strict;
 use Digest::MD5 qw(md5_hex);
 use CNMControl::Kind::Metric;
@@ -330,7 +332,7 @@ my (@acc,@err,@warn);
 		my ($id) = grep { (! $cur->{taken}{$_}) && (! $ctx->{mon_ids}{$_}) } candidates($sub,$r->{cause});
 		if (! $id) { return ([], [ "no queda ningun identificador libre para el monitor" ], \@warn); }
 		$ctx->{mon_ids}{$id}=1;
-		$ctx->{mon_plan}{lc $sub}{ncause($r->{cause})} = { id=>$id, cause=>$r->{cause} };
+		$ctx->{mon_plan}{lc $sub}{ncause($r->{cause})} = { id=>$id, cause=>$r->{cause}, expr=>$r->{expr} };
 		push @acc, { kind=>'monitor', op=>'create', ref=>$ref, id=>$id, subtype=>$sub, type=>$cat->{type}, cause=>$r->{cause}, expr=>$x, severity=>$sev,
 						 wsize=>$ws, class=>$info->{class}, apptype=>$info->{apptype}, tip=>tip_text($doc->{descr},$doc->{items},$r->{expr}),
 						 text=>"$ref: crear $id (".expr_text($r->{expr}).($ws ? ", ventana $ws s" : '').")" };
@@ -338,7 +340,7 @@ my (@acc,@err,@warn);
 	}
 	my $id = $row->{monitor};
 	$ctx->{mon_got}{$id}=1;
-	$ctx->{mon_plan}{lc $sub}{ncause($r->{cause})} = { id=>$id, cause=>$r->{cause} };
+	$ctx->{mon_plan}{lc $sub}{ncause($r->{cause})} = { id=>$id, cause=>$r->{cause}, expr=>$r->{expr} };
 	my $old = parse_db($row->{expr},$row->{severity});
 	my %set=(); my @what=();
 	if ((defined $r->{monitor} || $bycond) && ($row->{cause} ne $r->{cause})) { $set{cause}=$r->{cause}; push @what, "causa '$row->{cause}' -> '$r->{cause}'".($bycond ? ' (tiene las mismas condiciones)' : ''); }

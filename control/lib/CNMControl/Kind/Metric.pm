@@ -81,7 +81,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.59';
+$VERSION='0.60';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -457,6 +457,10 @@ my (@acc,@err,@warn);
 		}
 	}
 	return ([],\@err,\@warn) if (@err);
+	# For a response to alerts of this state (CNMControl::Kind::AlertResponse, A6): the device
+	# will have this metric, with this monitor
+	my $mk = (@{$cur->{dev_ids}} == 1) ? "id:$cur->{dev_ids}[0]" : 'name:'.lc($r->{device});
+	push @{$ctx->{met_plan}{$mk}}, { subtype=>$r->{subtype}, watch=>$r->{watch} };
 	return _diff_instances($r,$cur,$ctx,$ref,$new,\@warn) if ($inst);
 
 	if (! $m) {

@@ -60,7 +60,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::MetricDef;
-$VERSION='0.3';
+$VERSION='0.4';
 use strict;
 use Digest::MD5 qw(md5_hex);
 use JSON ();
@@ -228,6 +228,7 @@ my (@acc,@err,@warn);
 		return ([], [ "no queda ningun identificador libre" ], []) if (! $id);
 		$ctx->{mdef_ids}{$id}=1;
 		_publish($ctx, $cat, $id, $r->{description}, $port, 1);
+		$ctx->{mdef_sev}{$id} = defined $r->{severity} ? $r->{severity} : $base->{severity};		# for a response to alerts (A4)
 		my $tip = (defined $cur->{tip} ? $cur->{tip} : '')."<br>Configurada con los siguientes parámetros:&nbsp;<strong>".join(', ', split(/\|/, $params))."</strong>";
 		push @acc, { kind=>'metric-def', op=>'create', type=>'latency', ref=>$ref, id=>$id, from=>$from, description=>$r->{description}, params=>$params, port=>$port,
 						 severity=>(defined $r->{severity} ? $r->{severity} : $base->{severity}), apptype=>(defined $r->{apptype} ? $r->{apptype} : $base->{apptype}),
@@ -238,6 +239,7 @@ my (@acc,@err,@warn);
 	my $id = $row->{monitor};
 	$ctx->{mdef_got}{$id}=1;
 	_publish($ctx, $cat, $id, $r->{description}, $port, 0);
+	$ctx->{mdef_sev}{$id} = defined $r->{severity} ? $r->{severity} : $row->{severity};
 	my %set=(); my @what=();
 	if ($row->{description} ne $r->{description} && ($byp || (ndesc($row->{description}) ne $nd))) {
 		$set{description}=$r->{description}; push @what, "descripcion '$row->{description}' -> '$r->{description}'".($byp ? ' (tiene los mismos parametros)' : '');
