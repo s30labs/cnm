@@ -286,4 +286,35 @@ isnt($rc, 0, 'plan --save con plans/ en 0755 -> distinto de 0');
 ok(-e "$ppd/$PID.json" && (scalar(grep { /\.json$/ } do { opendir(my $dh,$ppd); readdir($dh) }) == 1), 'plan --save con plans/ en 0755: no guarda nada');
 chmod(0700,$ppd);
 
+#--- 0054: validating the ENTRADA does not change how it is written ---------------------------
+# Comparing a number with a text marks it as text (SVp_POK); JSON::XS on Perl 5.32 then writes
+# it as text, and the fingerprint of the queued job was not the one of the saved plan (measured
+# in cnm-11-8-test, 7-dic-2026). Here JSON::PP may not show it: the flags are checked.
+{
+	use B;
+	use CNMControl::Core qw(validate_state);
+	use CNMControl::Text qw(deep_copy);
+	my $pok = sub { my %f=(); my $w; $w = sub { my ($x,$p)=@_;
+		if (ref($x) eq 'HASH') { $w->($x->{$_}, "$p/$_") foreach (sort keys %$x); }
+		elsif (ref($x) eq 'ARRAY') { $w->($x->[$_], "$p/$_") foreach (0..$#$x); }
+		elsif (defined $x && ! ref($x)) { $f{$p} = (B::svref_2object(\$x)->FLAGS & B::SVp_POK()) ? 1 : 0; } };
+		$w->($_[0], ''); return \%f; };
+	my $st = JSON->new->decode(q({"version":1,"resources":[
+		{"kind":"alert-response","id":7,"name":"A","monitor":"m","window":180,"notify_on_clear":true},
+		{"kind":"monitor","subtype":"s","cause":"c","expr":{"red":"v1>1"},"window":60},
+		{"kind":"metric-def","type":"latency","from":"mon_tcp","description":"d","params":{"port":8080},"severity":2},
+		{"kind":"device","name":"a","domain":"b","ip":"10.0.0.1"} ]}));
+	my $before = $pok->($st);
+	is_deeply([ grep { $before->{$_} } qw(/version /resources/0/id /resources/0/window /resources/1/window /resources/2/severity) ], [], '0054: los numeros de la entrada son numeros');
+	my $copy = deep_copy($st);
+	validate_state($st);
+	my $after = $pok->($st);
+	is_deeply([ grep { $after->{$_} != $before->{$_} } sort keys %$before ], [], '0054: validate_state no marca como texto ningun numero de la entrada (version)');
+	my $y = ($st->{version} ne '1') + ($st->{resources}[0]{id} ne '7');		# on the original
+	is_deeply([ @{$pok->($copy)}{qw(/version /resources/0/id)} ], [ 0, 0 ], '0054: deep_copy no comparte nada con lo que se hace despues al original');
+	open(my $fh,'<',"$FindBin::Bin/../bin/cnm-control") or die; my $src = do { local $/; <$fh> }; close($fh);
+	like($src, qr/my \$d0 = deep_copy\(\$d\);\n\tmy \(\$by_kind,\$err,\$der\)=validate_state\(\$d\);/, '0054: la copia para la cola, antes de validar');
+	like($src, qr/return enqueue\(\$ctx,\$plan,\$d0,\$origin\)/, '0054: la cola guarda la copia');
+}
+
 done_testing();

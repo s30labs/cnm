@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.46';
+$VERSION='0.47';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -63,7 +63,11 @@ my ($data)=@_;
 my @err=();
 	return ({}, ['el estado no es un objeto JSON']) if (ref($data) ne 'HASH');
 	foreach my $k (keys %$data) { push @err, "estado: clave desconocida '$k'" if (! $STATE_KEYS{$k}); }
-	push @err, 'estado: falta "version": 1' if ((! defined $data->{version}) || ($data->{version} ne '1'));
+	# On a copy: comparing the number 1 with the text '1' marks it as text too, and JSON::XS on
+	# Perl 5.32 then writes "1": the fingerprint of the input changes (0054; measured in
+	# cnm-11-8-test, 7-dic-2026: apply --plan queued, "la ENTRADA no es la del plan")
+	my $ver = $data->{version};
+	push @err, 'estado: falta "version": 1' if ((! defined $ver) || ($ver ne '1'));
 	push @err, 'estado: "resources" tiene que ser una lista' if (ref($data->{resources}) ne 'ARRAY');
 	return ({}, \@err, []) if (@err);
 

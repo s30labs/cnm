@@ -17,11 +17,11 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Text;
-$VERSION='0.1';
+$VERSION='0.2';
 use strict;
 use JSON;
 use Exporter 'import';
-our @EXPORT_OK = qw(utf8_io raw_io json_text json_bytes decode_bytes);
+our @EXPORT_OK = qw(utf8_io raw_io json_text json_bytes decode_bytes deep_copy);
 
 # binmode without layer first: so that the encoding layer is never pushed twice
 sub utf8_io { foreach my $h (@_ ? @_ : (\*STDOUT, \*STDERR)) { binmode($h); binmode($h, ':encoding(UTF-8)'); } return 1; }
@@ -29,6 +29,10 @@ sub raw_io  { foreach my $h (@_ ? @_ : (\*STDOUT, \*STDERR)) { binmode($h); } re
 
 sub json_text  { my ($d,$pretty)=@_; my $j = JSON->new->canonical(1); $j->pretty if ($pretty); return $j->encode($d); }
 sub json_bytes { my ($d,$pretty)=@_; my $j = JSON->new->utf8->canonical(1); $j->pretty if ($pretty); return $j->encode($d); }
+
+# deep_copy($data): a copy that shares nothing, through JSON: what is done to the original
+# (validate it, compare a number with a text) does not reach it
+sub deep_copy { my $d=shift; return JSON->new->utf8->decode(json_bytes($d)); }
 
 sub decode_bytes {
 my $t=shift;

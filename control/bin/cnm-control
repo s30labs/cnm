@@ -20,7 +20,7 @@ use Fcntl qw(:flock);
 use SupportDir qw(support_dir new_run_dir);
 use CNMControl::Core qw(kinds validate_state make_plan apply_plan plan_text summary blocked);
 use CNMControl::Profile qw(check_profile parse_inventory expand read_file);
-use CNMControl::Text qw(utf8_io raw_io json_text decode_bytes);
+use CNMControl::Text qw(utf8_io raw_io json_text decode_bytes deep_copy);
 use CNMControl::Kind::Metric;
 use CNMControl::Kind::AlertResponse;
 use CNMControl::Audit qw(audit_row audit_write);
@@ -33,7 +33,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.27';
+my $VERSION     = '0.28';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -420,6 +420,9 @@ my ($do_apply,$job)=@_;
 			if (($o{'no-assistant'} ? 1 : 0) != ($saved->{no_assistant} ? 1 : 0));
 	}
 	my $ih = ($o{save}) ? input_hash($d) : undef;		# before validate_state, as in apply --plan
+	# The ENTRADA for the queue, as it is now: validating it can change how it is written, and
+	# run-job compares its fingerprint with the one of the saved plan (0054)
+	my $d0 = deep_copy($d);
 	my ($by_kind,$err,$der)=validate_state($d);
 	if (@$err) { output({ errors=>$err, derived=>$der, actions=>[], warnings=>[], unchanged=>0 }, $origin, 'validate'); $LAST_MSG='ERROR: la entrada tiene errores'; return 1; }
 	# apply --plan: the lock is taken before computing the plan (step 5). Queued (without
@@ -463,7 +466,7 @@ my ($do_apply,$job)=@_;
 	usage("apply: falta --confirm; no se ha aplicado nada") if (! $o{confirm});
 
 	# Without --sync, apply leaves it in the queue of actionsd (PROY 5.2)
-	return enqueue($ctx,$plan,$d,$origin) if ((! $o{sync}) && (! $job));
+	return enqueue($ctx,$plan,$d0,$origin) if ((! $o{sync}) && (! $job));
 
 	($state_dir,$lock) = apply_lock($job ? 3600 : 0) if (! $lock);
 	# apply --plan: the plan is used once; it is removed before writing (step 7)
