@@ -5,7 +5,9 @@
 #	(decisions of 5-dic-2026; cnm-docs, PROY-CNM-cnm-control-Diseno §3.14, D1 to D8).
 #
 #	{ "kind": "monitor",
-#	  "subtype": "xagt_004018",                        SNMP cfg 1, 2 or 3; xagent cfg=1 and iptab=1
+#	  "subtype": "xagt_004018",                        SNMP cfg 1, 2 or 3; xagent cfg=1 and iptab=1;
+#	                                                   or its description, also of a copy made in
+#	                                                   the same state (metric-def, M3)
 #	  "cause": "DNS lento",                            what the alert says; with the subtype, the
 #	                                                   identity of the monitor (D2)
 #	  "expr": { "red": "v1>3", "orange": "v1>1" },     one condition per severity (D1)
@@ -38,7 +40,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Monitor;
-$VERSION='0.2';
+$VERSION='0.3';
 use strict;
 use Digest::MD5 qw(md5_hex);
 use CNMControl::Kind::Metric;
@@ -187,7 +189,7 @@ sub validate {
 my ($c,$r)=@_;
 	foreach my $k (keys %$r) { return (undef,"clave desconocida '$k'") if (! $KEYS{$k}); }
 	return (undef,'falta "subtype"') if ((! defined $r->{subtype}) || ref($r->{subtype}) || ($r->{subtype} eq ''));
-	return (undef,"subtipo no valido '$r->{subtype}'") if ($r->{subtype} !~ /^[\w\-]{1,50}$/);
+	return (undef,"subtipo no valido '$r->{subtype}'") if ((length($r->{subtype}) > 255) || ($r->{subtype} =~ /[\x00-\x1f]/) || ($r->{subtype} =~ /^\s|\s$/));
 	return (undef,'falta "cause"') if ((! defined $r->{cause}) || ref($r->{cause}) || (ncause($r->{cause}) eq ''));
 	(my $cause = $r->{cause}) =~ s/^\s+|\s+$//g;
 	return (undef,'cause de mas de 255 caracteres') if (length($cause) > 255);
@@ -227,9 +229,15 @@ sub read {
 my ($c,$ctx,$rs)=@_;
 	my $dbh=$ctx->{dbh};
 	my $cat = CNMControl::Kind::Metric->catalog($ctx);
+	# The subtype as written: an identifier or a description (M3), from the text written every time
+	foreach my $r (@$rs) {
+		$r->{_sub0} = $r->{subtype} if (! defined $r->{_sub0});
+		my ($s,$e) = CNMControl::Kind::MetricDef::resolve_subtype($ctx, $r->{_sub0});
+		if ($e) { $r->{_suberr}=$e; $r->{subtype}=$r->{_sub0}; } else { delete $r->{_suberr}; $r->{subtype}=$s; }
+	}
 	my %subs = map { $_->{subtype}=>1 } @$rs; my @s = sort keys %subs;
 	# What the console copies from the subtype, and its documentation
-	my %info=();
+	my %info = %{ $ctx->{mdef_info} || {} };		# the copies of this state (metric-def)
 	my @ss = grep { $cat->{$_} && ($cat->{$_}{type} eq 'snmp') } @s;
 	my @sx = grep { $cat->{$_} && ($cat->{$_}{type} eq 'xagent') } @s;
 	$info{$_->{subtype}}=$_ foreach (@{ @ss ? $dbh->selectall_arrayref("SELECT subtype,class,apptype,items,descr,custom FROM cfg_monitor_snmp WHERE subtype IN ("._in(scalar @ss).")", { Slice=>{} }, @ss) : [] });
@@ -262,6 +270,7 @@ sub diff {
 my ($c,$r,$cur,$ctx)=@_;
 my (@acc,@err,@warn);
 	my $cat = $cur->{cat}; my $sub = $r->{subtype};
+	return ([], [ $r->{_suberr} ], []) if ($r->{_suberr});
 	if (! $cat) { push @err, "subtipo '$sub' no existe en el repositorio (cnm-control list subtypes)"; }
 	elsif ($cat->{type} eq 'latency') { push @err, "monitores de latencia: no (es un camino obsoleto); solo SNMP y xagent"; }
 	elsif ($cat->{type} eq 'snmp') { push @err, "subtipo SNMP que no se provisiona (cfg=$cat->{cfg})" if (($cat->{cfg} != 1) && ($cat->{cfg} != 2) && ($cat->{cfg} != 3)); }

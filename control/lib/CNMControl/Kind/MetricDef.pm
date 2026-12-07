@@ -2,8 +2,8 @@
 # File: (CNMControl::Kind::MetricDef.pm)
 # Description:
 #	Kind "metric-def": a metric of one's own made from one installed (decisions of 6-dic-2026;
-#	cnm-docs, PROY-CNM-cnm-control-Diseno §3.15, M1 to M8). This version: latency (a metric
-#	configured from a base metric); xagent comes in the next one.
+#	cnm-docs, PROY-CNM-cnm-control-Diseno §3.15, M1 to M8): latency (a metric configured from a
+#	base metric) and xagent (a copy of a subtype with its params; below, after latency).
 #
 #	{ "kind": "metric-def", "type": "latency",
 #	  "from": "mon_tcp",                       the base (cfg_monitor, cfg=0; not mon_snmp nor
@@ -31,12 +31,40 @@
 #	diff() leaves in $ctx->{mdef_plan} the identifier of each description, and the new ones
 #	in the catalog of subtypes, so that a metric of the same state can name it by its
 #	identifier or by its description (M3, resolve_subtype, used by CNMControl::Kind::Metric).
+#
+#	xagent (X4 to X6, 6-dic-2026):
+#	{ "kind": "metric-def", "type": "xagent",
+#	  "from": "xagt_004200",                   the subtype copied (cfg=1); its script
+#	  "description": "Ficheros en /data",
+#	  "params": { "-d": "/data", "-v": true, "-p": "$sec.vmware.pwd" } }
+#	A param is named by its prefix, case sensitive as the scripts; a param without prefix, by
+#	its description (cfg_script_param.descr). Internally, by its hparam (unique, the link of
+#	cfg_monitor_param with cfg_script_param: custom_pro onm/sql/mod_Configure.sql:1760-1767).
+#	The params given are used: a text, with that value; true, without value. The ones not given
+#	are not used (enable 0), except the IP of the device (param_type 2): always used, and the
+#	engine puts the IP (crawler/bin/Crawler/Xagent.pm:1624). A secret (param_type 1): only a
+#	variable $sec.<type>.user|pwd (X5); the plan shows the old ones that are not variables as
+#	****. A value cannot have ';', '[' nor ']': the engine reads [prefix;descr;value;type]
+#	(Xagent.pm:1587). Without an IP param the copy cannot be associated to a device: an error.
+#	Identity (M2, C): the copies (custom=1) of the same script with that description; if none
+#	has it, the one with those params (the same text of cfg_monitor_agent.params), and its
+#	description changes. A new one is custom_<md5(from + params)[0:8]> (the console uses rand:
+#	mod_proxy_layout.php:383), then md5(... + "\0" + n) if taken.
+#	As the console: the row copied from the origin (cnm_cfg_proxy_duplicate_metric1,
+#	mod_Configure.sql:1649) with custom 1 and its own description, params, nparams and iptab
+#	(mod_proxy_detalle.php:398-415); a row of cfg_monitor_param per param of the script; the
+#	documentation of the origin copied (duplicate_tip, :552) and its own (agent, Descripcion:
+#	mod_proxy_detalle.php:509-549). The monitors of the origin are not copied (X6). A change of
+#	its params: the crawlers' data of the devices that use it (workset): the engine takes the
+#	params from there (Crawler/Store.pm:5294-5300; Crawler/Xagent.pm:370).
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::MetricDef;
-$VERSION='0.1';
+$VERSION='0.3';
 use strict;
 use Digest::MD5 qw(md5_hex);
+use JSON ();
+use CNMControl::Engine;
 use CNMControl::Kind::Metric;
 
 my %KEYS = map { $_=>1 } qw(kind type from description params severity apptype);
@@ -54,7 +82,6 @@ sub validate {
 my ($c,$r)=@_;
 	foreach my $k (keys %$r) { return (undef,"clave desconocida '$k'") if (! $KEYS{$k}); }
 	return (undef,'type: "latency" o "xagent"') if ((! defined $r->{type}) || ref($r->{type}) || ($r->{type} !~ /^(latency|xagent)$/));
-	return (undef,'las copias de xagent llegan en el parche siguiente') if ($r->{type} eq 'xagent');
 	return (undef,'falta "from"') if ((! defined $r->{from}) || ref($r->{from}) || ($r->{from} eq ''));
 	return (undef,"from no valido '$r->{from}'") if ($r->{from} !~ /^[\w\-]{1,50}$/);
 	return (undef,'falta "description"') if ((! defined $r->{description}) || ref($r->{description}) || (ndesc($r->{description}) eq ''));
@@ -65,14 +92,25 @@ my ($c,$r)=@_;
 	if (defined $r->{params}) {
 		return (undef,'params: un objeto {"nombre": "valor"}') if (ref($r->{params}) ne 'HASH');
 		foreach my $k (sort keys %{$r->{params}}) {
+			my $v = $r->{params}{$k};
+			if ($r->{type} eq 'xagent') {
+				return (undef,"params: nombre no valido '$k'") if ((length($k) > 255) || ($k =~ /[\x00-\x1f;\[\]]/) || ($k =~ /^\s*$/));
+				if (ref($v) && JSON::is_bool($v)) { return (undef,"params.$k: true (sin valor) o un texto") if (! $v); $n{params}{$k}=\1; next; }
+				return (undef,"params.$k: true (sin valor) o un texto") if ((! defined $v) || ref($v));
+				$v = "$v"; $v =~ s/^\s+|\s+$//g;
+				return (undef,"params.$k: no puede llevar ';', '[', ']' ni caracteres de control (el motor lee [prefijo;descr;valor;tipo])") if ($v =~ /[;\[\]\x00-\x1f]/);
+				return (undef,"params.$k de mas de 255 caracteres") if (length($v) > 255);
+				$n{params}{$k}=$v; next;
+			}
 			return (undef,"params: nombre no valido '$k'") if ($k !~ /^[\w\-.]{1,40}$/);
-			my $v = $r->{params}{$k}; $v = '' if (! defined $v);
+			$v = '' if (! defined $v);
 			return (undef,"params.$k tiene que ser texto") if (ref($v));
 			$v = "$v"; $v =~ s/^\s+|\s+$//g;
 			return (undef,"params.$k: no puede llevar '|' ni caracteres de control") if ($v =~ /[|\x00-\x1f]/);
 			$n{params}{$k}=$v;
 		}
 	}
+	return (undef,'severity y apptype: solo en latencia') if (($r->{type} eq 'xagent') && (defined $r->{severity} || defined $r->{apptype}));
 	if (defined $r->{severity}) {
 		return (undef,'severity: 1 a 4') if (ref($r->{severity}) || ($r->{severity} !~ /^[1-4]$/));
 		$n{severity}=$r->{severity}+0;
@@ -102,6 +140,12 @@ sub candidates { my ($base,$params)=@_; return map { "w_$base-".substr(md5_hex($
 sub _in { my $n=shift; return join(',', ('?') x $n); }
 
 sub read {
+my ($c,$ctx,$rs)=@_;
+	my @l = grep { $_->{type} eq 'latency' } @$rs; my @x = grep { $_->{type} eq 'xagent' } @$rs;
+	return { %{ @l ? $c->_read_latency($ctx,\@l) : {} }, %{ @x ? $c->_read_xagent($ctx,\@x) : {} } };
+}
+
+sub _read_latency {
 my ($c,$ctx,$rs)=@_;
 	my $dbh=$ctx->{dbh};
 	CNMControl::Kind::Metric->catalog($ctx);
@@ -152,6 +196,7 @@ sub _ptext { my ($names,$v)=@_; return join(', ', map { "$_=$v->{$_}" } grep { $
 
 sub diff {
 my ($c,$r,$cur,$ctx)=@_;
+	return $c->_diff_xagent($r,$cur,$ctx) if ($r->{type} eq 'xagent');
 my (@acc,@err,@warn);
 	my $base = $cur->{base}; my $from = $r->{from};
 	my $cat = CNMControl::Kind::Metric->catalog($ctx);
@@ -216,7 +261,8 @@ my (@acc,@err,@warn);
 
 # A metric of the state can name it by its description (M3); a new one enters the catalog
 sub _publish {
-my ($ctx,$cat,$id,$descr,$port,$new)=@_;
+my ($ctx,$cat,$id,$descr,$port,$new,$entry)=@_;
+	if ($entry) { push @{$ctx->{mdef_plan}{ndesc($descr)}}, $id; $cat->{$id} ||= $entry if ($new); return; }
 	push @{$ctx->{mdef_plan}{ndesc($descr)}}, $id;
 	$cat->{$id} ||= { type=>'latency', lapse=>300, cfg=>1, descr=>$descr, planned=>1,
 							detectable=>CNMControl::Kind::Metric::_latency_detectable($id,$port) } if ($new);
@@ -247,6 +293,16 @@ my ($ctx,$t)=@_;
 # changed, provisioned again (mode 0, fast=1, 15 per call)
 #----------------------------------------------------------------------------
 sub apply {
+my ($c,$ctx,$acc)=@_;
+	my @l = grep { $_->{type} eq 'latency' } @$acc; my @x = grep { $_->{type} eq 'xagent' } @$acc;
+	my @e = ();
+	push @e, @{ $c->_apply_latency($ctx,\@l) } if (@l);
+	push @e, @{ $c->_apply_xagent($ctx,\@x) } if (@x);
+	delete $ctx->{cache}{subtypes};
+	return \@e;
+}
+
+sub _apply_latency {
 my ($c,$ctx,$acc)=@_;
 	my $dbh=$ctx->{dbh}; my @err=();
 	eval {
@@ -279,6 +335,191 @@ my ($c,$ctx,$acc)=@_;
 	}
 	# The catalog has changed
 	delete $ctx->{cache}{subtypes};
+	return \@err;
+}
+
+
+#####################################################################################################
+# xagent
+#####################################################################################################
+my %SECTYPES = map { $_=>1 } qw(ssh telnet wmi cifs vmware http https api webmon ipmi mssql ldap app1 app2 app3 app4 app5);	# Xagent.pm:1640
+
+sub _xcand { my ($from,$params)=@_; return map { "custom_".substr(md5_hex($_ ? "$from|$params\0$_" : "$from|$params"),0,8) } (0..5); }
+
+# _xdesired($origin,\@sp,\%oldrows,$r) -> (\%by_hparam, $params, $nparams, $iptab, \@errors, \@used)
+#   %by_hparam: hparam => { enable, value }, for every param of the script
+sub _xdesired {
+my ($sp,$old,$r)=@_;
+	my (%want,@e);
+	foreach my $k (sort keys %{$r->{params}}) {
+		my @m = grep { ($_->{prefix} // '') ne '' && $_->{prefix} eq $k } @$sp;					# by prefix, case sensitive
+		@m = grep { (($_->{prefix} // '') eq '') && (($_->{descr} // '') eq $k) } @$sp if (! @m);	# without prefix: by description
+		if (! @m) { push @e, "parametro '$k' desconocido en el script (los suyos: ".join(', ', map { ($_->{prefix} ne '') ? $_->{prefix} : "'$_->{descr}'" } @$sp).")"; next; }
+		if (@m > 1) { push @e, "parametro '$k': lo son ".scalar(@m)." del script (posiciones ".join(', ', map { $_->{position} } @m).")"; next; }
+		my $p = $m[0]; my $v = $r->{params}{$k};
+		if ($p->{param_type} == 2) { push @e, "parametro '$k': es la IP del dispositivo y la pone el motor; no se da" if (! ref $v); next; }
+		if ($p->{param_type} == 1) {
+			if (ref($v) || ($v !~ /^\$sec\.(\w+)\.(user|pwd)$/) || ! $SECTYPES{$1}) { push @e, "parametro '$k': un secreto; solo una variable \$sec.<tipo>.user|pwd (tipos: ".join(', ', sort keys %SECTYPES).")"; next; }
+		}
+		$want{$p->{hparam}} = ref($v) ? '' : $v;
+	}
+	my %h=(); my @parts=(); my $iptab=0;
+	foreach my $p (@$sp) {
+		my $o = $old->{$p->{hparam}};
+		if ($p->{param_type} == 2) { $h{$p->{hparam}} = { enable=>1, value=>'' }; $iptab=1; }
+		elsif (exists $want{$p->{hparam}}) { $h{$p->{hparam}} = { enable=>1, value=>$want{$p->{hparam}} }; }
+		else { $h{$p->{hparam}} = { enable=>0, value=>($o ? ($o->{value} // '') : ($p->{value} // '')) }; }
+		push @parts, "[$p->{prefix};$p->{descr};$h{$p->{hparam}}{value};$p->{param_type}]" if ($h{$p->{hparam}}{enable});
+	}
+	push @e, "el script no tiene ningun parametro que sea la IP del dispositivo (tipo 2): la copia no se asociaria a dispositivos" if ((! @e) && (! $iptab));
+	return (\%h, join(':', @parts), scalar(@parts), $iptab, \@e);
+}
+
+# The params as the plan shows them: a secret that is not a variable, ****
+sub _xshow {
+my ($p,$v)=@_;
+	my $n = ($p->{prefix} ne '') ? $p->{prefix} : "'$p->{descr}'";
+	return "$n=IP" if ($p->{param_type} == 2);
+	$v = '****' if (($p->{param_type} == 1) && ($v ne '') && ($v !~ /^\$sec\./));
+	return ($v eq '') ? $n : "$n=$v";
+}
+
+sub _read_xagent {
+my ($c,$ctx,$rs)=@_;
+	my $dbh=$ctx->{dbh};
+	CNMControl::Kind::Metric->catalog($ctx);
+	my @f = sort keys %{{ map { $_->{from}=>1 } @$rs }};
+	my %orig = map { $_->{subtype}=>$_ } @{ $dbh->selectall_arrayref("SELECT subtype,script,cfg,class,apptype,items,description,lapse FROM cfg_monitor_agent WHERE subtype IN ("._in(scalar @f).")", { Slice=>{} }, @f) };
+	my @sc = sort keys %{{ map { $_->{script}=>1 } grep { defined $_->{script} } values %orig }};
+	my %sp=(); push @{$sp{$_->{script}}}, $_ foreach (@{ @sc ? $dbh->selectall_arrayref("SELECT hparam,script,position,prefix,descr,value,param_type FROM cfg_script_param WHERE script IN ("._in(scalar @sc).") ORDER BY script,position", { Slice=>{} }, @sc) : [] });
+	my %copies=(); push @{$copies{$_->{script}}}, $_ foreach (@{ @sc ? $dbh->selectall_arrayref("SELECT subtype,script,description,params FROM cfg_monitor_agent WHERE custom=1 AND script IN ("._in(scalar @sc).")", { Slice=>{} }, @sc) : [] });
+	my %otip = map { $_->[0]=>1 } @{ $dbh->selectall_arrayref("SELECT DISTINCT id_ref FROM tips WHERE tip_class=1 AND id_ref IN ("._in(scalar @f).")", undef, @f) };
+	# The copies that can be the one of each resource: of its description, or of its params
+	my (%cand,%rel);
+	foreach my $r (@$rs) {
+		my $o = $orig{$r->{from}} or next; my $s = $sp{$o->{script}} || [];
+		my (undef,$ps) = _xdesired($s,{},$r);
+		$rel{$_->{subtype}}=1 foreach (grep { (ndesc($_->{description}) eq ndesc($r->{description})) || ($_->{params} // '') eq $ps } @{$copies{$o->{script}} || []});
+		$cand{$_}=1 foreach (_xcand($r->{from},$ps));
+	}
+	my @rl = sort keys %rel;
+	my %rows=(); $rows{$_->{subtype}}{$_->{hparam}} = $_ foreach (@{ @rl ? $dbh->selectall_arrayref("SELECT id_cfg_monitor_param,hparam,subtype,enable,value FROM cfg_monitor_param WHERE type='xagent' AND subtype IN ("._in(scalar @rl).")", { Slice=>{} }, @rl) : [] });
+	my %use=(); push @{$use{$_->[0]}}, $_->[1] foreach (@{ @rl ? $dbh->selectall_arrayref("SELECT DISTINCT subtype,id_dev FROM metrics WHERE subtype IN ("._in(scalar @rl).")", undef, @rl) : [] });
+	my @ca = sort keys %cand;
+	my %taken = map { $_->[0]=>1 } @{ @ca ? $dbh->selectall_arrayref("SELECT subtype FROM cfg_monitor_agent WHERE subtype IN ("._in(scalar @ca).")", undef, @ca) : [] };
+	my %decl=(); $decl{"$_->{type}|$_->{from}"}{ndesc($_->{description})}=1 foreach (@$rs);
+	my %cur=();
+	foreach my $r (@$rs) {
+		my $o = $orig{$r->{from}};
+		$cur{$c->key($r)} = { orig=>$o, sp=>($o ? ($sp{$o->{script}} || []) : []), copies=>($o ? ($copies{$o->{script}} || []) : []), rows=>\%rows, use=>\%use,
+									 taken=>\%taken, otip=>($otip{$r->{from}} ? 1 : 0), declared=>($decl{"$r->{type}|$r->{from}"} || {}) };
+	}
+	return \%cur;
+}
+
+sub _diff_xagent {
+my ($c,$r,$cur,$ctx)=@_;
+	my $o = $cur->{orig}; my $from = $r->{from};
+	my $cat = CNMControl::Kind::Metric->catalog($ctx);
+	return ([], [ "el subtipo xagent '$from' no existe" ], []) if (! $o);
+	return ([], [ "'$from' tiene instancias (cfg=".($o->{cfg} // '')."): solo se copian los de cfg=1" ], []) if ((! defined $o->{cfg}) || ($o->{cfg} != 1));
+	return ([], [ "el script '".($o->{script} // '')."' de '$from' no existe (cfg_monitor_agent_script)" ], []) if (! ($cat->{$from} && $cat->{$from}{script_ok}));
+	my $sp = $cur->{sp};
+	return ([], [ "el script '$o->{script}' no tiene parametros dados de alta (cfg_script_param)" ], []) if (! @$sp);
+	# Which one (M2): of this description; or, if none has it, of these params
+	my $nd = ndesc($r->{description});
+	my @byd = grep { ndesc($_->{description}) eq $nd } @{$cur->{copies}};
+	my ($row,$byp);
+	return ([], [ scalar(@byd)." copias de $o->{script} con la descripcion '$r->{description}' (".join(', ', sort map { $_->{subtype} } @byd).")" ], []) if (@byd > 1);
+	$row = $byd[0] if (@byd);
+	my $old = $row ? ($cur->{rows}{$row->{subtype}} || {}) : {};
+	my ($want,$params,$np,$iptab,$e) = _xdesired($sp,$old,$r);
+	return ([], $e, []) if (@$e);
+	if (! $row) {
+		my @same = sort { $a->{subtype} cmp $b->{subtype} }
+					  grep { (! $cur->{declared}{ndesc($_->{description})}) && (! $ctx->{mdef_got}{$_->{subtype}}) && (($_->{params} // '') eq $params) } @{$cur->{copies}};
+		return ([], [ scalar(@same)." copias de $o->{script} con esos parametros y ninguna con la descripcion '$r->{description}' (".join(', ', map { "$_->{subtype} '$_->{description}'" } @same)."): cambiarle la descripcion en la consola" ], []) if (@same > 1);
+		if (@same) { $row=$same[0]; $byp=1; $old = $cur->{rows}{$row->{subtype}} || {}; ($want,$params,$np,$iptab,$e) = _xdesired($sp,$old,$r); }
+	}
+	my %byh = map { $_->{hparam}=>$_ } @$sp;
+	my $show = join(', ', map { _xshow($_, $want->{$_->{hparam}}{value}) } grep { $want->{$_->{hparam}}{enable} } @$sp);
+	my $doc = "Metrica añadida por el usuario utilizando el script <strong>$o->{script}</strong> con los parámetros:"
+				.join('', map { my $v = $want->{$_->{hparam}}{value};
+									 "<br><strong>$_->{prefix}</strong> <strong>($_->{descr}) : ".(($_->{param_type} == 2) ? 'SOLAPA_DISPOSITIVOS' : (($_->{param_type} == 1) && ($v ne '') && ($v !~ /^\$sec\./)) ? '****' : $v)."</strong>" }
+							  grep { $want->{$_->{hparam}}{enable} } @$sp);
+	my $ref = "xagent $from '$r->{description}'";
+	my $entry = { type=>'xagent', lapse=>$o->{lapse}, cfg=>1, creds=>[ CNMControl::Kind::Metric::_cred_types($params) ], script=>$o->{script}, script_ok=>1, iptab=>$iptab, descr=>$r->{description}, planned=>1 };
+	my $info = { class=>$o->{class}, apptype=>$o->{apptype}, items=>$o->{items}, descr=>$r->{description}, custom=>1 };
+	if (! $row) {
+		my ($id) = grep { (! $cur->{taken}{$_}) && (! $ctx->{mdef_ids}{$_}) } _xcand($from,$params);
+		return ([], [ "no queda ningun identificador libre" ], []) if (! $id);
+		$ctx->{mdef_ids}{$id}=1; $ctx->{mdef_info}{$id}=$info;
+		_publish($ctx, $cat, $id, $r->{description}, undef, 1, $entry);
+		return ([ { kind=>'metric-def', op=>'create', type=>'xagent', ref=>$ref, id=>$id, from=>$from, script=>$o->{script}, description=>$r->{description},
+						params=>$params, nparams=>$np, iptab=>$iptab, rows=>[ map { { hparam=>$_->{hparam}, %{$want->{$_->{hparam}}} } } @$sp ], doc=>$doc, otip=>$cur->{otip},
+						text=>"$ref: crear $id copiando $from ($show)" } ], [], []);
+	}
+	my $id = $row->{subtype};
+	$ctx->{mdef_got}{$id}=1;
+	_publish($ctx, $cat, $id, $r->{description}, undef, 0, $entry);
+	my %set=(); my @what=();
+	if ($row->{description} ne $r->{description} && ($byp || (ndesc($row->{description}) ne $nd))) {
+		$set{description}=$r->{description}; push @what, "descripcion '$row->{description}' -> '$r->{description}'".($byp ? ' (tiene los mismos parametros)' : '');
+	}
+	my @ch = grep { my $h=$_->{hparam}; my $w=$want->{$h}; my $x=$old->{$h};
+						 (! $x) || ("$x->{enable}" ne "$w->{enable}") || ($w->{enable} && (($x->{value} // '') ne $w->{value})) } @$sp;
+	my $pch = (($row->{params} // '') ne $params) ? 1 : 0;
+	if (@ch || $pch) {
+		$set{params}=$params; $set{nparams}=$np; $set{iptab}=$iptab;
+		push @what, "parametros (".join(', ', map { my $x=$old->{$_->{hparam}};
+			($x && $x->{enable}) ? _xshow($_, $x->{value} // '') : '-' } grep { my $x=$old->{$_->{hparam}}; $x && $x->{enable} } @$sp).") -> ($show)";
+	}
+	return ([],[],[]) if (! %set);
+	my @devs = sort { $a <=> $b } @{ $cur->{use}{$id} || [] };
+	return ([ { kind=>'metric-def', op=>'update', type=>'xagent', ref=>$ref, id=>$id, script=>$o->{script}, set=>\%set,
+					rows=>[ map { { hparam=>$_->{hparam}, %{$want->{$_->{hparam}}}, id=>($old->{$_->{hparam}} ? $old->{$_->{hparam}}{id_cfg_monitor_param} : undef) } } @$sp ],
+					doc=>$doc, workset=>(exists $set{params} ? \@devs : []),
+					text=>"$ref ($id): ".join('; ', @what).(exists $set{params} ? " (se regeneran los datos de los crawlers de ".scalar(@devs)." dispositivos)" : '') } ], [], []);
+}
+
+sub _apply_xagent {
+my ($c,$ctx,$acc)=@_;
+	my $dbh=$ctx->{dbh}; my @err=(); my $now = ($ctx->{now} || time());
+	eval {
+		$dbh->begin_work();
+		foreach my $x (@$acc) {
+			if ($x->{op} eq 'create') {
+				my ($n) = $dbh->selectrow_array("SELECT COUNT(*) FROM cfg_monitor_agent WHERE subtype=?", undef, $x->{id});
+				die "$x->{ref}: la metrica $x->{id} ya existe (creada despues del plan): volver a calcular el plan\n" if ($n);
+				# As cnm_cfg_proxy_duplicate_metric1 (mod_Configure.sql:1649), with its own description, params, nparams and iptab
+				my $rv = $dbh->do("INSERT INTO cfg_monitor_agent (subtype,class,description,items,vlabel,mode,mtype,top_value,module,nparams,params,params_descr,script,severity,info,cfg,custom,itil_type,get_iid,lapse,include,apptype,id_proxy,proxy,proxy_type,tag,esp,iptab)"
+							." SELECT ?,class,?,items,vlabel,mode,mtype,top_value,module,?,?,params_descr,script,severity,info,cfg,1,itil_type,get_iid,lapse,include,apptype,id_proxy,proxy,proxy_type,tag,esp,? FROM cfg_monitor_agent WHERE subtype=?", undef,
+							$x->{id}, $x->{description}, $x->{nparams}, $x->{params}, $x->{iptab}, $x->{from});
+				die "$x->{ref}: el subtipo $x->{from} ya no existe\n" if ((! defined $rv) || ($rv == 0));
+				$dbh->do("INSERT INTO cfg_monitor_param (hparam,script,subtype,type,enable,value) VALUES (?,?,?,'xagent',?,?)", undef, $_->{hparam}, $x->{script}, $x->{id}, $_->{enable}, $_->{value}) foreach (@{$x->{rows}});
+				# The documentation of the origin (duplicate_tip, mod_Configure.sql:552)
+				$dbh->do("INSERT INTO tips (descr,id_ref,tip_type,date,name,tip_class) SELECT descr,?,tip_type,?,name,tip_class FROM tips WHERE id_ref=? AND tip_class=1", undef, $x->{id}, $now, $x->{from}) if ($x->{otip});
+			}
+			else {
+				my @c = sort keys %{$x->{set}};
+				$dbh->do("UPDATE cfg_monitor_agent SET ".join(',', map { "$_=?" } @c)." WHERE subtype=?", undef, (map { $x->{set}{$_} } @c), $x->{id});
+				foreach my $p (@{$x->{rows}}) {
+					if (defined $p->{id}) { $dbh->do("UPDATE cfg_monitor_param SET enable=?,value=? WHERE id_cfg_monitor_param=?", undef, $p->{enable}, $p->{value}, $p->{id}); }
+					else { $dbh->do("INSERT INTO cfg_monitor_param (hparam,script,subtype,type,enable,value) VALUES (?,?,?,'xagent',?,?)", undef, $p->{hparam}, $x->{script}, $x->{id}, $p->{enable}, $p->{value}); }
+				}
+			}
+			# Its own documentation (mod_proxy_detalle.php:509-549)
+			# The name, bound as a value: written in the text of the query, its accent was lost
+			# (measured in cnm-11-8-test, 7-dic-2026: 'Descripcion'), and the console would
+			# write a second row instead of this one
+			$dbh->do("INSERT INTO tips (descr,id_ref,tip_type,date,name,tip_class) VALUES (?,?,'agent',?,?,1) ON DUPLICATE KEY UPDATE descr=VALUES(descr),date=VALUES(date)", undef, $x->{doc}, $x->{id}, $now, 'Descripción');
+		}
+		$dbh->commit();
+	};
+	if ($@) { my $e=$@; chomp $e; eval { $dbh->rollback(); }; return [ "metricas propias (deshecho): $e" ]; }
+	my %d = map { $_=>1 } map { @{$_->{workset} || []} } @$acc;
+	my ($we,$wcmd) = CNMControl::Engine::workset($ctx, [ sort { $a <=> $b } keys %d ]);
+	push @err, "parametros cambiados, pero no se han regenerado los datos de los crawlers ($we). Ejecutar: $wcmd" if ($we);
 	return \@err;
 }
 

@@ -31,12 +31,23 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	if    ($q =~ /^SELECT id_profile,profile_name FROM profiles_snmpv3$/) { @r = map { [ $_, $t->{v3}{$_} ] } sort keys %{$t->{v3}||{}}; }
 	elsif ($q =~ /^SELECT monitor,lapse,cfg,port,description FROM cfg_monitor$/)   { @r = map { my $v=$t->{cfg_monitor}{$_}; ref($v) ? [$_, $v->{lapse}, $v->{cfg}, $v->{port}, $v->{description}] : [$_, $v, 1, 0, undef] } keys %{$t->{cfg_monitor}}; }
 	elsif ($q =~ /^SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp$/) { @r = map { [ $_, @{$t->{cfg_snmp}{$_}} ] } keys %{$t->{cfg_snmp}||{}}; }
-	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script,a\.iptab FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script$/) {
-		@r = map { my $a=$t->{cfg_agent}{$_}; [ $_, $a->{lapse}, $a->{cfg}, $a->{params}, $a->{script}, ($a->{no_script} ? undef : $a->{script}), (exists $a->{iptab} ? $a->{iptab} : 1) ] } keys %{$t->{cfg_agent}||{}}; }
+	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script,a\.iptab,a\.description FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script$/) {
+		@r = map { my $a=$t->{cfg_agent}{$_}; [ $_, $a->{lapse}, $a->{cfg}, $a->{params}, $a->{script}, ($a->{no_script} ? undef : $a->{script}), (exists $a->{iptab} ? $a->{iptab} : 1), $a->{description} ] } keys %{$t->{cfg_agent}||{}}; }
 	elsif ($q =~ /^SELECT DISTINCT b\.id_dev,c\.type FROM device2credential b JOIN credentials c ON c\.id_credential=b\.id_credential WHERE b\.id_dev IN/) {
 		my %i=map{$_=>1}@b; push @{$t->{cred_reads}}, $q; @r = map { my $d=$_; map { [ $d, $_ ] } @{$t->{creds}{$d}} } grep { $i{$_} } keys %{$t->{creds}||{}}; }
 	elsif ($q =~ /^SELECT id_dev,version FROM devices WHERE id_dev IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{id_dev}, $_->{version} ] } grep { $i{$_->{id_dev}} } @{$t->{devices}}; }
 	elsif ($q =~ /^SELECT monitor,mname FROM alert_type WHERE monitor IN/) { my %i=map{$_=>1}@b; @r = map { [ $_->{monitor}, $_->{mname} ] } grep { $i{$_->{monitor}} } FakeDBH::_at($t); }
+	# Copies of xagent (0051): cfg_agent as hashes; sparams, cfg_script_param per script; mparam, cfg_monitor_param
+	elsif ($q =~ /^SELECT subtype,script,cfg,class,apptype,items,description,lapse FROM cfg_monitor_agent WHERE subtype IN/) { my %i=map{$_=>1}@b;
+		@r = map { my $a=$t->{cfg_agent}{$_}; +{ subtype=>$_, map { $_=>$a->{$_} } qw(script cfg class apptype items description lapse) } } grep { $i{$_} } sort keys %{$t->{cfg_agent}||{}}; }
+	elsif ($q =~ /^SELECT hparam,script,position,prefix,descr,value,param_type FROM cfg_script_param WHERE script IN/) { my %i=map{$_=>1}@b;
+		@r = map { my $sc=$_; map { +{ %$_, script=>$sc } } sort { $a->{position} <=> $b->{position} } @{$t->{sparams}{$sc}} } grep { $i{$_} } sort keys %{$t->{sparams}||{}}; }
+	elsif ($q =~ /^SELECT subtype,script,description,params FROM cfg_monitor_agent WHERE custom=1 AND script IN/) { my %i=map{$_=>1}@b;
+		@r = map { my $a=$t->{cfg_agent}{$_}; +{ subtype=>$_, map { $_=>$a->{$_} } qw(script description params) } } grep { my $a=$t->{cfg_agent}{$_}; (($a->{custom}//0)==1) && $i{$a->{script}//''} } sort keys %{$t->{cfg_agent}||{}}; }
+	elsif ($q =~ /^SELECT DISTINCT id_ref FROM tips WHERE tip_class=1 AND id_ref IN/) { my %i=map{$_=>1}@b; @r = map { [ $_ ] } grep { $i{$_} } sort keys %{$t->{otips}||{}}; }
+	elsif ($q =~ /^SELECT id_cfg_monitor_param,hparam,subtype,enable,value FROM cfg_monitor_param WHERE type='xagent' AND subtype IN/) { my %i=map{$_=>1}@b; @r = map { +{ %$_ } } grep { $i{$_->{subtype}} } @{$t->{mparam}||[]}; }
+	elsif ($q =~ /^SELECT DISTINCT subtype,id_dev FROM metrics WHERE subtype IN/) { my %i=map{$_=>1}@b; my %u=(); $u{"$_->{name}|$_->{id_dev}"}=[ $_->{name}, $_->{id_dev} ] foreach (grep { $i{$_->{name}} } @{$t->{metrics}||[]}); @r = map { $u{$_} } sort keys %u; }
+	elsif ($q =~ /^SELECT subtype FROM cfg_monitor_agent WHERE subtype IN/) { my %i=map{$_=>1}@b; @r = map { [ $_ ] } grep { $i{$_} } sort keys %{$t->{cfg_agent}||{}}; }
 	# Own metrics (0050): cfg_monitor as hashes; ltips, the documentation of latency
 	elsif ($q =~ /^SELECT monitor,params,items,mtype,vlabel,module,itil_type,top_value,mode,severity,apptype,cfg FROM cfg_monitor WHERE monitor IN/) { my %i=map{$_=>1}@b;
 		@r = map { my $v=$t->{cfg_monitor}{$_}; +{ monitor=>$_, (ref($v) ? %$v : (cfg=>1)) } } grep { $i{$_} } sort keys %{$t->{cfg_monitor}}; }
@@ -136,6 +147,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 	return ($t->{last_id}) if ($q =~ /LAST_INSERT_ID/);
 	return (scalar(grep { $_->{monitor} eq $b[0] } FakeDBH::_at($t))) if ($q =~ /^SELECT COUNT\(\*\) FROM alert_type WHERE monitor=\?$/);
 	return (exists $t->{cfg_monitor}{$b[0]} ? 1 : 0) if ($q =~ /^SELECT COUNT\(\*\) FROM cfg_monitor WHERE monitor=\?$/);
+	return (exists $t->{cfg_agent}{$b[0]} ? 1 : 0) if ($q =~ /^SELECT COUNT\(\*\) FROM cfg_monitor_agent WHERE subtype=\?$/);
 	if ($q =~ /^SELECT p\.profile_name FROM devices d JOIN profiles_snmpv3 p ON p\.id_profile=d\.community WHERE d\.id_dev=\?$/) {
 		my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}}; my $n=($t->{v3}||{})->{$d->{community}}; return defined $n ? ($n) : (); }
 	return (scalar(grep { $_->{ip} eq $b[0] } @{$t->{devices}})) if ($q =~ /^SELECT COUNT\(\*\) FROM devices WHERE ip=\?$/);
@@ -152,7 +164,16 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 sub do {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	die "simulated failure" if ($t->{fail_do} && $q =~ /$t->{fail_do}/);
-	if ($q =~ /^INSERT INTO cfg_monitor \(monitor,description,port,subtype,params,severity,items,mtype,vlabel,module,top_value,mode,cfg,custom,itil_type,lapse,include,apptype\) VALUES \(\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,1,1,\?,300,0,\?\)$/) {
+	if ($q =~ /^INSERT INTO cfg_monitor_agent \(subtype,class,description,items,vlabel,mode,mtype,top_value,module,nparams,params,params_descr,script,severity,info,cfg,custom,itil_type,get_iid,lapse,include,apptype,id_proxy,proxy,proxy_type,tag,esp,iptab\) SELECT \?,class,\?,items,vlabel,mode,mtype,top_value,module,\?,\?,params_descr,script,severity,info,cfg,1,itil_type,get_iid,lapse,include,apptype,id_proxy,proxy,proxy_type,tag,esp,\? FROM cfg_monitor_agent WHERE subtype=\?$/) {
+		my $o = $t->{cfg_agent}{$b[5]}; return '0E0' if (! $o); die "Duplicate entry '$b[0]'" if (exists $t->{cfg_agent}{$b[0]});
+		$t->{cfg_agent}{$b[0]} = { %$o, description=>$b[1], nparams=>$b[2], params=>$b[3], iptab=>$b[4], custom=>1 }; return 1; }
+	elsif ($q =~ /^UPDATE cfg_monitor_agent SET (.+) WHERE subtype=\?$/) { my @c = map { s/=\?//r } split(/,/,$1); my $id=pop @b; @{$t->{cfg_agent}{$id}}{@c}=@b; }
+	elsif ($q =~ /^INSERT INTO cfg_monitor_param \(hparam,script,subtype,type,enable,value\) VALUES \(\?,\?,\?,'xagent',\?,\?\)$/) {
+		push @{$t->{mparam}}, { id_cfg_monitor_param=>++$t->{seq_mp}, hparam=>$b[0], script=>$b[1], subtype=>$b[2], enable=>$b[3], value=>$b[4] }; }
+	elsif ($q =~ /^UPDATE cfg_monitor_param SET enable=\?,value=\? WHERE id_cfg_monitor_param=\?$/) { my ($m)=grep { $_->{id_cfg_monitor_param}==$b[2] } @{$t->{mparam}}; @$m{qw(enable value)}=@b[0,1]; }
+	elsif ($q =~ /^INSERT INTO tips \(descr,id_ref,tip_type,date,name,tip_class\) SELECT descr,\?,tip_type,\?,name,tip_class FROM tips WHERE id_ref=\? AND tip_class=1$/) { $t->{tipdup}{$b[0]}=$b[2]; }
+	elsif ($q =~ /^INSERT INTO tips \(descr,id_ref,tip_type,date,name,tip_class\) VALUES \(\?,\?,'agent',\?,\?,1\) ON DUPLICATE KEY UPDATE/) { $t->{atips}{$b[1]}=$b[0]; $t->{atipname}{$b[1]}=$b[3]; }
+	elsif ($q =~ /^INSERT INTO cfg_monitor \(monitor,description,port,subtype,params,severity,items,mtype,vlabel,module,top_value,mode,cfg,custom,itil_type,lapse,include,apptype\) VALUES \(\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,1,1,\?,300,0,\?\)$/) {
 		die "Duplicate entry '$b[0]'" if (exists $t->{cfg_monitor}{$b[0]});
 		my %v; @v{qw(description port subtype params severity items mtype vlabel module top_value mode itil_type apptype)} = @b[1..13];
 		$t->{cfg_monitor}{$b[0]} = { %v, cfg=>1, custom=>1, lapse=>300, include=>0 }; }
@@ -1596,8 +1617,6 @@ foreach my $x ([ { params=>{ puerto=>'1' } }, qr/parametro 'puerto' desconocido 
 }
 my (undef,$ve) = validate_state({ version=>1, resources=>[ $def->(params=>{ port=>'80|x' }) ] });
 like(join(' ',@$ve), qr/params\.port: no puede llevar '\|'/, "un '|' en un valor: rechazado");
-(undef,$ve) = validate_state({ version=>1, resources=>[ $def->(type=>'xagent') ] });
-like(join(' ',@$ve), qr/las copias de xagent llegan en el parche siguiente/, 'xagent: todavia no');
 # A description of two subtypes: the metric that names it, an error
 $ta->{cfg_monitor}{'w_mon_dns-x'} = { lapse=>300, cfg=>1, custom=>1, subtype=>'mon_dns', description=>'TCP 8080 APP', params=>'rr=a|port=53' };
 my ($bm) = validate_state({ version=>1, resources=>[ { kind=>'metric', device=>'tda-00.local', subtype=>'TCP 8080 app' } ] });
@@ -1619,6 +1638,112 @@ $tg->{cfg_monitor}{$id9090} = { cfg=>1, custom=>1, subtype=>'mon_tcp', descripti
 ($cg) = ctx($tg); my $eg = apply_plan($cg,$pg);
 like(join(' ',@$eg), qr/la metrica \Q$id9090\E ya existe \(creada despues del plan\)/, 'apply: el identificador ya existe: error');
 ok(! exists $tg->{cfg_monitor}{$id8080} && ! %{$tg->{ltipsw}||{}}, '... y no se escribe nada (deshecho), tampoco la primera');
+}
+
+#--- 0051: own metrics, copies of xagent (PROY-CNM-cnm-control-Diseno §3.15, X4 to X6) -------
+{
+sub xdbase { my $t=abase();
+	$t->{cfg_agent}{xagt_vm}   = { lapse=>300, cfg=>1, script=>'vm.pl', params=>'[-n;IP;;2]:[-P;Port;443;0]', class=>'proxy-linux', apptype=>'VM', items=>'Lat|Err', description=>'VMware rendimiento', custom=>0 };
+	$t->{cfg_agent}{xagt_cert} = { lapse=>300, cfg=>1, script=>'cert.pl', params=>'[;IP;;2]', class=>'proxy-linux', apptype=>'SSL', items=>'Dias', description=>'Certificado', custom=>0 };
+	$t->{cfg_agent}{xagt_inst} = { lapse=>300, cfg=>2, script=>'vm.pl', params=>'', description=>'Con instancias', custom=>0 };
+	$t->{cfg_agent}{xagt_noip} = { lapse=>300, cfg=>1, script=>'noip.pl', params=>'', description=>'Sin IP', custom=>0 };
+	$t->{sparams}{'vm.pl'} = [ { hparam=>'h0', position=>0, prefix=>'-n', descr=>'IP', value=>'', param_type=>2 }, { hparam=>'h1', position=>1, prefix=>'-u', descr=>'User', value=>'', param_type=>0 },
+										{ hparam=>'h2', position=>2, prefix=>'-p', descr=>'Clave', value=>'', param_type=>1 }, { hparam=>'h3', position=>3, prefix=>'-P', descr=>'Port', value=>'443', param_type=>0 },
+										{ hparam=>'h4', position=>4, prefix=>'-v', descr=>'Verboso', value=>'', param_type=>0 } ];
+	$t->{sparams}{'cert.pl'} = [ { hparam=>'c0', position=>0, prefix=>'', descr=>'IP', value=>'', param_type=>2 }, { hparam=>'c1', position=>1, prefix=>'', descr=>'Puerto', value=>'443', param_type=>0 } ];
+	$t->{sparams}{'noip.pl'} = [ { hparam=>'n0', position=>0, prefix=>'-d', descr=>'Dir', value=>'', param_type=>0 } ];
+	$t->{otips}{xagt_vm}=1; $t->{creds} = { 12=>['ssh','vmware'] };
+	return $t; }
+my $errs = sub { join(' | ', map { ref($_) ? $_->{text} : $_ } @{$_[0]{errors}}) };
+my $J = JSON->new->canonical(1);
+my $vm = sub { return { kind=>'metric-def', type=>'xagent', from=>'xagt_vm', description=>'vCenter rendimiento',
+								params=>{ '-u'=>'$sec.vmware.user', '-p'=>'$sec.vmware.pwd', '-P'=>'8443', '-v'=>JSON::true }, @_ } };
+my $p1 = '[-n;IP;;2]:[-u;User;$sec.vmware.user;0]:[-p;Clave;$sec.vmware.pwd;1]:[-P;Port;8443;0]:[-v;Verboso;;0]';
+my $id1 = 'custom_'.substr(Digest::MD5::md5_hex("xagt_vm|$p1"),0,8);
+
+# a) The point: the copy, the metric of a device and a monitor of it, all by its description, in one state
+my $ta = xdbase(); my ($ca,$pa_) = ctx($ta);
+my ($ba,$ea) = validate_state({ version=>1, resources=>[ $vm->(),
+	{ kind=>'metric', device=>'tda-00.local', subtype=>'vCenter rendimiento', watch=>'Latencia alta' },
+	{ kind=>'monitor', subtype=>'vCenter rendimiento', cause=>'Latencia alta', expr=>{ red=>'v1>100' } } ] });
+is(scalar(@$ea), 0, 'copia, metrica y monitor: estado valido') or diag(join("\n",@$ea));
+my $pa = make_plan($ca,$ba);
+is($errs->($pa), '', '... plan sin errores');
+is(join(' | ', map { "$_->{kind}.$_->{op}" } @{$pa->{actions}}), 'metric-def.create | monitor.create | metric.provision | metric.watch', '... la copia, el monitor y la metrica, en ese orden');
+is($pa->{actions}[0]{text}, "xagent xagt_vm 'vCenter rendimiento': crear $id1 copiando xagt_vm (-n=IP, -u=\$sec.vmware.user, -p=\$sec.vmware.pwd, -P=8443, -v)", '... crear: los parametros por su prefijo, la IP siempre, -v sin valor');
+is($pa->{actions}[1]{subtype}.'|'.$pa->{actions}[2]{subtype}, "$id1|$id1", '... el monitor y la metrica, del subtipo nuevo');
+my ($c2) = ctx($ta); is($J->encode(make_plan($c2,$ba)->{actions}), $J->encode($pa->{actions}), '... el mismo plan otra vez');
+($ca,$pa_) = ctx($ta);
+my $e = apply_plan($ca,$pa);
+is(scalar(@$e), 0, 'apply sin errores') or diag(join("\n",@$e));
+my $row = $ta->{cfg_agent}{$id1};
+is(join(',', map { "$_=".($row->{$_}//'') } qw(description params nparams iptab custom cfg script class apptype items)),
+	"description=vCenter rendimiento,params=$p1,nparams=5,iptab=1,custom=1,cfg=1,script=vm.pl,class=proxy-linux,apptype=VM,items=Lat|Err", '... la copia: lo del origen, y su descripcion y parametros');
+is(join(' ', map { "$_->{hparam}:$_->{enable}:$_->{value}" } grep { $_->{subtype} eq $id1 } @{$ta->{mparam}}), 'h0:1: h1:1:$sec.vmware.user h2:1:$sec.vmware.pwd h3:1:8443 h4:1:', '... cfg_monitor_param: una fila por parametro del script');
+is($ta->{tipdup}{$id1}, 'xagt_vm', '... la documentacion del origen, copiada');
+is(unpack('H*', $ta->{atipname}{$id1}), unpack('H*', "Descripci\xc3\xb3n"), '... la suya, con el nombre de la consola: Descripcion con tilde, en UTF-8 (C3B3)');
+like($ta->{atips}{$id1}, qr/^Metrica añadida por el usuario utilizando el script <strong>vm\.pl<\/strong> con los parámetros:<br><strong>-n<\/strong> <strong>\(IP\) : SOLAPA_DISPOSITIVOS<\/strong>.*\(Clave\) : \$sec\.vmware\.pwd/, '... y la suya, como la consola');
+is(scalar(grep { $_->{mname} eq $id1 } @{$ta->{at}||[]}), 1, '... el monitor, del subtipo nuevo (los del origen no se copian)');
+is(join(',', map { "$_->{class}/$_->{apptype}" } grep { $_->{mname} eq $id1 } @{$ta->{at}||[]}), 'proxy-linux/VM', '... con class y apptype de la copia, que aun no existia en el plan');
+my ($cr) = ctx($ta); my $pr = make_plan($cr,$ba);
+is(scalar(@{$pr->{actions}}).'/'.scalar(@{$pr->{errors}}), '0/0', '... y el plan repetido: sin cambios') or diag(join("\n", map { $_->{text} } @{$pr->{actions}}), $errs->($pr));
+
+# b) Change its params: by its description; the ones not given are not used; workset of its devices
+push @{$ta->{metrics}}, { id_metric=>950, id_dev=>12, name=>$id1, status=>'0' } if (! grep { $_->{name} eq $id1 } @{$ta->{metrics}});
+my ($bb) = validate_state({ version=>1, resources=>[ $vm->(params=>{ '-u'=>'$sec.vmware.user', '-p'=>'$sec.vmware.pwd', '-P'=>'9443' }) ] });
+my ($cb) = ctx($ta); my $pb = make_plan($cb,$bb);
+is(join(' | ', map { $_->{text} } @{$pb->{actions}}),
+	"xagent xagt_vm 'vCenter rendimiento' ($id1): parametros (-n=IP, -u=\$sec.vmware.user, -p=\$sec.vmware.pwd, -P=8443, -v) -> (-n=IP, -u=\$sec.vmware.user, -p=\$sec.vmware.pwd, -P=9443) (se regeneran los datos de los crawlers de 1 dispositivos)",
+	'cambiar los parametros: -P cambia y -v, que no se da, deja de usarse');
+@{$ta->{ws}}=(); ($cb) = ctx($ta); is(scalar(@{apply_plan($cb,$pb)}), 0, '... apply sin errores');
+is($row->{params}.'|'.$row->{nparams}, '[-n;IP;;2]:[-u;User;$sec.vmware.user;0]:[-p;Clave;$sec.vmware.pwd;1]:[-P;Port;9443;0]|4', '... params y nparams');
+is(join(' ', map { "$_->{hparam}:$_->{enable}:$_->{value}" } grep { $_->{subtype} eq $id1 } @{$ta->{mparam}}), 'h0:1: h1:1:$sec.vmware.user h2:1:$sec.vmware.pwd h3:1:9443 h4:0:', '... las filas, cambiadas; ninguna nueva');
+like(join(' ',@{$ta->{ws}}), qr/work:12:/, '... y el workset del dispositivo que la usa');
+
+# c) Another description and the same params: its description changes
+my ($bc) = validate_state({ version=>1, resources=>[ $vm->(description=>'vCenter 2', params=>{ '-u'=>'$sec.vmware.user', '-p'=>'$sec.vmware.pwd', '-P'=>'9443' }) ] });
+my ($cc) = ctx($ta);
+is(join(' | ', map { $_->{text} } @{make_plan($cc,$bc)->{actions}}), "xagent xagt_vm 'vCenter 2' ($id1): descripcion 'vCenter rendimiento' -> 'vCenter 2' (tiene los mismos parametros)", 'otra descripcion, los mismos parametros: se le cambia la descripcion');
+
+# d) A script without prefixes: by description
+my ($bd) = validate_state({ version=>1, resources=>[ { kind=>'metric-def', type=>'xagent', from=>'xagt_cert', description=>'Cert 8443', params=>{ 'Puerto'=>'8443' } } ] });
+my ($cd) = ctx($ta); my $pd = make_plan($cd,$bd);
+is($pd->{actions}[0]{params}, '[;IP;;2]:[;Puerto;8443;0]', 'sin prefijo: por su descripcion');
+
+# e) What is not accepted
+foreach my $x ([ { params=>{ '-x'=>'1' } }, qr/parametro '-x' desconocido en el script \(los suyos: -n, -u, -p, -P, -v\)/ ],
+					[ { params=>{ '-p'=>'secreto' } }, qr/parametro '-p': un secreto; solo una variable \$sec/ ],
+					[ { params=>{ '-p'=>'$sec.nada.pwd' } }, qr/parametro '-p': un secreto/ ],
+					[ { params=>{ '-n'=>'10.0.0.9' } }, qr/parametro '-n': es la IP del dispositivo y la pone el motor/ ],
+					[ { from=>'xagt_inst' }, qr/'xagt_inst' tiene instancias \(cfg=2\)/ ],
+					[ { from=>'xagt_noip', params=>{ '-d'=>'/tmp' } }, qr/no tiene ningun parametro que sea la IP del dispositivo/ ],
+					[ { from=>'xagt_nada' }, qr/el subtipo xagent 'xagt_nada' no existe/ ]) {
+	my ($bx,$ex) = validate_state({ version=>1, resources=>[ $vm->(%{$x->[0]}) ] });
+	my ($cx) = ctx($ta); my $px = make_plan($cx,$bx);
+	like($errs->($px).join(' ',@$ex), $x->[1], "no se acepta: $x->[1]");
+	is(scalar(@{$px->{actions}}), 0, '... y sin acciones');
+}
+my (undef,$ve) = validate_state({ version=>1, resources=>[ $vm->(params=>{ '-P'=>'1;2' }) ] });
+like(join(' ',@$ve), qr/params\.-P: no puede llevar ';', '\[', '\]'/, "un ';' en un valor: rechazado");
+(undef,$ve) = validate_state({ version=>1, resources=>[ $vm->(severity=>2) ] });
+like(join(' ',@$ve), qr/severity y apptype: solo en latencia/, 'severity en xagent: rechazado');
+# The secret written in the database is shown as ****
+my $tw = xdbase(); my $pw = '[-n;IP;;2]:[-p;Clave;literal;1]';
+$tw->{cfg_agent}{custom_lit} = { %{$tw->{cfg_agent}{xagt_vm}}, custom=>1, description=>'Literal', params=>$pw };
+$tw->{mparam} = [ { id_cfg_monitor_param=>1, hparam=>'h0', subtype=>'custom_lit', enable=>1, value=>'' }, { id_cfg_monitor_param=>2, hparam=>'h2', subtype=>'custom_lit', enable=>1, value=>'literal' } ];
+my ($bw) = validate_state({ version=>1, resources=>[ $vm->(description=>'Literal', params=>{ '-p'=>'$sec.vmware.pwd' }) ] });
+my ($cw) = ctx($tw); my $tx = join(' ', map { $_->{text} } @{make_plan($cw,$bw)->{actions}});
+like($tx, qr/parametros \(-n=IP, -p=\*\*\*\*\) -> \(-n=IP, -p=\$sec\.vmware\.pwd\)/, 'un secreto escrito en la base: se muestra ****');
+unlike($tx, qr/literal/, '... y nunca su valor');
+
+# f) apply: one created with that identifier since the plan; nothing is written
+my $tg = xdbase(); my ($cg) = ctx($tg);
+my ($bg) = validate_state({ version=>1, resources=>[ { kind=>'metric-def', type=>'xagent', from=>'xagt_cert', description=>'A', params=>{ Puerto=>'1' } }, { kind=>'metric-def', type=>'xagent', from=>'xagt_cert', description=>'B', params=>{ Puerto=>'2' } } ] });
+my $pg = make_plan($cg,$bg);
+$tg->{cfg_agent}{$pg->{actions}[1]{id}} = { custom=>0, script=>'otro' };
+($cg) = ctx($tg); my $eg = apply_plan($cg,$pg);
+like(join(' ',@$eg), qr/ya existe \(creada despues del plan\)/, 'apply: el identificador ya existe: error');
+ok(! exists $tg->{cfg_agent}{$pg->{actions}[0]{id}} && ! @{$tg->{mparam}||[]}, '... y no se escribe nada (deshecho), tampoco la primera');
 }
 
 #--- 0048: export and new profile copy xagent without instances (cfg=1, iptab=1) ------------

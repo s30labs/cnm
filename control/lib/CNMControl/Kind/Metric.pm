@@ -81,7 +81,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.58';
+$VERSION='0.59';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -229,11 +229,11 @@ my ($c,$ctx)=@_;
 	# for ($sec.<type>.user|pwd|port) and whether its script exists (the engine joins both)
 	# iptab: 1 if one of its params is the IP of the device (the console shows the Devices tab
 	# only then: custom_pro onm/mod_proxy_layout.php:83, mod_proxy_detalle.php:405-415)
-	my $q = "SELECT a.subtype,a.lapse,a.cfg,a.params,a.script,s.script,a.iptab FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s.script=a.script";
+	my $q = "SELECT a.subtype,a.lapse,a.cfg,a.params,a.script,s.script,a.iptab,a.description FROM cfg_monitor_agent a LEFT JOIN cfg_monitor_agent_script s ON s.script=a.script";
 	foreach (@{ $dbh->selectall_arrayref($q) }) {
 		my %ct = map { $_=>1 } _cred_types($_->[3]);
 		$cat{$_->[0]} ||= { type=>'xagent', lapse=>$_->[1], cfg=>$_->[2], creds=>[ sort keys %ct ],
-								  script=>$_->[4], script_ok=>((defined $_->[5]) ? 1 : 0), iptab=>$_->[6] };
+								  script=>$_->[4], script_ok=>((defined $_->[5]) ? 1 : 0), iptab=>$_->[6], descr=>$_->[7] };
 	}
 	return $ctx->{cache}{subtypes} = \%cat;
 }

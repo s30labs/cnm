@@ -8,7 +8,7 @@ calcula la diferencia con la base de datos `onm`, la enseña (`plan`) y la aplic
 español, sin tildes.
 
 **Estado:** tipos de recurso (`kind`) `view` (alta, padre, usuarios), `device` (alta y modificación,
-SNMP v1, v2 y v3), `monitor` (alta y cambio de monitores SNMP y xagent) y `metric-def` (métricas de latencia configuradas desde una base) y `metric` (latencia, SNMP
+SNMP v1, v2 y v3), `monitor` (alta y cambio de monitores SNMP y xagent) y `metric-def` (métricas de latencia configuradas desde una base y copias de xagent) y `metric` (latencia, SNMP
 con y sin instancias, y xagent sin instancias: provisión, monitor, `c_label` y asociación a
 vistas estáticas). Auditoría en `qactions`. `export` y `new profile` copian un dispositivo. Plan guardado (`plan --save`, `apply --plan ID`). Cola de `actionsd` (`apply`, `--wait`, `status`; `--sync`). Sin borrados.
 
@@ -261,6 +261,25 @@ nombrarla por su descripción, también en el mismo estado:
   { "kind": "metric-def", "type": "latency", "from": "mon_tcp", "description": "TCP 8080 app",
     "params": { "port": "8080" } },
   { "kind": "metric", "device": "srv-01.local", "subtype": "TCP 8080 app" } ] }
+```
+
+## Métricas propias: copia de xagent
+
+Una copia de un subtipo xagent con `cfg=1`, con sus parámetros. Cada parámetro se nombra por su
+prefijo, distinguiendo mayúsculas (`-p` y `-P` son dos); uno sin prefijo, por su descripción.
+Un texto activa el parámetro con ese valor; `true`, sin valor; los que no se dan no se usan, salvo
+la IP del dispositivo (tipo 2), que se usa siempre y la pone el motor. Un secreto (tipo 1) solo
+admite una variable `$sec.<tipo>.user|pwd`. Se identifica por su descripción o, si ninguna copia
+del mismo script la tiene, por sus parámetros; la nueva es `custom_<md5(origen + parámetros)[0:8]>`.
+Los monitores del origen no se copian: se declaran. Cambiar sus parámetros regenera los datos de
+los crawlers de los dispositivos que la usan:
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "metric-def", "type": "xagent", "from": "xagt_004xxx", "description": "vCenter rendimiento",
+    "params": { "-u": "$sec.vmware.user", "-p": "$sec.vmware.pwd", "-P": "443", "-H": "esx01" } },
+  { "kind": "monitor", "subtype": "vCenter rendimiento", "cause": "Latencia alta", "expr": { "red": "v1>100" } },
+  { "kind": "metric", "device": "vc01.local", "subtype": "vCenter rendimiento", "watch": "Latencia alta" } ] }
 ```
 
 ## Copiar un dispositivo: `export` y `new profile`
