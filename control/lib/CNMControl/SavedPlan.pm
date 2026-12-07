@@ -19,6 +19,7 @@ package CNMControl::SavedPlan;
 use strict;
 use Exporter;
 use JSON;
+use CNMControl::Text qw(json_bytes decode_bytes);
 use Digest::SHA qw(sha256_hex);
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use POSIX qw(strftime);
@@ -76,8 +77,9 @@ my $x=shift;
 # input_hash($state) -> SHA-256 of the masked state, in canonical JSON
 # plan_hash(\@actions,\@warnings) -> SHA-256 of the public actions and the warnings
 #----------------------------------------------------------------------------
-sub input_hash { my $d=shift; return sha256_hex($JSON->encode(masked_state($d))); }
-sub plan_hash  { my ($a,$w)=@_; return sha256_hex($JSON->encode({ actions=>$a, warnings=>($w || []) })); }
+# In UTF-8 bytes (0053): sha256_hex dies with a character over 255 ('€', '–')
+sub input_hash { my $d=shift; return sha256_hex(json_bytes(masked_state($d))); }
+sub plan_hash  { my ($a,$w)=@_; return sha256_hex(json_bytes({ actions=>$a, warnings=>($w || []) })); }
 
 #----------------------------------------------------------------------------
 # new_id($now) -> AAAAMMDD-HHMMSS-xxxxxx (six random hexadecimal characters)
@@ -127,7 +129,7 @@ my ($dir,$rec)=@_;
 	my $ok = sysopen(my $fh, $tmp, O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW, 0600);
 	umask($old);
 	return (undef, "no se puede escribir $tmp: $!") if (! $ok);
-	my $t = JSON->new->canonical(1)->pretty->encode($rec);
+	my $t = json_bytes($rec,1);		# UTF-8 (0053)
 	if ((! print $fh $t) || (! close($fh))) { my $e=$!; unlink($tmp); return (undef, "no se puede escribir $tmp: $e"); }
 	if (! rename($tmp,$f)) { my $e=$!; unlink($tmp); return (undef, "no se puede escribir $f: $e"); }
 	return ($f,'');
@@ -142,9 +144,9 @@ my ($dir,$id)=@_;
 	my $f = "$dir/$id.json";
 	return (undef, "no hay plan $id (cnm-control list plans): se ha aplicado ya, ha caducado o no se ha guardado") if ((! -e $f) && (! -l $f));
 	return (undef, "$f no es un fichero") if ((-l $f) || (! -f $f));
-	open(my $fh,'<',$f) or return (undef, "no se puede leer $f: $!");
+	open(my $fh,'<:raw',$f) or return (undef, "no se puede leer $f: $!");
 	my $t = do { local $/; <$fh> }; close($fh);
-	my $r = eval { JSON->new->decode($t) };
+	my $r = eval { JSON->new->decode(decode_bytes($t)) };		# also a plan written before 0053 (Latin-1)
 	return (undef, "$f: no es un plan guardado (JSON no valido)") if ((! $r) || (ref($r) ne 'HASH'));
 	return (undef, "$f: no es un plan guardado de version ".FORMAT_VERSION)
 		if ((! defined $r->{format}) || ($r->{format} ne FORMAT) || (! defined $r->{version}) || ($r->{version} ne FORMAT_VERSION));

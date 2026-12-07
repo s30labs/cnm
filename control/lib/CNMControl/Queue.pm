@@ -18,6 +18,7 @@ package CNMControl::Queue;
 use strict;
 use Exporter;
 use JSON;
+use CNMControl::Text qw(json_bytes decode_bytes);
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use CNMControl::SavedPlan qw(valid_id);
 use vars qw(@ISA @EXPORT_OK $VERSION);
@@ -85,7 +86,7 @@ my $f=shift;
 sub save_job {
 my ($dir,$j)=@_;
 	return "identificador no valido" if (! valid_id($j->{id}));
-	return _write("$dir/$j->{id}.json", JSON->new->canonical(1)->encode($j), 0);
+	return _write("$dir/$j->{id}.json", json_bytes($j), 0);		# UTF-8 (0053)
 }
 
 sub load_job {
@@ -95,7 +96,7 @@ my ($dir,$id)=@_;
 	my ($t,$e) = _read($f);
 	return (undef, "no hay trabajo $id: se ha ejecutado ya o se ha borrado por antiguo") if ($e eq 'no existe');
 	return (undef, $e) if ($e);
-	my $j = eval { JSON->new->decode($t) };
+	my $j = eval { JSON->new->decode(decode_bytes($t)) };		# also a job written before 0053 (Latin-1)
 	return (undef, "$f: no es un trabajo (JSON no valido)") if ((! $j) || (ref($j) ne 'HASH'));
 	return (undef, "$f: no es un trabajo de version ".FORMAT_VERSION)
 		if ((! defined $j->{format}) || ($j->{format} ne FORMAT) || (! defined $j->{version}) || ($j->{version} ne FORMAT_VERSION));
@@ -123,7 +124,7 @@ sub write_result {
 my ($dir,$id,$rc,$rcstr)=@_;
 	return "identificador no valido" if (! valid_id($id));
 	$rc = 1 if ((! defined $rc) || ($rc !~ /^-?\d+$/));
-	return _write("$dir/$id.result", JSON->new->canonical(1)->encode({ rc=>0+$rc, rcstr=>(defined $rcstr ? "$rcstr" : '') }), 1);
+	return _write("$dir/$id.result", json_bytes({ rc=>0+$rc, rcstr=>(defined $rcstr ? "$rcstr" : '') }), 1);
 }
 
 sub read_result {
@@ -131,7 +132,7 @@ my ($dir,$id)=@_;
 	return () if (! valid_id($id));
 	my ($t,$e) = _read("$dir/$id.result");
 	return () if ($e);
-	my $r = eval { JSON->new->decode($t) };
+	my $r = eval { JSON->new->decode(decode_bytes($t)) };
 	return () if ((ref($r) ne 'HASH') || (! defined $r->{rc}) || ($r->{rc} !~ /^-?\d+$/));
 	return ($r->{rc}, (defined $r->{rcstr} ? $r->{rcstr} : ''));
 }

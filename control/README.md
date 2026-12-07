@@ -41,6 +41,11 @@ JavaScript y Python).
 
 ## Formato
 
+Todo en **UTF-8**: los ficheros que lee (los que no lo están se rechazan, con la línea), los
+que escribe (`export`, `new profile`, la cola, los planes guardados) y la pantalla. Los de la
+cola y los planes guardados escritos antes de 0053 (en Latin-1) se siguen leyendo. El
+`engine.log` de cada ejecución, como lo escribe el motor.
+
 Las claves de los ficheros y los tipos de recurso van en inglés, como en
 `CNM-METRICS`:
 

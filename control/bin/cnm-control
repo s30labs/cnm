@@ -20,6 +20,7 @@ use Fcntl qw(:flock);
 use SupportDir qw(support_dir new_run_dir);
 use CNMControl::Core qw(kinds validate_state make_plan apply_plan plan_text summary blocked);
 use CNMControl::Profile qw(check_profile parse_inventory expand read_file);
+use CNMControl::Text qw(utf8_io raw_io json_text decode_bytes);
 use CNMControl::Kind::Metric;
 use CNMControl::Kind::AlertResponse;
 use CNMControl::Audit qw(audit_row audit_write);
@@ -32,7 +33,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.26';
+my $VERSION     = '0.27';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -172,7 +173,10 @@ $fpth[$#fpth] -h  : Ayuda
   2 uso incorrecto; 3 --wait o status: todavia no ha terminado.
 USAGE
 
-my @ARGS = @ARGV;
+# Text in UTF-8: the screen, and the arguments (a --search or a --device with a 'n~' are bytes
+# of the terminal); CNMControl::Text
+utf8_io();
+my @ARGS = map { decode_bytes($_) } @ARGV;
 my $cmd = shift @ARGS;
 if ((defined $cmd) && ($cmd =~ /^--?h(elp)?$/)) { print $USAGE; exit 0; }
 usage("falta la orden") if (! defined $cmd);
@@ -295,7 +299,7 @@ sub context {
 					return $ip if (defined $ip);
 					open(my $se,'>&',\*STDERR); open(STDERR,'>','/dev/null');		# lsb_release writes to stderr
 					$ip = eval { ONMConfig::my_ip() };
-					open(STDERR,'>&',$se);
+					open(STDERR,'>&',$se); utf8_io(\*STDERR);
 					return $ip;
 				},
 				provision => sub {
@@ -314,11 +318,11 @@ sub context {
 #----------------------------------------------------------------------------
 sub _write_out {
 my ($data,$file,$what)=@_;
-	my $t = JSON->new->canonical(1)->pretty->encode($data);
+	my $t = json_text($data,1);
 	if (! defined $file) { print $t; return 0; }
 	fail("$file ya existe (--force para sustituirlo)") if ((-e $file) && ! $o{force});
 	my $tmp = "$file.tmp$$";
-	open(my $fh,'>',$tmp) or fail("no se puede escribir $tmp: $!");
+	open(my $fh,'>:encoding(UTF-8)',$tmp) or fail("no se puede escribir $tmp: $!");
 	print $fh $t; close($fh) or fail("no se puede escribir $tmp: $!");
 	rename($tmp,$file) or fail("no se puede escribir $file: $!");
 	print STDERR "$what: $file\n";
@@ -471,9 +475,9 @@ my ($do_apply,$job)=@_;
 	# The engine writes to standard output: during apply it goes to the run directory
 	my $t0 = time();
 	open(my $out_orig,'>&',\*STDOUT); open(my $err_orig,'>&',\*STDERR);
-	open(STDOUT,'>>',"$run/engine.log"); open(STDERR,'>>',"$run/engine.log");
+	open(STDOUT,'>>',"$run/engine.log"); open(STDERR,'>>',"$run/engine.log"); raw_io();		# the engine, as before 0053
 	my $e = eval { apply_plan($ctx,$plan) }; my $ex=$@;
-	open(STDOUT,'>&',$out_orig); open(STDERR,'>&',$err_orig);
+	open(STDOUT,'>&',$out_orig); open(STDERR,'>&',$err_orig); utf8_io();
 	$e = [ "excepcion: $ex" ] if ($ex);
 
 	# Check: the plan, computed again, must be empty
@@ -590,7 +594,7 @@ my ($dbh,$qd,$id,$max)=@_;
 sub job_report {
 my ($qd,$id,$row)=@_;
 	my $f = $qd ? out_path($qd,$id) : '';
-	if ($f && -f $f && open(my $fh,'<',$f)) { print while (<$fh>); close($fh); }
+	if ($f && -f $f && open(my $fh,'<:raw',$f)) { my $t = do { local $/; <$fh> }; close($fh); print decode_bytes($t) if (defined $t); }
 	print "ACCION TERMINADA: rc=$row->{rc} ".(defined $row->{rcstr} ? $row->{rcstr} : '')."\n";
 	return ($row->{rc} eq '0') ? 0 : 1;
 }
@@ -635,7 +639,7 @@ my ($id)=@_;
 	my $f = out_path($qd,$id);
 	my $old = umask(077);
 	open(STDOUT,'>',$f) or fail("run-job $id: no se puede escribir $f: $!");
-	open(STDERR,'>&',\*STDOUT);
+	open(STDERR,'>&',\*STDOUT); utf8_io();
 	umask($old);
 	$| = 1;
 	my ($job,$e) = load_job($qd,$id);
@@ -690,8 +694,8 @@ sub list_saved_plans {
 
 sub write_json {
 my ($path,$data)=@_;
-	open(my $fh,'>',"$path.tmp") or return;
-	print $fh JSON->new->canonical(1)->pretty->encode($data);
+	open(my $fh,'>:encoding(UTF-8)',"$path.tmp") or return;
+	print $fh json_text($data,1);
 	close($fh) and rename("$path.tmp",$path);
 }
 
@@ -737,8 +741,8 @@ sub list_profiles {
 		opendir(my $dh, $d->[0]) or next;
 		foreach my $f (sort grep { /\.json$/ && -f "$d->[0]/$_" } readdir($dh)) {
 			(my $n = $f) =~ s/\.json$//;
-			my ($t) = read_file("$d->[0]/$f");
-			my $p = eval { JSON->new->decode($t) } || {};
+			my $t; if (open(my $fh,'<:raw',"$d->[0]/$f")) { local $/; $t=<$fh>; close($fh); }
+			my $p = eval { JSON->new->decode(decode_bytes($t)) } || {};		# a plan written before 0053 is not UTF-8
 			my $descr = (ref($p) eq 'HASH' && defined $p->{descr}) ? $p->{descr} : '';
 			$descr = substr($descr,0,90).'...' if (length($descr) > 93);
 			my $origin = ($d->[1] eq 'ejemplo') ? 'ejemplo' : ($seen{$n} ? "$d->[1] (oculto)" : $d->[1]);

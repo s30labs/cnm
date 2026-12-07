@@ -44,7 +44,7 @@ sub rules {
 	$LOADED=1;
 	my $t = eval { local $/; open(my $fh,'<',$RULES_FILE) or die "no se puede leer $RULES_FILE\n"; <$fh> };
 	if (! defined $t) { $RULES_ERR = $@; chomp $RULES_ERR; return (\%RULES, $RULES_ERR); }
-	my $d = eval { JSON->new->decode($t) };
+	my $d = eval { JSON->new->utf8->decode($t) };		# the file is UTF-8 (0053)
 	if ((ref($d) ne 'HASH') || (ref($d->{rules}) ne 'HASH')) { $RULES_ERR = "$RULES_FILE no es valido"; return (\%RULES, $RULES_ERR); }
 	foreach my $s (keys %{$d->{rules}}) {
 		my $r = $d->{rules}{$s};
