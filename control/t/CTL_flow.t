@@ -83,7 +83,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /FROM cfg_views2views WHERE cid_view=\? AND cid_subview=\?/) { @r = map { [$_->[0],$_->[1]] } @{$t->{v2v}||[]}; }
 	elsif ($q =~ /SELECT id_cfg_view,name FROM cfg_views WHERE cid=\?/) { @r = map { [$_->{id_cfg_view},$_->{name}] } grep { $_->{cid} eq $b[0] } @{$t->{views}}; }
 	elsif ($q =~ /SELECT id_cfg_view FROM cfg_views2views WHERE id_cfg_subview=\? AND cid_subview=\? FOR UPDATE/) { @r = map { [$_->[0]] } grep { $_->[1]==$b[0] } @{$t->{v2v}||[]}; }
-	elsif ($q =~ /SELECT login_name FROM cfg_user2view WHERE id_cfg_view=\?/) { @r = map { [$_->[1]] } grep { $_->[0]==$b[0] } @{$t->{u2v}||[]}; }
+	elsif ($q =~ /SELECT id_user,login_name FROM cfg_user2view WHERE id_cfg_view=\?/) { @r = map { [$_->[2],$_->[1]] } grep { $_->[0]==$b[0] } @{$t->{u2v}||[]}; }
 	elsif ($q =~ /SELECT name FROM cfg_views_types/)           { @r = map { [$_] } @{$t->{view_types}||[]}; }
 	elsif ($q =~ /FROM devices WHERE ip IN/)                   { my %i=map{$_=>1}@b; @r = grep { $i{$_->{ip}} } @{$t->{devices}}; }
 	elsif ($q =~ /FROM devices WHERE LOWER\(name\) IN/)         { my %i=map{$_=>1}@b; @r = grep { $i{lc $_->{name}} } @{$t->{devices}}; }
@@ -226,6 +226,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /^DELETE FROM cfg_views2views WHERE id_cfg_view=\? AND id_cfg_subview=\?/) { $t->{v2v} = [ grep { !($_->[0]==$b[0] && $_->[1]==$b[1]) } @{$t->{v2v}||[]} ]; }
 	elsif ($q =~ /^INSERT INTO cfg_views2views/) { die "Duplicate entry" if (grep { $_->[0]==$b[0] && $_->[1]==$b[1] } @{$t->{v2v}||[]});
 		push @{$t->{v2v}}, [ @b ]; }
+	elsif ($q =~ /^DELETE FROM cfg_user2view WHERE id_cfg_view=\? AND cid=\? AND cid_ip=\? AND id_user=\?$/) { $t->{u2v} = [ grep { !($_->[0]==$b[0] && $_->[2]==$b[3]) } @{$t->{u2v}||[]} ]; }
 	elsif ($q =~ /^INSERT IGNORE INTO cfg_user2view/) { push @{$t->{u2v}}, [ $b[0], $b[4], $b[1], $b[2], $b[3] ] if (! grep { $_->[0]==$b[0] && $_->[1] eq $b[4] } @{$t->{u2v}||[]}); }
 	elsif ($q =~ /^UPDATE cfg_views SET nsubviews/) { $_->{nsubviews}=$b[0] foreach (grep { $_->{id_cfg_view}==$b[1] } @{$t->{views}}); }
 	elsif ($q =~ /^UPDATE devices SET (.+) WHERE id_dev=\?$/) { my @c = map { s/=\?//r } split(/,/,$1); my $id=pop @b;
@@ -502,6 +503,58 @@ is($vw{'Sede Madrid'}{nmetrics}, 2, 'y su contador');
 my ($cv2) = ctx($tv);
 my $plv2 = make_plan($cv2,$bkv);
 is(scalar(@{$plv2->{actions}}).'+'.scalar(@{$plv2->{errors}}), '0+0', 'vistas: el plan calculado otra vez sale vacio');
+
+# Relations exact (B2, 8-dic-2026): users {"exact": [...]} and "parent": null
+{
+	my ($bx,$ex) = validate_state(vstate({ kind=>'view', name=>'tiendas', users=>{ exact=>['operador1'] } }));
+	is(scalar(@$ex), 0, 'users exact: valido') or diag(join("\n",@$ex));
+	my ($cx) = ctx($tv); my $px = make_plan($cx,$bx);
+	is(join(',', sort map { "$_->{op}:$_->{login}" } @{$px->{actions}}), 'user+:operador1,user-:noc', 'users exact: anade operador1 y quita noc');
+	like(CNMControl::Core::plan_text($px), qr/"tiendas" quita el usuario "noc"/, '... y el plan dice a quien quita');
+	like(CNMControl::Core::plan_text($px), qr/QUITA: view\.user- en 1/, '... y lo cuenta');
+	my $ux = Storable::dclone($tv->{u2v});
+	push @{$tv->{u2v}}, [ 162, 'admin', 1, 'default', '1.1.1.1' ];		# someone adds a user between plan and apply
+	my $e2 = apply_plan($cx,$px);
+	is(scalar(@$e2), 0, 'users exact: apply sin errores') or diag(join("\n",@$e2));
+	is_deeply([ sort map { $_->[1] } grep { $_->[0]==162 } @{$tv->{u2v}} ], [ 'admin', 'operador1' ], '... quita solo lo del plan (el anadido despues se queda)');
+	my ($cx2) = ctx($tv); my $px2 = make_plan($cx2,$bx);
+	is(join(',', map { "$_->{op}:$_->{login}" } @{$px2->{actions}}), 'user-:admin', '... y el plan siguiente lo ve');
+	($bx) = validate_state(vstate({ kind=>'view', name=>'tiendas', users=>{ exact=>[] } }));
+	($cx) = ctx($tv); $px = make_plan($cx,$bx);
+	is(scalar(grep { $_->{op} eq 'user-' } @{$px->{actions}}), 2, 'users exact vacio: quita todos');
+	($bx) = validate_state(vstate({ kind=>'view', name=>'tiendas', users=>['noc'] }));
+	($cx) = ctx($tv); $px = make_plan($cx,$bx);
+	is(scalar(grep { $_->{op} eq 'user-' } @{$px->{actions}}), 0, 'users sin exact: no quita nada (como antes)');
+	my (undef,$ev) = validate_state(vstate({ kind=>'view', name=>'tiendas', users=>{ exact=>'noc' } }));
+	like(join(' ',@$ev), qr/\{"exact": \[\.\.\.\]\} tiene que llevar una lista/, 'users exact: no es una lista');
+	(undef,$ev) = validate_state(vstate({ kind=>'view', name=>'tiendas', users=>{ exact=>['noc'] } }, { kind=>'view', name=>'Tiendas', users=>['operador1'] }));
+	like(join(' ',@$ev), qr/'users' distinto en las dos definiciones \(con "exact"/, 'users exact y otra definicion con otros: error');
+	$tv->{u2v} = $ux;
+
+	# "parent": null
+	($bx,$ex) = validate_state(vstate({ kind=>'view', name=>'Tiendas', parent=>undef }));
+	is(scalar(@$ex), 0, 'parent null: valido') or diag(join("\n",@$ex));
+	($cx) = ctx($tv); $px = make_plan($cx,$bx);
+	is(join(',', map { "$_->{op}" } @{$px->{actions}}), 'parent-', 'parent null: quita su padre');
+	like($px->{actions}[0]{text}, qr/"Tiendas" sin padre \(quita "Sedes"\)/, '... y dice cual');
+	my $vb = Storable::dclone($tv);
+	$e2 = apply_plan($cx,$px);
+	is(scalar(@$e2), 0, 'parent null: apply sin errores') or diag(join("\n",@$e2));
+	ok(! (grep { $_->[1]==162 } @{$tv->{v2v}}), '... sin enlace a su padre');
+	my %vv = map { $_->{name} => $_ } @{$tv->{views}};
+	is($vv{'Sedes'}{nsubviews}, scalar(grep { $_->[0]==170 } @{$tv->{v2v}}), '... y el contador del padre al dia');
+	($cx2) = ctx($tv); $px2 = make_plan($cx2,$bx);
+	is(scalar(@{$px2->{actions}}), 0, 'parent null: el plan siguiente sale vacio');
+	%$tv = %{ Storable::dclone($vb) };
+	($cx) = ctx($tv); $px = make_plan($cx,$bx);
+	push @{$tv->{v2v}}, [ 171, 162, 'default', '1.1.1.1', 'default', '1.1.1.1' ];	# someone adds a parent between plan and apply
+	$e2 = apply_plan($cx,$px);
+	like(join(' ',@$e2), qr/vista 'Tiendas': sus padres han cambiado desde el plan/, 'parent null: precondicion');
+	is(scalar(grep { $_->[1]==162 } @{$tv->{v2v}}), 2, '... y no quita nada');
+	%$tv = %{ Storable::dclone($vb) };
+	(undef,$ev) = validate_state(vstate({ kind=>'view', name=>'Tiendas', parent=>undef }, { kind=>'view', name=>'Tiendas', parent=>'Sedes' }));
+	like(join(' ',@$ev), qr/'parent' distinto en las dos definiciones \(una sin padre\)/, 'parent null y otro padre: error');
+}
 
 # Existing view with different fields: update (modify, phase 1)
 my ($bkw) = validate_state(vstate({ kind=>'view', name=>'Sedes', fields=>{ type=>'General', itil_type=>3 } }));

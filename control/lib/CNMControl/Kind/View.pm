@@ -7,8 +7,10 @@
 #	  "create":  true,                     create it if it does not exist
 #	  "like":    "Sede Plantilla",         copy type, itil_type and global from this view
 #	  "fields":  { "type": "Sedes", "itil_type": 1, "global": 0 },   override like
-#	  "parent":  "Sedes",                  its parent view (cfg_views2views): a view has one parent
-#	  "users":   ["operador1", "noc"] }    users with access (cfg_user2view); added, never removed
+#	  "parent":  "Sedes",                  its parent view (cfg_views2views): a view has one parent;
+#	                                       null: without parent, at the root of the tree
+#	  "users":   ["operador1", "noc"] }    users with access (cfg_user2view); added, never removed;
+#	                                       {"exact": [...]}: exactly those (B2, 8-dic-2026)
 #
 #	{ "kind": "view", "name": "Tiendas" } alone is a reference: the view must exist. It merges
 #	with a full definition of the same view coming from another input (see merge).
@@ -17,6 +19,10 @@
 #	a view without parent gets it (parent+); a view with another parent is moved (move: the
 #	old link is deleted, the new one inserted); a view that already has two or more parents
 #	is an error if the state gives it a parent, and a warning otherwise.
+#	Relations exact (B2, PROY-CNM-cnm-control-Diseno §3.17): "parent": null removes the links to
+#	its parents ('vista_desasociar_subvista', mod_Configure.sql:525; also when it has two or
+#	more) and "users": {"exact": [...]} removes the users that are not in the list
+#	('unasoc_user', :447), each one said in the plan. Checked against the plan in the apply.
 #	Without "create", a missing view is an error, as before. "parent" and "users" also work on
 #	existing views. Modify, phase 1 (PROY §9, 26-nov-2026): in an existing view, the fields
 #	that "like" or "fields" give and that differ are changed (action "update"): UPDATE of
@@ -48,7 +54,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::View;
-$VERSION='0.40';
+$VERSION='0.41';
 use strict;
 use JSON;
 
@@ -93,17 +99,27 @@ my ($c,$r)=@_;
 		}
 		$n{fields}=\%f if (%f);
 	}
-	if (defined $r->{parent}) {
+	if (exists($r->{parent}) && ! defined($r->{parent})) {
+		$n{_noparent}=1;		# null: without parent (B2)
+	}
+	elsif (defined $r->{parent}) {
 		return (undef,'"parent" tiene que ser el nombre de una vista') if (ref($r->{parent}) || ($r->{parent} !~ /\S/));
 		return (undef,'una vista no puede ser padre de si misma') if (lc($r->{parent}) eq lc($n{name}));
 		$n{parent}=$r->{parent};
 	}
 	foreach my $l (qw(users)) {
 		next if (! exists $r->{$l});
-		return (undef,"\"$l\" tiene que ser una lista de nombres") if (ref($r->{$l}) ne 'ARRAY');
+		my $list = $r->{$l}; my $exact = 0;
+		if (ref($list) eq 'HASH') {
+			foreach my $k (sort keys %$list) { return (undef,"\"$l\": clave desconocida '$k' (una lista, o {\"exact\": [...]})") if ($k ne 'exact'); }
+			return (undef,"\"$l\": {\"exact\": [...]} tiene que llevar una lista de nombres") if (ref($list->{exact}) ne 'ARRAY');
+			$list = $list->{exact}; $exact = 1;
+		}
+		return (undef,"\"$l\" tiene que ser una lista de nombres, o {\"exact\": [...]}") if (ref($list) ne 'ARRAY');
+		return (undef,"\"$l\": cada elemento, un nombre") if (grep { (! defined $_) || ref($_) || ($_ !~ /\S/) } @$list) && $exact;
 		my %u=();
-		my @v = grep { !$u{lc $_}++ } grep { defined $_ && !ref($_) && /\S/ } @{$r->{$l}};
-		$n{$l}=[ @v ] if (@v);
+		my @v = grep { !$u{lc $_}++ } grep { defined $_ && !ref($_) && /\S/ } @$list;
+		if ($exact) { $n{$l}=[ @v ]; $n{"_${l}_exact"}=1; } elsif (@v) { $n{$l}=[ @v ]; }
 	}
 	return (\%n, undef);
 }
@@ -127,9 +143,19 @@ my ($c,$a,$b)=@_;
 	}
 	return (undef,"'parent' distinto en las dos definiciones")
 		if (defined $a->{parent} && defined $b->{parent} && (lc $a->{parent} ne lc $b->{parent}));
+	return (undef,"'parent' distinto en las dos definiciones (una sin padre)")
+		if (($a->{_noparent} && defined $b->{parent}) || ($b->{_noparent} && defined $a->{parent}));
+	# A list exact is the whole set: the two definitions must give the same one
+	if ($a->{_users_exact} || $b->{_users_exact}) {
+		my $set = sub { my $x=shift; return join("\n", sort map { lc } @{$x->{users}||[]}); };
+		return (undef,"'users' distinto en las dos definiciones (con \"exact\" tienen que ser iguales)")
+			if ((exists $a->{users} && exists $b->{users}) && (($a->{_users_exact} // 0) != ($b->{_users_exact} // 0) || $set->($a) ne $set->($b)));
+	}
 	my %m = %$a;
 	$m{parent} = $b->{parent} if ((! defined $m{parent}) && defined $b->{parent});
-	foreach my $l (qw(users)) {
+	$m{_noparent} = 1 if ($b->{_noparent});
+	if ($b->{_users_exact} && ! exists $a->{users}) { $m{users} = $b->{users}; $m{_users_exact} = 1; }
+	foreach my $l (grep { ! $m{_users_exact} } qw(users)) {
 		my %u=(); my @v = grep { !$u{lc $_}++ } (@{$a->{$l}||[]}, @{$b->{$l}||[]});
 		$m{$l}=\@v if (@v);
 	}
@@ -187,9 +213,9 @@ my ($c,$ctx,$rs)=@_;
 	my %has_user=();
 	foreach my $r (grep { $_->{users} } @$rs) {
 		my $v = $views->{$r->{name}} or next;
-		my $rows = $dbh->selectall_arrayref("SELECT login_name FROM cfg_user2view WHERE id_cfg_view=? AND cid=? AND cid_ip=?",
+		my $rows = $dbh->selectall_arrayref("SELECT id_user,login_name FROM cfg_user2view WHERE id_cfg_view=? AND cid=? AND cid_ip=?",
 														undef, $v->{id}, $v->{cid}, $v->{cid_ip});
-		$has_user{$r->{name}}{lc $_->[0]}=1 foreach (@$rows);
+		$has_user{$r->{name}}{lc $_->[1]} = { id_user=>$_->[0], login=>$_->[1] } foreach (@$rows);
 	}
 
 	my $types = { map { lc($_->[0]) => $_->[0] } @{ $dbh->selectall_arrayref("SELECT name FROM cfg_views_types") } };
@@ -298,8 +324,8 @@ my (@acc,@err,@warn);
 
 	# Parent and users
 	my @pnow = @{$cur->{parents_now}||[]};
-	if (@pnow > 1) {
-		my $t = "tiene ".scalar(@pnow)." padres (".join(', ', map { "'$_->{name}'" } @pnow)."): una vista tiene un solo padre; corrigelo en la consola";
+	if ((@pnow > 1) && ! $r->{_noparent}) {
+		my $t = "tiene ".scalar(@pnow)." padres (".join(', ', map { "'$_->{name}'" } @pnow)."): una vista tiene un solo padre; corrigelo en la consola (o \"parent\": null)";
 		if (defined $r->{parent}) { push @err, $t; } else { push @warn, $t; }
 	}
 	if (defined(my $p = $r->{parent})) {
@@ -338,11 +364,26 @@ my (@acc,@err,@warn);
 							 text=>"\"$name\" padre \"$pnow[0]{name}\" -> \"$p\"" };
 		}
 	}
+	# Without parent (B2): the links to its parents are removed
+	if ($r->{_noparent} && $v && @pnow) {
+		push @acc, { kind=>'view', op=>'parent-', ref=>$name, name=>$name, from_ids=>[ map { $_->{id} } @pnow ],
+						 text=>"\"$name\" sin padre (quita ".join(', ', map { "\"$_->{name}\"" } @pnow).")" };
+	}
 	foreach my $l (@{$r->{users}||[]}) {
 		my $u = $cur->{users}{$l};
 		next if ($cur->{has_user}{lc $u->{login_name}});
 		push @acc, { kind=>'view', op=>'user+', ref=>$name, name=>$name, id_user=>$u->{id_user}, login=>$u->{login_name},
 						 text=>"\"$name\" -> usuario \"$u->{login_name}\"" };
+	}
+	# Users exact (B2): the ones that are not in the list are removed
+	if ($r->{_users_exact} && $v) {
+		my %want = map { lc($cur->{users}{$_}{login_name}) => 1 } @{$r->{users}||[]};
+		foreach my $k (sort keys %{$cur->{has_user}||{}}) {
+			next if ($want{$k});
+			my $h = $cur->{has_user}{$k};
+			push @acc, { kind=>'view', op=>'user-', ref=>$name, name=>$name, id_user=>$h->{id_user}, login=>$h->{login},
+							 text=>"\"$name\" quita el usuario \"$h->{login}\"" };
+		}
 	}
 	return (\@acc, [], \@warn);
 }
@@ -413,6 +454,25 @@ my ($c,$ctx,$acc)=@_;
 			$dbh->do("INSERT INTO cfg_views2views (id_cfg_view,id_cfg_subview,cid_view,cid_ip_view,cid_subview,cid_ip_subview) VALUES (?,?,?,?,?,?)",
 						undef, $p->{id_cfg_view}, $ch->{id_cfg_view}, $p->{cid}, $p->{cid_ip}, $ch->{cid}, $ch->{cid_ip});
 			$parents_touched{$p->{id_cfg_view}}=$p;
+		}
+		foreach my $x (grep { $_->{op} eq 'parent-' } @$acc) {
+			my $ch = $get->($x->{name});
+			my @now = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_cfg_view FROM cfg_views2views WHERE id_cfg_subview=? AND cid_subview=? FOR UPDATE",
+																				undef, $ch->{id_cfg_view}, $ch->{cid}) };
+			die "vista '$x->{name}': sus padres han cambiado desde el plan\n" if (join(',', sort { $a <=> $b } @now) ne join(',', sort { $a <=> $b } @{$x->{from_ids}}));
+			foreach my $pid (@now) {
+				my $old = $dbh->selectrow_hashref("SELECT id_cfg_view,cid,cid_ip FROM cfg_views WHERE id_cfg_view=?", undef, $pid);
+				# 'vista_desasociar_subvista' (onm/sql/mod_Configure.sql:525)
+				$dbh->do("DELETE FROM cfg_views2views WHERE id_cfg_view=? AND id_cfg_subview=? AND cid_view=? AND cid_subview=?",
+							undef, $pid, $ch->{id_cfg_view}, $ctx->{cid}, $ch->{cid});
+				$parents_touched{$pid} = $old if ($old);
+			}
+		}
+		foreach my $x (grep { $_->{op} eq 'user-' } @$acc) {
+			my $w = $get->($x->{name});
+			# 'unasoc_user' (onm/sql/mod_Configure.sql:447)
+			$dbh->do("DELETE FROM cfg_user2view WHERE id_cfg_view=? AND cid=? AND cid_ip=? AND id_user=?",
+						undef, $w->{id_cfg_view}, $w->{cid}, $w->{cid_ip}, $x->{id_user});
 		}
 		foreach my $x (grep { $_->{op} eq 'user+' } @$acc) {
 			my $w = $get->($x->{name});

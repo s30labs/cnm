@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.47';
+$VERSION='0.48';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -201,6 +201,13 @@ my @l=();
 		# A title that changes (not one put on a metric that had none)
 		$n{"$_->{kind}.$_->{op}"}++ foreach (grep { ($_->{op} =~ /^(c_label|watch)$/) && defined $_->{before} } @{$plan->{actions}});
 		push @l, "  MODIFICA: ".join(', ', map { "$_ en $n{$_}" } sort keys %n) if (%n);
+		# What is removed (relations exact, B2): also counted, so that it is not missed
+		my %q=();
+		foreach my $x (@{$plan->{actions}}) {
+			$q{"$x->{kind}.$x->{op}"}++ if ($x->{op} =~ /-$/);
+			$q{"$x->{kind}.devices"} += scalar(@{$x->{devdel}}) if (ref($x->{devdel}) && @{$x->{devdel}});
+		}
+		push @l, "  QUITA: ".join(', ', map { "$_ en $q{$_}" } sort keys %q) if (%q);
 	}
 	push @l, map { "  AVISO  $_" } @{$plan->{warnings}};
 	push @l, sprintf("RESUMEN %d acciones, %d sin cambios, %d avisos, %d errores%s",

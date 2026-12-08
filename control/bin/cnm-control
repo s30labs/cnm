@@ -33,7 +33,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.29';
+my $VERSION     = '0.30';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -129,10 +129,12 @@ $fpth[$#fpth] -h  : Ayuda
   son la lista entera. Un dispositivo son todas sus metricas activas con ese monitor (tambien
   del mismo estado), como las filas de la consola: se anaden las que le falten, tambien si ya
   tiene otras; o solo algunas instancias: {"device": D, "instances": {"key": ["C:"]}}, con el
-  selector de las metricas. Nunca se quitan: las que tenga y no se pidan, un aviso. Lo que no se da: al crear, sin marcar,
+  selector de las metricas. Nunca se quitan: las que tenga y no se pidan, un aviso; con
+  "devices": {"exact": [...]} se quita lo que no se pide (equipos y filas). Lo que no se da: al crear, sin marcar,
   ventana 0 y plantillas vacias; al cambiar, no se toca.
   A las vistas que ya existen les pone o cambia el padre (una vista tiene un solo padre;
-  cambiarlo es moverla), les anade usuarios y les cambia type, itil_type y global. A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP
+  cambiarlo es moverla; "parent": null la deja sin padre), les anade usuarios ("users":
+  {"exact": [...]}: exactamente esos, quita los demas) y les cambia type, itil_type y global. A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP
   (version 0, 1 o 2 y community, o 3 y el nombre de su perfil SNMPv3), campos de usuario
   y, con *_from, nombre, dominio o IP
   (update, rename o ip, con el valor anterior y el

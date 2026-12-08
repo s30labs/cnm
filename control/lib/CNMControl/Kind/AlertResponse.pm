@@ -27,7 +27,9 @@
 #	  "devices": ["srv-web01.local",                   the device: all its active metrics with the
 #	              {"device": "srv-web02.local",        monitor; or some of its instances, with the
 #	               "instances": {"key": ["C:"]}}],     selector of the kind metric (A6, 8-dic-2026);
-#	                                                   added, never removed (A7, A8)
+#	                                                   added, never removed (A7, A8);
+#	  "devices": {"exact": [...]}                      the same elements, and the response is left
+#	                                                   with exactly those rows (B2, 8-dic-2026)
 #	  "notify_on_clear": true,                         type        flags (A9): on create, absent = no
 #	  "app_on_clear": true,                            type_app
 #	  "app_immediate": true,                           type_run
@@ -62,6 +64,12 @@
 #	_notif_instance), and that device lacks nothing. A row of the response that the state does
 #	not ask for, or that is no longer an active metric with the monitor, is a warning: it is not
 #	removed (A8). mon_snmp: one row per device, as before.
+#	With {"exact": [...]} (B2, PROY §3.17): what the state does not ask for is removed instead:
+#	the devices of the response that are not in the list ('notification_unasoc',
+#	mod_Configure.sql:779) and, in the devices of the list, the rows the selector does not pick
+#	or that are no longer an active metric with the monitor ('cnm_cfg_notification_exclude_device',
+#	:2471). A row of the whole device (no mname) is kept, unless the device has "instances": then
+#	it is replaced by the rows the selector picks. The plan says each row it removes.
 #	The instances are taken in the apply, after the metrics (order 40): a metric of the same
 #	state counts ($ctx->{met_plan}, left by CNMControl::Kind::Metric) when this plan creates it,
 #	gives it instances or gives it the monitor ("change"); one that changes nothing is already in
@@ -71,7 +79,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::AlertResponse;
-$VERSION='0.2';
+$VERSION='0.3';
 use strict;
 use JSON;
 use CNMControl::Kind::Metric;
@@ -116,9 +124,15 @@ my ($r,$k,$num)=@_;
 sub _devlist {
 my $r=shift;
 	return (undef) if (! exists $r->{devices});
-	return (undef, "devices tiene que ser una lista") if (ref($r->{devices}) ne 'ARRAY');
+	my $list = $r->{devices}; my $exact = 0;
+	if (ref($list) eq 'HASH') {
+		foreach my $k (sort keys %$list) { return (undef, "devices: clave desconocida '$k' (una lista, o {\"exact\": [...]})") if ($k ne 'exact'); }
+		return (undef, 'devices: {"exact": [...]} tiene que llevar una lista') if (ref($list->{exact}) ne 'ARRAY');
+		$list = $list->{exact}; $exact = 1;
+	}
+	return (undef, "devices tiene que ser una lista, o {\"exact\": [...]}") if (ref($list) ne 'ARRAY');
 	my (@l,%sel,%seen);
-	foreach my $v (@{$r->{devices}}) {
+	foreach my $v (@$list) {
 		my ($d,$s);
 		if (ref($v) eq 'HASH') {
 			foreach my $k (sort keys %$v) { return (undef, "devices: clave desconocida '$k' (device, instances)") if ($k !~ /^(device|instances)$/); }
@@ -138,7 +152,7 @@ my $r=shift;
 		push @l, $t;
 		$sel{lc $t} = $s if ($s);
 	}
-	return (\@l, undef, \%sel);
+	return (\@l, undef, \%sel, $exact);
 }
 
 sub validate {
@@ -170,9 +184,9 @@ my ($c,$r)=@_;
 		return (undef,$e) if ($e);
 		$n{$k}=$l if ($l);
 	}
-	my ($dl,$de,$ds) = _devlist($r);
+	my ($dl,$de,$ds,$dx) = _devlist($r);
 	return (undef,$de) if ($de);
-	if ($dl) { $n{devices}=$dl; $n{_dsel}=$ds if (%$ds); }
+	if ($dl) { $n{devices}=$dl; $n{_dsel}=$ds if (%$ds); $n{_dexact}=1 if ($dx); }
 	foreach my $k (@FLAGS) {
 		next if (! exists $r->{$k});
 		my $v = $r->{$k};
@@ -331,6 +345,12 @@ my ($c,$ctx,$rs)=@_;
 			$dv{$x->[0]}{$x->[1]}{_rk($x->[3],$x->[4])} = { iid=>$x->[2], hiid=>$x->[3], mname=>$x->[4] };
 		}
 	}
+	# The names of the devices a response has, to say which ones "exact" removes
+	my %dname=();
+	if (grep { $_->{_dexact} } @$rs) {
+		my @ids = sort { $a <=> $b } keys %{{ map { $_=>1 } map { keys %$_ } values %dv }};
+		$dname{$_->[0]} = "$_->[1].$_->[2]" foreach (@ids ? @{ $dbh->selectall_arrayref("SELECT id_dev,name,domain FROM devices WHERE id_dev IN ("._in(scalar @ids).")", undef, @ids) } : ());
+	}
 	# What can be named: mail transports (by name; never their value) and applications
 	my $tcat = $ctx->{cache}{ar_tr} ||= $dbh->selectall_arrayref("SELECT id_register_transport,id_notification_type,name FROM cfg_register_transports", { Slice=>{} });
 	my $acat = $ctx->{cache}{ar_ap} ||= $dbh->selectall_arrayref("SELECT a.id_monitor_app,a.name,a.script,s.script AS script_ok FROM cfg_monitor_apps a LEFT JOIN cfg_monitor_agent_script s ON s.script=a.script WHERE a.ready=1", { Slice=>{} });
@@ -352,7 +372,7 @@ my ($c,$ctx,$rs)=@_;
 	foreach my $r (@$rs) {
 		my $k = $c->key($r);
 		$cur{$k} = { row=>(defined $r->{id} ? $row{$r->{id}} : undef), pair=>($pair{$k} || []), other=>($other{$k} || []),
-						 tr=>\%tr, ap=>\%ap, dv=>\%dv, tcat=>$tcat, acat=>$acat, dev=>\%dev, cand=>\%cand, snmp=>\%snmp };
+						 tr=>\%tr, ap=>\%ap, dv=>\%dv, tcat=>$tcat, acat=>$acat, dev=>\%dev, cand=>\%cand, snmp=>\%snmp, dname=>\%dname };
 	}
 	return \%cur;
 }
@@ -457,7 +477,8 @@ my (%pick,@err,@warn);
 #----------------------------------------------------------------------------
 sub _devices {
 my ($r,$cur,$ctx,$nid)=@_;
-	my (@add,@err,@warn); my $complete=0;
+	my (@add,@del,@err,@warn,%listed); my $complete=0;
+	my $exact = $r->{_dexact} ? 1 : 0;
 	my $m = $r->{_mon};
 	my $cat = CNMControl::Kind::Metric->catalog($ctx);
 	foreach my $ref (@{$r->{devices}||[]}) {
@@ -471,6 +492,7 @@ my ($r,$cur,$ctx,$nid)=@_;
 			next;
 		}
 		my $have = (defined $nid && @$ids) ? ($cur->{dv}{$nid}{$ids->[0]} || {}) : {};
+		$listed{$ids->[0]}=1 if (@$ids);
 		my $pl = ($ctx->{met_plan} || {})->{$mk} || [];
 		# mon_snmp: one row per device, as before
 		if ($m->{kind} eq 'snmp') {
@@ -483,14 +505,20 @@ my ($r,$cur,$ctx,$nid)=@_;
 			push @add, { ref=>$ref, (@$ids ? (id_dev=>$ids->[0]) : (pending=>1)), inst=>[], had=>0 };
 			next;
 		}
-		# A row with no mname: the whole device for the engine; it lacks nothing
-		if (grep { ($_->{mname} // '') eq '' } values %$have) {
+		# A row with no mname: the whole device for the engine; it lacks nothing. With "exact" and
+		# "instances", it is replaced by the rows the selector picks
+		if ((grep { ($_->{mname} // '') eq '' } values %$have) && ! ($exact && $sel)) {
 			push @warn, "'$ref' tiene en el aviso una fila de todo el dispositivo (sin metrica): el motor avisa de todas sus metricas; \"instances\" no cambia nada" if ($sel);
 			$complete++; next;
 		}
 		my @cand = @$ids ? (grep { _mine($m,$_) } @{$cur->{cand}{$ids->[0]} || []}) : ();
 		my $later = (grep { (($_->{subtype} eq $m->{id}) || (defined $_->{watch} && ($_->{watch} eq $m->{id}))) && $_->{change} } @$pl) ? 1 : 0;
 		if ((! @cand) && (! $later)) {
+			if (%$have && $exact) {
+				push @warn, "'$ref': no tiene ninguna metrica activa con $m->{show}: se quitan sus filas del aviso";
+				push @del, { ref=>$ref, id_dev=>$ids->[0], all=>0, rows=>[ map { +{ %{$have->{$_}}, show=>$have->{$_}{mname} } } sort keys %$have ] };
+				next;
+			}
 			if (%$have) {
 				push @warn, "'$ref': sus filas del aviso (".join(', ', map { $_->{mname} } sort { $a->{mname} cmp $b->{mname} } values %$have).") ya no son metricas activas con $m->{show}: no se quitan (sin borrados)";
 				$complete++; next;
@@ -505,22 +533,41 @@ my ($r,$cur,$ctx,$nid)=@_;
 			if (@$e) { push @err, map { "'$ref': $_" } @$e; next; }
 			@want = @$p;
 		}
-		# What it has and the state does not ask for: a warning, never removed (A8)
+		# What it has and the state does not ask for: a warning, never removed (A8); with "exact",
+		# removed (B2)
 		my %w = map { _rk($_->{hiid},$_->{mname}) => 1 } @want;
 		my %c = map { _rk($_->{hiid},$_->{mname}) => $_ } @cand;
-		my (@stale,@extra);
+		my (@stale,@extra,@rm);
 		foreach my $k (sort keys %$have) {
 			next if ($w{$k});
-			if ($c{$k}) { push @extra, _show($c{$k},$ctx); } else { push @stale, $have->{$k}{mname}; }
+			my $show = $c{$k} ? _show($c{$k},$ctx) : (($have->{$k}{mname} // '') eq '' ? 'todo el dispositivo' : $have->{$k}{mname});
+			push @rm, { %{$have->{$k}}, show=>$show };
+			if ($c{$k}) { push @extra, $show; } else { push @stale, $show; }
 		}
-		push @warn, "'$ref': ".join(', ', @extra).(@extra > 1 ? ' estan' : ' esta')." en el aviso y el estado no lo pide: no se quita (sin borrados)" if (@extra);
-		push @warn, "'$ref': ".join(', ', @stale).(@stale > 1 ? ' estan' : ' esta')." en el aviso y ya no es una metrica activa con $m->{show}: no se quita (sin borrados)" if (@stale);
+		if ($exact) { push @del, { ref=>$ref, id_dev=>$ids->[0], all=>0, rows=>\@rm } if (@rm); }
+		else {
+			push @warn, "'$ref': ".join(', ', @extra).(@extra > 1 ? ' estan' : ' esta')." en el aviso y el estado no lo pide: no se quita (sin borrados)" if (@extra);
+			push @warn, "'$ref': ".join(', ', @stale).(@stale > 1 ? ' estan' : ' esta')." en el aviso y ya no es una metrica activa con $m->{show}: no se quita (sin borrados)" if (@stale);
+		}
 		my @miss = grep { ! $have->{_rk($_->{hiid},$_->{mname})} } @want;
-		if ((! @miss) && (! $later)) { $complete++; next; }
+		if ((! @miss) && (! $later)) { $complete++ if (! @rm || ! $exact); next; }
 		push @add, { ref=>$ref, (@$ids ? (id_dev=>$ids->[0]) : (pending=>1)), ($sel ? (sel=>$sel) : ()), later=>$later,
-						 had=>scalar(keys %$have), inst=>[ map { +{ iid=>$_->{iid}, hiid=>$_->{hiid}, mname=>$_->{mname}, show=>_show($_,$ctx) } } @miss ] };
+						 had=>scalar(keys %$have) - ($exact ? scalar(@rm) : 0), inst=>[ map { +{ iid=>$_->{iid}, hiid=>$_->{hiid}, mname=>$_->{mname}, show=>_show($_,$ctx) } } @miss ] };
 	}
-	return (\@add,$complete,\@err,\@warn);
+	# "exact": the devices of the response that are not in the list
+	if ($exact && defined $nid) {
+		foreach my $id (sort { ($cur->{dname}{$a} // '') cmp ($cur->{dname}{$b} // '') || $a <=> $b } keys %{$cur->{dv}{$nid} || {}}) {
+			next if ($listed{$id});
+			push @del, { ref=>($cur->{dname}{$id} // "id $id"), id_dev=>$id, all=>1, n=>scalar(keys %{$cur->{dv}{$nid}{$id}}) };
+		}
+	}
+	return (\@add,$complete,\@err,\@warn,\@del);
+}
+
+# A device that "exact" removes, in the text of the plan: "srv03 (2 filas)", "srv02 (E:)"
+sub _dshow_del {
+my $d=shift;
+	return $d->{all} ? "$d->{ref} (".($d->{n} == 1 ? '1 fila' : "$d->{n} filas").")" : "$d->{ref} (".join(', ', map { $_->{show} } @{$d->{rows}}).")";
 }
 
 # A device in the text of the plan: "srv01 (+ E:, F:; ya tenia 1)"
@@ -575,7 +622,7 @@ my (@acc,@err,@warn);
 	my ($aids,$ae) = $r->{apps} ? _apps($r->{apps},$cur->{acat}) : (undef,[]);
 	push @err, @$te, @$ae;
 	# Devices (A6): the rows they lack, added
-	my ($add,$already,$de,$dw) = _devices($r,$cur,$ctx,$nid);
+	my ($add,$already,$de,$dw,$del) = _devices($r,$cur,$ctx,$nid);
 	push @err, @$de; push @warn, @$dw;
 	return ([],\@err,\@warn) if (@err);
 
@@ -614,6 +661,7 @@ my (@acc,@err,@warn);
 		push @dif, 'transportes' if (! _same_set($tids || [], $cur->{tr}{$nid} || []));
 		push @dif, 'aplicaciones' if (! _same_set($aids || [], $cur->{ap}{$nid} || []));
 		push @dif, 'dispositivos ('.$dtext->($add).')' if (@$add);
+		push @dif, 'dispositivos que sobran ('.join(', ', map { _dshow_del($_) } @$del).')' if (@$del);
 		return ([],[],\@warn) if (! @dif);
 		return ([], [ "ya existe el aviso $nid '$row->{name}' sobre $m->{show} y difiere en: ".join(', ', @dif).". Para cambiarlo, poner \"id\": $nid" ], \@warn);
 	}
@@ -640,9 +688,11 @@ my (@acc,@err,@warn);
 	my $ft = $tids || $cur->{tr}{$nid} || []; my $fa = $aids || $cur->{ap}{$nid} || [];
 	if (($nt || $na) && (! @$ft) && (! @$fa)) { return ([], [ "se quedaria sin transportes ni aplicaciones: el motor no lo usaria" ], \@warn); }
 	push @what, "dispositivos + ".$dtext->($add).($already ? " ($already ya completos)" : '') if (@$add);
+	push @what, "dispositivos - ".join(', ', map { _dshow_del($_) } @$del) if (@$del);
+	push @warn, "{\"exact\": []} lo deja sin dispositivos: no avisa de nada hasta que se le asocie alguno" if (@$del && $r->{_dexact} && ! @{$r->{devices}});
 	return ([],[],\@warn) if (! @what);
 	push @acc, { kind=>'alert-response', op=>'update', ref=>$ref, id=>$nid, set=>\%set, monitor=>$m->{id}, mkind=>$m->{kind},
-					 (defined $nt ? (transports=>$nt) : ()), (defined $na ? (apps=>$na) : ()), devices=>$add,
+					 (defined $nt ? (transports=>$nt) : ()), (defined $na ? (apps=>$na) : ()), devices=>$add, devdel=>$del,
 					 before=>{ map { $_=>$row->{$_} } qw(name monitor severity type type_app type_run type_mwatch wsize) },
 					 text=>"$ref: ".join('; ', @what) };
 	return (\@acc,[],\@warn);
@@ -693,6 +743,19 @@ my ($dbh,$nid,$x,$ctx,$warn)=@_;
 
 # The transports and applications, the whole set: deleted and inserted again, as the console.
 # A new one has none to delete
+# "exact": what the state does not ask for. The whole device, 'notification_unasoc'
+# (mod_Configure.sql:779); a row, 'cnm_cfg_notification_exclude_device' (:2471)
+sub _del_devices {
+my ($dbh,$nid,$x)=@_;
+	foreach my $d (@{$x->{devdel}||[]}) {
+		if ($d->{all}) { $dbh->do("DELETE FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=?", undef, $nid, $d->{id_dev}); next; }
+		foreach my $w (@{$d->{rows}}) {
+			$dbh->do("DELETE FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=? AND iid<=>? AND hiid<=>? AND mname<=>?", undef,
+						$nid, $d->{id_dev}, $w->{iid}, $w->{hiid}, $w->{mname});
+		}
+	}
+}
+
 sub _links {
 my ($dbh,$nid,$x)=@_;
 	my $new = ($x->{op} eq 'create') ? 1 : 0;
@@ -737,6 +800,7 @@ my ($c,$ctx,$acc)=@_;
 				my @col = sort keys %set;
 				$dbh->do("UPDATE cfg_notifications SET ".join(',', map { "$_=?" } @col)." WHERE id_cfg_notification=?", undef, (map { $set{$_} } @col), $x->{id}) if (@col);
 				_links($dbh,$x->{id},$x);
+				_del_devices($dbh,$x->{id},$x);
 				_add_devices($dbh,$x->{id},$x,$ctx,\@warn);
 			}
 		}

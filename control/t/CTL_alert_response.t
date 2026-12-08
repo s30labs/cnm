@@ -41,6 +41,8 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /^SELECT id_cfg_notification,id_monitor_app FROM cfg_notification2app WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; @r = map { [ @$_ ] } grep { $i{$_->[0]} } @{$t->{n2a}}; }
 	elsif ($q =~ /^SELECT id_cfg_notification,id_device,iid,hiid,mname FROM cfg_notification2device WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b;
 		@r = map { [ $_->{nid}, $_->{dev}, $_->{iid}, $_->{hiid}, $_->{mname} ] } grep { $i{$_->{nid}} } @{$t->{n2d}}; }
+	elsif ($q =~ /^SELECT id_dev,name,domain FROM devices WHERE id_dev IN \(([?,]+)\)$/) { my %i=map{$_=>1}@b;
+		@r = map { [ $_->{id_dev}, $_->{name}, $_->{domain} ] } grep { $i{$_->{id_dev}} } @{$t->{devices}}; }
 	elsif ($q eq 'SELECT hiid,mname FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=?') {
 		@r = map { [ $_->{hiid}, $_->{mname} ] } grep { $_->{nid}==$b[0] && $_->{dev}==$b[1] } @{$t->{n2d}}; }
 	elsif ($q eq 'SELECT id_register_transport,id_notification_type,name FROM cfg_register_transports') { @r = map { +{ %$_ } } @{$t->{tr}}; }
@@ -122,6 +124,10 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q eq 'INSERT INTO cfg_notification2app (id_cfg_notification,id_monitor_app) VALUES (?,?)') { push @{$t->{n2a}}, [ @b ]; }
 	elsif ($q eq 'INSERT IGNORE INTO cfg_notification2device (id_cfg_notification,id_device,status,iid,hiid,mname) VALUES (?,?,?,?,?,?)') {
 		push @{$t->{n2d}}, { nid=>$b[0], dev=>$b[1], status=>$b[2], iid=>$b[3], hiid=>$b[4], mname=>$b[5] } if (! grep { $_->{nid}==$b[0] && $_->{dev}==$b[1] && $_->{hiid} eq $b[4] && $_->{mname} eq $b[5] } @{$t->{n2d}}); }
+	elsif ($q eq 'DELETE FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=?') {
+		$t->{n2d} = [ grep { !($_->{nid}==$b[0] && $_->{dev}==$b[1]) } @{$t->{n2d}} ]; }
+	elsif ($q eq 'DELETE FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=? AND iid<=>? AND hiid<=>? AND mname<=>?') {
+		$t->{n2d} = [ grep { !($_->{nid}==$b[0] && $_->{dev}==$b[1] && ($_->{iid}//'') eq ($b[2]//'') && ($_->{hiid}//'') eq ($b[3]//'') && ($_->{mname}//'') eq ($b[4]//'')) } @{$t->{n2d}} ]; }
 	else { die "do not simulated: $q"; }
 	return 1;
 }
@@ -597,8 +603,65 @@ sub d110 { return ar(id=>110, name=>'Disco - NOC', monitor=>'Disco > 90', device
 	is(scalar @{$p->{actions}}.'|'.errs($p).'|'.warns($p), '0||', 'export con selectores aplicado: sin cambios ni avisos');
 	push @{$t->{n2d}}, { nid=>110, dev=>3, iid=>'5', hiid=>'x', mname=>'disk_mibhost-5', status=>0 };
 	($r,$w) = $AR->export_one(ctx($t), 110);
-	ok(! grep { ! ref($_) && /srv-db01/ } @{$r->{devices}}, 'export: un dispositivo con filas que ya no estan activas no se exporta');
+	ok(! (grep { ! ref($_) && /srv-db01/ } @{$r->{devices}}), 'export: un dispositivo con filas que ya no estan activas no se exporta');
 	like(join("\n", @$w), qr/'srv-db01\.local': sus filas del aviso ya no son metricas activas con el monitor: no se exporta/, 'export: y lo avisa');
+}
+
+{
+	# "exact" (B2, 8-dic-2026): the response is left with exactly what the state asks for
+	my $v = sub { my ($n,$e) = $AR->validate({ kind=>'alert-response', name=>'A', monitor=>'m', @_ }); return ($n,$e // ''); };
+	my ($n,$e) = $v->(devices=>{ exact=>[ 'a.local', { device=>'b.local', instances=>{ key=>['C:'] } } ] });
+	is($e.'|'.join(',', @{$n->{devices}}).'|'.($n->{_dexact} // 0), '|a.local,b.local|1', 'exact: lista exacta, con selector');
+	($n,$e) = $v->(devices=>{ exact=>[] });
+	is($e.'|'.scalar(@{$n->{devices}}).'|'.$n->{_dexact}, '|0|1', 'exact: lista vacia vale (sin dispositivos)');
+	(undef,$e) = $v->(devices=>{ exact=>'a.local' });
+	like($e, qr/\{"exact": \[\.\.\.\]\} tiene que llevar una lista/, 'exact: no es una lista');
+	(undef,$e) = $v->(devices=>{ todos=>[] });
+	like($e, qr/clave desconocida 'todos'/, 'exact: otra clave');
+
+	my $t = disks();
+	push @{$t->{n2d}}, { nid=>110, dev=>1, iid=>'2', hiid=>'hd1-2', mname=>'disk_mibhost-2', status=>0 },
+						  { nid=>110, dev=>1, iid=>'9', hiid=>'hd1-9', mname=>'disk_mibhost-9', status=>0 },
+						  { nid=>110, dev=>2, iid=>'1', hiid=>'hd2-1', mname=>'disk_mibhost-1', status=>0 },
+						  { nid=>110, dev=>4, iid=>'1', hiid=>'hd4-1', mname=>'disk_mibhost-1', status=>0 },
+						  { nid=>111, dev=>2, iid=>'2', hiid=>'hd2-2', mname=>'disk_mibhost-2', status=>0 };
+	my $x = sub { return ar(id=>110, name=>'Disco - NOC', monitor=>'Disco > 90', devices=>{ exact=>[ @_ ] }); };
+	my ($p) = xplan($t, [ ar(id=>110, name=>'Disco - NOC', monitor=>'Disco > 90', devices=>[ { device=>'srv-web01.local', instances=>{ key=>['C:'] } } ]) ]);
+	is(scalar @{$p->{actions}}, 0, 'sin exact: no se quita nada (como antes)');
+	my ($p1,$e1,$p2) = run($t, [ $x->({ device=>'srv-web01.local', instances=>{ key=>['C:','F:'] } }) ]);
+	is(errs($p1), '', 'exact: sin errores');
+	like(ntext($p1), qr/^110 'Disco - NOC': dispositivos \+ srv-web01\.local \(\+ F:; ya tenia 1\); dispositivos - srv-web01\.local \(E:, disk_mibhost-9\), srv-web02\.local \(1 fila\), srv-x\.local \(1 fila\)$/,
+		 'exact: el plan dice lo que anade y cada fila que quita');
+	like(CNMControl::Core::plan_text($p1), qr/QUITA: alert-response\.devices en 3/, 'exact: el resumen cuenta los dispositivos de los que quita');
+	is_deeply($e1, [], 'exact: aplica');
+	is_deeply([ sort map { "$_->{dev}:$_->{mname}" } grep { $_->{nid}==110 } @{$t->{n2d}} ], [ '1:disk_mibhost-1', '1:disk_mibhost-3' ], 'exact: queda exactamente C: y F: de srv-web01');
+	is(scalar(grep { $_->{nid}==111 } @{$t->{n2d}}), 1, 'exact: no toca otros avisos');
+	is(scalar @{$p2->{actions}}.'|'.errs($p2).'|'.warns($p2), '0||', 'exact: aplicar dos veces no cambia nada');
+
+	$t = disks();
+	push @{$t->{n2d}}, { nid=>110, dev=>2, iid=>'ALL', hiid=>'none', mname=>'', status=>0 };
+	($p) = xplan($t, [ $x->('srv-web01.local', 'srv-web02.local') ]);
+	like(ntext($p), qr/dispositivos \+ srv-web01\.local \(\+ E:, F:; ya tenia 1\) \(1 ya completos\)$/, 'exact: una fila de todo el dispositivo, sin instances, se queda');
+	my ($q1,$f1,$q2) = run($t, [ $x->('srv-web01.local', { device=>'srv-web02.local', instances=>{ key=>['/boot'] } }) ]);
+	like(ntext($q1), qr/dispositivos \+ srv-web01\.local \(\+ E:, F:; ya tenia 1\), srv-web02\.local \(\+ \/boot\); dispositivos - srv-web02\.local \(todo el dispositivo\)$/,
+		 'exact con instances: la fila de todo el dispositivo se cambia por las que elige');
+	is_deeply([ sort map { $_->{mname} } grep { $_->{nid}==110 && $_->{dev}==2 } @{$t->{n2d}} ], [ 'disk_mibhost-2' ], 'exact con instances: queda /boot');
+	is(scalar @{$q2->{actions}}, 0, 'exact con instances: aplicar dos veces no cambia nada');
+
+	$t = disks();
+	($p1,$e1,$p2) = run($t, [ ar(id=>110, name=>'Disco - NOC', monitor=>'Disco > 90', devices=>{ exact=>[] }) ]);
+	like(ntext($p1), qr/dispositivos - srv-web01\.local \(1 fila\)$/, 'exact vacio: quita todos');
+	like(warns($p1), qr/lo deja sin dispositivos/, 'exact vacio: lo avisa');
+	is(scalar(grep { $_->{nid}==110 } @{$t->{n2d}}), 0, 'exact vacio: sin filas');
+	($p) = xplan($t, [ ar(name=>'Disco - NOC', monitor=>'Disco > 90', transports=>['NOC'], devices=>{ exact=>[ 'srv-web01.local' ] }) ]);
+	like(errs($p), qr/ya existe el aviso 110 .* difiere en: .*dispositivos/, 'exact sin id en uno que existe: error (A2)');
+
+	$t = disks();
+	push @{$t->{n2d}}, { nid=>110, dev=>2, iid=>'1', hiid=>'hd2-1', mname=>'disk_mibhost-1', status=>0 };
+	$t->{fail_do} = 'AND id_device=\\?$';
+	($p1,$e1) = run($t, [ $x->('srv-web01.local') ]);
+	like(join("\n", @$e1), qr/deshecho/, 'exact: un fallo al quitar deshace todo');
+	is(scalar(grep { $_->{nid}==110 } @{$t->{n2d}}), 2, 'exact: tras el fallo, las filas como estaban');
 }
 
 #--- list and export ---------------------------------------------------------------------
