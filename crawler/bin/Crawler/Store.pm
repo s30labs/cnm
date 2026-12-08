@@ -6867,14 +6867,17 @@ my ($self,$dbh)=@_;
    my $rres=sqlSelectAll(
 
       $dbh,
-      'c.id_cfg_notification,d.id_device,c.id_alert_type,r.id_notification_type,r.value,c.name,c.monitor,c.type,c.severity,c.wsize,c.template,c.title_template,r.calendar',
+      'c.id_cfg_notification,d.id_device,c.id_alert_type,r.id_notification_type,r.value,c.name,c.monitor,c.type,c.severity,c.wsize,c.template,c.title_template,r.calendar,d.iid,d.mname',
       'cfg_notifications c, cfg_notification2device d, cfg_notification2transport t, cfg_register_transports r',
       'c.status=0 AND c.id_cfg_notification=d.id_cfg_notification AND c.id_cfg_notification=t.id_cfg_notification AND t.id_register_transport=r.id_register_transport'
    );
 
    foreach my $l (@$rres) {
 		my $id=$l->[0].'-'.$l->[1].'-'.$l->[4];
-      $data{$id}= { 'id_dev'=>$l->[1], 'id_alert_type'=>$l->[2], 'id_notification_type'=>$l->[3], 'dest'=>$l->[4], 'nname'=>$l->[5], 'monitor'=>$l->[6], 'type'=>$l->[7], 'id_cfg_notification'=>$l->[0], 'severity'=>$l->[8], 'wsize'=>$l->[9], 'template'=>$l->[10], 'title_template'=>$l->[11], 'calendar'=>$l->[12], 'aviso'=>1 };
+		# One row per instance of the device (REG-CNM-Deuda 4.157): the first one gives the data,
+		# all of them give the instances
+      $data{$id} ||= { 'id_dev'=>$l->[1], 'id_alert_type'=>$l->[2], 'id_notification_type'=>$l->[3], 'dest'=>$l->[4], 'nname'=>$l->[5], 'monitor'=>$l->[6], 'type'=>$l->[7], 'id_cfg_notification'=>$l->[0], 'severity'=>$l->[8], 'wsize'=>$l->[9], 'template'=>$l->[10], 'title_template'=>$l->[11], 'calendar'=>$l->[12], 'aviso'=>1 };
+		_notif_instance($data{$id},$l->[13],$l->[14]);
    }
 
 	# --------------------------------------------------
@@ -6884,7 +6887,7 @@ my ($self,$dbh)=@_;
    $rres=sqlSelectAll(
 
       $dbh,
-      'c.id_cfg_notification,d.id_device,c.id_alert_type,a.aname,a.name,c.name as nname,c.monitor,c.type_app,c.type_run,a.script,a.params,s.timeout,c.severity,c.wsize,c.template,c.title_template',
+      'c.id_cfg_notification,d.id_device,c.id_alert_type,a.aname,a.name,c.name as nname,c.monitor,c.type_app,c.type_run,a.script,a.params,s.timeout,c.severity,c.wsize,c.template,c.title_template,d.iid,d.mname',
       'cfg_notifications c,  cfg_notification2device d, cfg_monitor_apps a, cfg_notification2app b, cfg_monitor_agent_script s',
       'c.status=0 AND c.id_cfg_notification=d.id_cfg_notification AND a.id_monitor_app=b.id_monitor_app AND b.id_cfg_notification=c.id_cfg_notification AND a.script=s.script'
    );
@@ -6892,6 +6895,7 @@ my ($self,$dbh)=@_;
    foreach my $l (@$rres) {
       my $id=$l->[0].'-'.$l->[1].'-'.$l->[4];
 
+		if (exists $data{$id}) { _notif_instance($data{$id},$l->[16],$l->[17]); next; }		# 4.157
 		#type_run != 0 => Se ejecuta inmediatamente
 		if ($l->[8] != 0) {
 	      $data{$id}= { 'id_dev'=>$l->[1], 'id_alert_type'=>$l->[2], 'aname'=>$l->[3], 'name'=>$l->[4], 'nname'=>$l->[5], 'monitor'=>$l->[6], 'type'=>$l->[7], 'id_cfg_notification'=>$l->[0], 'script'=>$l->[9], 'params'=>$l->[10], 'timeout'=>$l->[11], 'severity'=>$l->[12], 'wsize'=>$l->[13], 'template'=>$l->[14], 'title_template'=>$l->[15], 'calendar'=>'', 'run'=>1 };
@@ -6900,10 +6904,24 @@ my ($self,$dbh)=@_;
 		else {
 	      $data{$id}= { 'id_dev'=>$l->[1], 'id_alert_type'=>$l->[2], 'aname'=>$l->[3], 'name'=>$l->[4], 'nname'=>$l->[5], 'monitor'=>$l->[6], 'type'=>$l->[7], 'id_cfg_notification'=>$l->[0], 'timeout'=>$l->[11], 'severity'=>$l->[12], 'wsize'=>$l->[13], 'template'=>$l->[14], 'title_template'=>$l->[15], 'calendar'=>'', 'app'=>1 };
 		}
+		_notif_instance($data{$id},$l->[16],$l->[17]);
    }
 
 	return \%data;
 
+}
+
+#----------------------------------------------------------------------------
+# _notif_instance($cfg,$iid,$mname): the metrics of the device that the aviso covers
+# (REG-CNM-Deuda 4.157): one per row of cfg_notification2device, by its name (mname), as the
+# console shows them marked. A metric without instances has iid='ALL' and its own name
+# (ProvisionLite.pm:2496), and it is compared by name too. A row without name would be the
+# whole device, as before (measured in wwcnmprd03, 8-dic-2026: there is none)
+#----------------------------------------------------------------------------
+sub _notif_instance {
+my ($cfg,$iid,$mname)=@_;
+	if ((! defined $mname) || ($mname eq '')) { $cfg->{'all_inst'}=1; }
+	else { $cfg->{'inst'}{$mname}=1; }
 }
 
 #----------------------------------------------------------------------------

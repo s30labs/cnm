@@ -1406,10 +1406,17 @@ my ($self,$dbh)=@_;
 			}
 			else { $do_cause=1; }
 
+			# Only the instances of the device that the aviso has (REG-CNM-Deuda 4.157)
+			if (($do_cause==1) && (! $self->instance_ok($CFG_POST->{$id},$a))) {
+				$self->log('info',"manage_app_notifications [$id] (SET) INSTANCIA NO ASOCIADA mname=$a->[aMNAME]");
+				next;
+			}
+			my $mk = $self->notif_key($id,$a);
+
 			# SI WSIZE>0 ==> HAY DEFINIDA VENTANA DE GUARDA
 			if ($CFG_POST->{$id}->{'wsize'}>0) {
 				my $delta=$ts-$a->[aDATE];
-			 	$self->set_wsize_mark($id,$a->[aDATE]);
+			 	$self->set_wsize_mark($mk,$a->[aDATE]);
 			
 				if ($delta < $CFG_POST->{$id}->{'wsize'}) {
 					$self->log('info',"manage_app_notifications [$id] +++SET WAIT WSIZE+++ ts=$ts alarm_date=$a->[aDATE] delta=$delta wsize=$CFG_POST->{$id}->{'wsize'}");
@@ -1447,7 +1454,7 @@ my ($self,$dbh)=@_;
 
 
             # Si hay CLR asociado registro marca de control
-            if ($CFG_POST->{$id}->{'type'}==1) { $self->set_app_notif_mark($notif_dir,$id); }
+            if ($CFG_POST->{$id}->{'type'}==1) { $self->set_app_notif_mark($notif_dir,$mk); }
 
 				$self->log('info',"manage_app_notifications [$id] ($id_dev|$id_dev_alert):: ****AVISO**** (SET)");
 
@@ -1472,7 +1479,7 @@ my ($self,$dbh)=@_;
 			if ( exists $CFG_POST->{$id}->{'app'}) {
 
             # Si hay CLR asociado registro marca de control
-            if ($CFG_POST->{$id}->{'type'}==1) { $self->set_app_notif_mark($notif_dir,$id); }
+            if ($CFG_POST->{$id}->{'type'}==1) { $self->set_app_notif_mark($notif_dir,$mk); }
 
 	         my ($aname,$name)=($CFG_POST->{$id}->{'aname'},$CFG_POST->{$id}->{'name'});
 				$self->log('info',"manage_app_notifications [$id] ($id_dev|$id_dev_alert):: ****APP-TASK**** (SET) aname=$aname name=$name");
@@ -1485,7 +1492,7 @@ my ($self,$dbh)=@_;
 			elsif ( exists $CFG_POST->{$id}->{'run'}) {
 
             # Si hay CLR asociado registro marca de control
-            if ($CFG_POST->{$id}->{'type'}==1) { $self->set_app_notif_mark($notif_dir,$id); }
+            if ($CFG_POST->{$id}->{'type'}==1) { $self->set_app_notif_mark($notif_dir,$mk); }
 
             #Solo proxy localhost.
             my $id_proxy=1;
@@ -1565,12 +1572,21 @@ my ($self,$dbh)=@_;
          }
          else { $do_cause=1; }
 
+			# Only the instances of the device that the aviso has (REG-CNM-Deuda 4.157)
+			if (($do_cause==1) && (! $self->instance_ok($CFG_POST->{$id},$a))) {
+				$self->log('info',"manage_app_notifications [$id] (CLR) INSTANCIA NO ASOCIADA mname=$a->[aMNAME]");
+				next;
+			}
+			# The marks, per alerted metric; the ones written before, per aviso and device
+			my $mk = $self->notif_key($id,$a);
+
          # SI WSIZE>0 ==> HAY DEFINIDA VENTANA DE GUARDA
          if ($CFG_POST->{$id}->{'wsize'}>0) {
-            my $ts_alert = $self->get_wsize_mark($id);
+				my $wk = $self->wsize_mark_exists($mk) ? $mk : $id;
+            my $ts_alert = $self->get_wsize_mark($wk);
             my $delta=$ts-$ts_alert;
 
-				$self->clear_wsize_mark($id);
+				$self->clear_wsize_mark($wk);
             if ($delta < $CFG_POST->{$id}->{'wsize'}) {
                $self->log('info',"manage_app_notifications [$id] +++CLR WAIT WSIZE+++ ts=$ts alarm_date=$a->[aDATE] delta=$delta wsize=$CFG_POST->{$id}->{'wsize'}");
                next;
@@ -1581,7 +1597,7 @@ my ($self,$dbh)=@_;
 			if ( exists $CFG_POST->{$id}->{'aviso'}) {
 
             # Solo se manda el CLR si se ha enviado el SET
-				my $file_set = "$notif_dir/$id";
+				my $file_set = (-f "$notif_dir/$mk") ? "$notif_dir/$mk" : "$notif_dir/$id";		# 4.157: or the mark written before
             if (! -f $file_set) { 
 					$self->log('info',"manage_app_notifications [$id] do_cause=$do_cause ($id_dev|$id_dev_alert):: ****AVISO**** (NO SE MANDA CLR) NO EXISTE $file_set");
 					next; 
@@ -1605,7 +1621,7 @@ my ($self,$dbh)=@_;
          if ( exists $CFG_POST->{$id}->{'app'}) {
 
             # Solo ejecuto en CLR si se ha enviado el SET
-            my $file_set = "$notif_dir/$id";
+            my $file_set = (-f "$notif_dir/$mk") ? "$notif_dir/$mk" : "$notif_dir/$id";		# 4.157: or the mark written before
             if (! -f $file_set) {
                $self->log('info',"manage_app_notifications [$id] do_cause=$do_cause ($id_dev|$id_dev_alert):: ****APP-TASK**** (NO SE MANDA CLR) NO EXISTE $file_set");
                next;
@@ -1624,7 +1640,7 @@ my ($self,$dbh)=@_;
          elsif ( exists $CFG_POST->{$id}->{'run'}) {
 
             # Solo ejecuto en CLR si se ha enviado el SET
-            my $file_set = "$notif_dir/$id";
+            my $file_set = (-f "$notif_dir/$mk") ? "$notif_dir/$mk" : "$notif_dir/$id";		# 4.157: or the mark written before
             if (! -f $file_set) {
                $self->log('info',"manage_app_notifications [$id] do_cause=$do_cause ($id_dev|$id_dev_alert):: ****APP-RUN**** (NO SE MANDA CLR) NO EXISTE $file_set");
                next;
@@ -1737,6 +1753,35 @@ my ($self,$notif_dir,$id)=@_;
    close M;
    $self->log('info',"manage_app_notifications [$id] SET MARK FOR CLR ($notif_dir/$id)");
 
+}
+
+#----------------------------------------------------------------------------
+# instance_ok($cfg,$a): the alert is of a metric of the device that the aviso has, by its name
+# (REG-CNM-Deuda 4.157; Crawler::Store::_notif_instance). Only for the avisos of a monitor
+# (is_watch): latency, ICMP, mon_snmp and remote alerts are per device, as before
+#----------------------------------------------------------------------------
+sub instance_ok {
+my ($self,$cfg,$a)=@_;
+	return 1 if ($cfg->{'all_inst'} || (! $cfg->{'inst'}));
+	return (exists $cfg->{'inst'}->{$a->[aMNAME]}) ? 1 : 0;
+}
+
+#----------------------------------------------------------------------------
+# notif_key($id,$a): the name of the marks (CLR, window) of an alert: per aviso, device,
+# destination and alerted metric. Before 4.157 it was per aviso, device and destination: with
+# two instances in alert, the CLR of the first one removed the mark and the second one was not
+# sent, and the window of one was taken for the other
+#----------------------------------------------------------------------------
+sub notif_key {
+my ($self,$id,$a)=@_;
+	my $m = defined $a->[aMNAME] ? $a->[aMNAME] : '';
+	$m =~ s/[^\w.\-]/_/g;
+	return "$id-m-$m";
+}
+
+sub wsize_mark_exists {
+my ($self,$id)=@_;
+	return (-f $Crawler::MDATA_PATH.'/wsize/'.$id) ? 1 : 0;
 }
 
 #----------------------------------------------------------------------------
