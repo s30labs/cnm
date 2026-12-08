@@ -21,7 +21,8 @@
 #	CNMControl::Profile) is a default: it is written when the metric is created or has no
 #	title, and it never replaces a title that the metric already has (decision of
 #	27-nov-2026). A c_label from the inventory, from --set or from a -f file always applies.
-#	  "views": ["Tiendas"],                            added to these; never removed from others
+#	  "views": ["Tiendas"],                            added to these; never removed from others;
+#	                                                   {"exact": [...]}: removed from the others (B2)
 #	  "watch": "s_..." }                               monitor (alert_type.monitor); null or
 #	                                                   '-' takes it away (watch=0, as "excluir"
 #	                                                   in the console, mod_Configure.sql:1924)
@@ -81,7 +82,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.61';
+$VERSION='0.62';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -125,8 +126,17 @@ my ($c,$r)=@_;
 		$n{_label_default}=1 if ($r->{_label_default});
 	}
 	if (defined $r->{views}) {
-		return (undef,'views tiene que ser una lista de nombres') if (ref($r->{views}) ne 'ARRAY');
-		my %u=(); $n{views} = [ grep { !$u{$_}++ } grep { defined $_ && !ref($_) && $_ ne '' } @{$r->{views}} ];
+		my $vl = $r->{views};
+		# {"exact": [...]} (B2, PROY-CNM-cnm-control-Diseno §3.17): in exactly these static views; it
+		# is taken out of the others ('vista_desasociar_metrica', mod_Configure.sql:462), and the
+		# counter of those views updated. A live view is not touched: its recalculation decides
+		if (ref($vl) eq 'HASH') {
+			foreach my $k (sort keys %$vl) { return (undef,"views: clave desconocida '$k' (una lista, o {\"exact\": [...]})") if ($k ne 'exact'); }
+			return (undef,'views: {"exact": [...]} tiene que llevar una lista de nombres') if (ref($vl->{exact}) ne 'ARRAY');
+			$vl = $vl->{exact}; $n{_views_exact} = 1;
+		}
+		return (undef,'views tiene que ser una lista de nombres, o {"exact": [...]}') if (ref($vl) ne 'ARRAY');
+		my %u=(); $n{views} = [ grep { !$u{$_}++ } grep { defined $_ && !ref($_) && $_ ne '' } @$vl ];
 	}
 	if (exists $r->{watch}) {
 		return (undef,'watch tiene que ser texto o null') if (ref($r->{watch}));
@@ -312,6 +322,12 @@ my ($c,$ctx,$rs)=@_;
 		$in_view{$_->[1]}{$_->[0]}=1 foreach (@{ $dbh->selectall_arrayref($q, undef, @idm) });
 	}
 	my $views = CNMControl::Kind::View->find($ctx, [ map { @{$_->{views}||[]} } @$rs ]);
+	# The views a metric is in, by id: to say which ones "exact" leaves (B2)
+	my %vinfo=();
+	if ((grep { $_->{_views_exact} } @$rs) && %in_view) {
+		my @v = sort { $a <=> $b } keys %{{ map { $_=>1 } map { keys %$_ } values %in_view }};
+		$vinfo{$_->{id_cfg_view}} = $_ foreach (@{ $dbh->selectall_arrayref("SELECT id_cfg_view,name,cid,cid_ip,live_metric FROM cfg_views WHERE id_cfg_view IN (".join(',',('?') x @v).")", { Slice=>{} }, @v) });
+	}
 	my $assist = _assistant($dbh, [ keys %ids ]);
 	my $done = _computed($dbh, [ keys %ids ]);
 	# Credential types, only for the devices of xagent subtypes that ask for credentials
@@ -332,7 +348,7 @@ my ($c,$ctx,$rs)=@_;
 		my $ids = $dev{lc $r->{device}};
 		my $m = (@$ids == 1) ? $met{"$ids->[0]|$r->{subtype}"} : undef;
 		$cur{$c->key($r)} = { dev_ids=>$ids, metric=>$m, in_views=>($m ? ($in_view{$m->{id_metric}}||{}) : {}),
-									 views=>$views, cat=>$cat->{$r->{subtype}},
+									 views=>$views, vinfo=>\%vinfo, cat=>$cat->{$r->{subtype}},
 									 assistant=>((@$ids == 1) ? ($assist->{$ids->[0]} || {}) : undef),
 									 version=>((@$ids == 1) ? $ver{$ids->[0]} : undef), monitors=>\%mon, bycause=>($bycause{lc $r->{subtype}} || {}),
 									 computed=>((@$ids == 1) ? ($done->{$ids->[0]} ? 1 : 0) : undef),
@@ -488,8 +504,24 @@ my (@acc,@err,@warn);
 		push @acc, { kind=>'metric', op=>'view+', ref=>$r->{device}, subtype=>$r->{subtype},
 						 view=>$v, view_id=>$vi->{id}, cid=>$vi->{cid}, cid_ip=>$vi->{cid_ip}, text=>"$ref -> vista \"$v\"" };
 	}
+	push @acc, _views_out($r,$cur,$m ? $cur->{in_views} : {},$ref,undef,\@warn) if ($r->{_views_exact});
 	_met_change($mp,\@acc);
 	return (\@acc,\@err,\@warn);
+}
+
+# "views": {"exact": [...]}: the static views the metric is in and the state does not name
+sub _views_out {
+my ($r,$cur,$in,$ref,$mname,$warn)=@_;
+	my %want = map { $cur->{views}{$_}{id} => 1 } grep { $cur->{views}{$_} } @{$r->{views}||[]};
+	my @out=();
+	foreach my $vid (sort { $a <=> $b } keys %{$in || {}}) {
+		next if ($want{$vid});
+		my $vi = ($cur->{vinfo} || {})->{$vid} or next;
+		if ($vi->{live_metric}) { push @$warn, "$ref: esta en la vista viva \"$vi->{name}\": no se quita (la decide su recalculo)"; next; }
+		push @out, { kind=>'metric', op=>'view-', ref=>$r->{device}, subtype=>$r->{subtype}, (defined $mname ? (mname=>$mname) : ()),
+						 view=>$vi->{name}, view_id=>$vid, cid=>$vi->{cid}, cid_ip=>$vi->{cid_ip}, text=>"$ref sale de la vista \"$vi->{name}\"" };
+	}
+	return @out;
 }
 
 sub _met_change { my ($mp,$acc)=@_; $mp->{change}=1 if (grep { $_->{op} =~ /^(provision|instance|watch)$/ } @{$acc || []}); }
@@ -564,6 +596,7 @@ my (@acc,@err);
 							 ($vi ? (view_id=>$vi->{id}, cid=>$vi->{cid}, cid_ip=>$vi->{cid_ip}) : ()),
 							 text=>"$iref -> vista \"$v\"".($vi ? '' : ' (nueva)') };
 		}
+		push @acc, _views_out($r,$cur,($m && $active) ? $i->{in_views} : {},$iref,$i->{mname},$warn) if ($r->{_views_exact});
 	}
 	if ((grep { $_->{op} eq 'instance' } @acc) && ! $ctx->{warned_init0}{$id}++) {
 		push @$warn, 'las instancias se activan como en la consola: el motor revisa toda la plantilla del dispositivo (modo 0) y borra sus metricas en azul';
@@ -794,6 +827,11 @@ my @err=();
 			elsif ($x->{op} eq 'view+') {
 				$dbh->do("INSERT IGNORE INTO cfg_views2metrics (id_cfg_view,id_metric,id_device) VALUES (?,?,?)", undef,
 							$x->{view_id}, $x->{id_metric}, $x->{id_dev});
+				$views{$x->{view_id}} = $x;
+			}
+			elsif ($x->{op} eq 'view-') {
+				# vista_desasociar_metrica (mod_Configure.sql:462)
+				$dbh->do("DELETE FROM cfg_views2metrics WHERE id_cfg_view=? AND id_metric=?", undef, $x->{view_id}, $x->{id_metric});
 				$views{$x->{view_id}} = $x;
 			}
 		}

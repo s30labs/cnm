@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.48';
+$VERSION='0.49';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -206,6 +206,7 @@ my @l=();
 		foreach my $x (@{$plan->{actions}}) {
 			$q{"$x->{kind}.$x->{op}"}++ if ($x->{op} =~ /-$/);
 			$q{"$x->{kind}.devices"} += scalar(@{$x->{devdel}}) if (ref($x->{devdel}) && @{$x->{devdel}});
+			$q{"$x->{kind}.org_profiles"} += scalar(@{$x->{org_del}}) if (ref($x->{org_del}) && @{$x->{org_del}});
 		}
 		push @l, "  QUITA: ".join(', ', map { "$_ en $q{$_}" } sort keys %q) if (%q);
 	}

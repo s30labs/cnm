@@ -81,6 +81,8 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /SELECT DISTINCT cid_ip FROM cfg_views WHERE cid=\?/) { my %u=(); @r = map { [$_] } grep { !$u{$_}++ }
 		map { $_->{cid_ip} } grep { $_->{cid} eq $b[0] && $_->{cid_ip} ne '' && $_->{cid_ip} ne '127.0.0.1' } @{$t->{views}}; }
 	elsif ($q =~ /FROM cfg_views2views WHERE cid_view=\? AND cid_subview=\?/) { @r = map { [$_->[0],$_->[1]] } @{$t->{v2v}||[]}; }
+	elsif ($q =~ /^SELECT id_cfg_view,name,cid,cid_ip,live_metric FROM cfg_views WHERE id_cfg_view IN \(/) { my %i=map{$_=>1}@b;
+		@r = map { +{ id_cfg_view=>$_->{id_cfg_view}, name=>$_->{name}, cid=>$_->{cid}, cid_ip=>$_->{cid_ip}, live_metric=>($_->{live_metric}//0) } } grep { $i{$_->{id_cfg_view}} } @{$t->{views}}; }
 	elsif ($q =~ /SELECT id_cfg_view,name FROM cfg_views WHERE cid=\?/) { @r = map { [$_->{id_cfg_view},$_->{name}] } grep { $_->{cid} eq $b[0] } @{$t->{views}}; }
 	elsif ($q =~ /SELECT id_cfg_view FROM cfg_views2views WHERE id_cfg_subview=\? AND cid_subview=\? FOR UPDATE/) { @r = map { [$_->[0]] } grep { $_->[1]==$b[0] } @{$t->{v2v}||[]}; }
 	elsif ($q =~ /SELECT id_user,login_name FROM cfg_user2view WHERE id_cfg_view=\?/) { @r = map { [$_->[2],$_->[1]] } grep { $_->[0]==$b[0] } @{$t->{u2v}||[]}; }
@@ -215,6 +217,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /^INSERT INTO tips \(descr,id_ref,tip_type,date,name,tip_class\) VALUES \(\?,\?,'id_alert_type',\?,'CNM-Info',1\) ON DUPLICATE KEY UPDATE/) {
 		$t->{tips}{$b[1]} = { descr=>$b[0], date=>$b[2] }; }
 	elsif ($q =~ /^UPDATE metrics SET c_label/) { $_->{c_label}=$b[0] foreach (grep { $_->{id_metric}==$b[1] } @{$t->{metrics}}); }
+	elsif ($q eq 'DELETE FROM cfg_views2metrics WHERE id_cfg_view=? AND id_metric=?') { $t->{v2m} = [ grep { !($_->[0]==$b[0] && $_->[1]==$b[1]) } @{$t->{v2m}} ]; }
 	elsif ($q =~ /^INSERT IGNORE INTO cfg_views2metrics/) { push @{$t->{v2m}}, [ $b[0],$b[1],$b[2] ] if (! grep { $_->[0]==$b[0] && $_->[1]==$b[1] } @{$t->{v2m}}); }
 	elsif ($q =~ /^UPDATE cfg_views SET nmetrics/) { $_->{nmetrics}=$b[0] foreach (grep { $_->{id_cfg_view}==$b[1] } @{$t->{views}}); }
 	elsif ($q =~ /^INSERT INTO cfg_views \(name,type,itil_type,ruled,global,cid,cid_ip,internal,live_metric,live_remote,sla\)/) {
@@ -248,6 +251,8 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /^UPDATE prov_template_metrics2iid SET status=0(,watch=\?)? WHERE id_template_metric=\? AND hiid=\?$/) {
 		my $w = $1 ? shift @b : undef; my ($tm)=grep { $_->{id_template_metric}==$b[0] } @{$t->{tpl}};
 		foreach my $x (grep { $_->{hiid} eq $b[1] } @{$tm->{rows}}) { $x->{status}='0'; $x->{watch}=$w if (defined $w); } }
+	elsif ($q eq 'DELETE FROM cfg_devices2organizational_profile WHERE id_dev=? AND id_cfg_op=? AND cid=?') {
+		$t->{d2op} = [ grep { !($_->[0]==$b[0] && $_->[1]==$b[1] && $_->[2] eq $b[2]) } @{$t->{d2op}||[]} ]; }
 	elsif ($q =~ /^INSERT IGNORE INTO cfg_devices2organizational_profile \(id_dev,id_cfg_op,cid\) VALUES \(\?,\?,\?\)$/) {
 		push @{$t->{d2op}}, [ @b ] if (! grep { $_->[0]==$b[0] && $_->[1]==$b[1] && $_->[2] eq $b[2] } @{$t->{d2op}||[]}); }
 	elsif ($q =~ /^INSERT IGNORE INTO devices_custom_data/) { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}}; $t->{custom}{$d->{ip}} ||= {}; }
@@ -1105,6 +1110,62 @@ is(scalar(@{$plq2o->{actions}}), 0, '... repetido: sin cambios (no quita Global 
 my ($bkxo) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', org_profiles=>'Sur' }));
 ($cog) = ctx($tog);
 like(join(' ',@{make_plan($cog,$bkxo)->{errors}}), qr/el perfil organizativo 'Sur' no existe/, 'perfil que no existe: error');
+# 0058: org_profiles {"exact": [...]} (B2, B4): Global always; the others, removed
+{
+	my $te = base(); $te->{orgp} = [ 'Global', 'Tiendas', 'Norte', 'Sur' ]; $te->{d2op} = [ [12,1,'default'], [12,2,'default'], [12,4,'default'] ];
+	my $ex = sub { return (validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', org_profiles=>{ exact=>[ @_ ] } })))[0]; };
+	my ($ce) = ctx($te); my $pe = make_plan($ce, $ex->('Norte'));
+	is(scalar(@{$pe->{errors}}), 0, 'org exact: sin errores') or diag(join("\n",@{$pe->{errors}}));
+	like($pe->{actions}[0]{text}, qr/perfil organizativo \+ Norte, perfil organizativo - Tiendas, Sur/, 'org exact: anade Norte y quita Tiendas y Sur (Global se queda)');
+	like(CNMControl::Core::plan_text($pe), qr/QUITA: device\.org_profiles en 2/, '... y QUITA lo cuenta');
+	my $ee = apply_plan($ce,$pe);
+	is(scalar(@$ee), 0, 'org exact: apply sin errores') or diag(join("\n",@$ee));
+	is(join(' ', sort map { "$_->[1]" } grep { $_->[0]==12 } @{$te->{d2op}}), '1 3', '... queda en Global y Norte');
+	my ($ce2) = ctx($te); is(scalar(@{make_plan($ce2, $ex->('Norte'))->{actions}}), 0, '... y el plan repetido sale vacio');
+	($ce2) = ctx($te); is(scalar(@{make_plan($ce2, $ex->('Global','Norte'))->{actions}}), 0, 'nombrar Global no cambia nada');
+	($ce2) = ctx($te); my $pv = make_plan($ce2, $ex->());
+	like($pv->{actions}[0]{text}, qr/perfil organizativo - Norte$/, 'exact vacio: queda solo Global');
+	$te->{d2op} = [ [12,2,'default'] ];
+	($ce2) = ctx($te); $pv = make_plan($ce2, $ex->('Tiendas'));
+	like($pv->{actions}[0]{text}, qr/perfil organizativo \+ Global$/, 'sin Global: el plan lo repone');
+	apply_plan($ce2,$pv);
+	is(join(' ', sort map { "$_->[1]" } grep { $_->[0]==12 } @{$te->{d2op}}), '1 2', '... y lo escribe');
+	$te->{d2op} = [ [12,1,'default'], [12,2,'default'] ];
+	($ce2) = ctx($te); $pv = make_plan($ce2, (validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', org_profiles=>[ 'Norte' ] })))[0]);
+	unlike($pv->{actions}[0]{text}, qr/perfil organizativo -/, 'sin exact: no quita nada (como antes)');
+	my (undef,$eo) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', org_profiles=>{ exact=>'Norte' } }));
+	like(join(' ',@$eo), qr/org_profiles: \{"exact": \[\.\.\.\]\} tiene que llevar una lista/, 'org exact: no es una lista');
+	(undef,$eo) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', org_profiles=>{ todos=>[] } }));
+	like(join(' ',@$eo), qr/org_profiles: clave desconocida 'todos'/, 'org exact: otra clave');
+}
+# 0058: metric views {"exact": [...]} (B2): out of the static views it is in and not named
+{
+	my $tm = base();
+	push @{$tm->{views}}, { id_cfg_view=>163, name=>'Norte', live_metric=>0, cid=>'default', cid_ip=>'1.1.1.1', nmetrics=>1 },
+								 { id_cfg_view=>164, name=>'Viva', live_metric=>1, cid=>'default', cid_ip=>'1.1.1.1', nmetrics=>1 };
+	$tm->{v2m} = [ [162,500,12], [163,500,12], [164,500,12] ];
+	my $mx = sub { return (validate_state(vstate({ kind=>'metric', device=>'tda-00.local', subtype=>'disp_icmp', views=>shift })))[0]; };
+	my ($cm) = ctx($tm); my $pm = make_plan($cm, $mx->({ exact=>['Tiendas'] }));
+	is(scalar(@{$pm->{errors}}), 0, 'views exact: sin errores') or diag(join("\n",@{$pm->{errors}}));
+	is(join(',', map { "$_->{op}:$_->{view}" } @{$pm->{actions}}), 'view-:Norte', 'views exact: sale de Norte; la viva no se toca');
+	like(join(' ',@{$pm->{warnings}}), qr/esta en la vista viva "Viva": no se quita/, '... y lo avisa');
+	like(CNMControl::Core::plan_text($pm), qr/sale de la vista "Norte".*QUITA: metric\.view- en 1/s, '... el plan lo dice y QUITA lo cuenta');
+	my $em = apply_plan($cm,$pm);
+	is(scalar(@$em), 0, 'views exact: apply sin errores') or diag(join("\n",@$em));
+	is(join(' ', sort map { $_->[0] } grep { $_->[1]==500 } @{$tm->{v2m}}), '162 164', '... queda en Tiendas y en la viva');
+	my ($vn) = grep { $_->{id_cfg_view}==163 } @{$tm->{views}};
+	is($vn->{nmetrics}, 0, '... y el contador de Norte al dia');
+	my ($cm2) = ctx($tm); my $pm2 = make_plan($cm2, $mx->({ exact=>['Tiendas'] }));
+	is(scalar(@{$pm2->{actions}}), 0, '... el plan repetido sale vacio');
+	$tm->{v2m} = [ [162,500,12], [163,500,12] ];
+	($cm2) = ctx($tm); $pm2 = make_plan($cm2, $mx->(['Tiendas']));
+	is(scalar(@{$pm2->{actions}}), 0, 'views sin exact: no saca de ninguna (como antes)');
+	($cm2) = ctx($tm); $pm2 = make_plan($cm2, $mx->({ exact=>[] }));
+	is(join(',', sort map { $_->{view} } @{$pm2->{actions}}), 'Norte,Tiendas', 'views exact vacio: sale de todas las estaticas');
+	my (undef,$ev) = validate_state(vstate({ kind=>'metric', device=>'tda-00.local', subtype=>'disp_icmp', views=>{ exact=>'Tiendas' } }));
+	like(join(' ',@$ev), qr/views: \{"exact": \[\.\.\.\]\} tiene que llevar una lista/, 'views exact: no es una lista');
+}
+
 my (undef,$exo) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', org_profiles=>'a,b' }));
 like(join(' ',@$exo), qr/org_profiles: nombre no admitido 'a,b'/, 'nombre con coma (el motor separa por coma): rechazado');
 
@@ -1316,6 +1377,14 @@ is(scalar(@{apply_plan($cn3,$pln3)}), 0, '... aplicado');
 ok((grep { $_->{name} eq 'disk_mibhost-8' && $_->{id_dev}==13 } @{$tn2->{metrics}}) && ! (grep { $_->{name} eq 'disk_mibhost-7' } @{$tn2->{metrics}}), '... la pedida, y solo esa');
 my ($m8) = grep { $_->{name} eq 'disk_mibhost-8' } @{$tn2->{metrics}};
 ok((grep { $_->[0]==162 && $_->[1]==$m8->{id_metric} } @{$tn2->{v2m}}), '... en su vista');
+# 0058: an instance out of a view with "views": {"exact": []}
+{
+	my ($pex,$cex) = splan($tn2, {}, { kind=>'metric', device=>'snmp-01.local', subtype=>'disk_mibhost', instances=>{ key=>['/var'] }, views=>{ exact=>[] } });
+	is(scalar(@{$pex->{errors}}), 0, 'instancia, views exact vacio: sin errores') or diag(join("\n",@{$pex->{errors}}));
+	is(join(',', map { "$_->{op}:".($_->{mname}//'').":$_->{view}" } grep { $_->{op} =~ /^view/ } @{$pex->{actions}}), 'view-:disk_mibhost-8:Tiendas', '... la instancia sale de su vista');
+	is(scalar(@{apply_plan($cex,$pex)}), 0, '... aplicado');
+	ok(! (grep { $_->[0]==162 && $_->[1]==$m8->{id_metric} } @{$tn2->{v2m}}), '... y ya no esta en la vista');
+}
 my $tn4 = instbase(); $tn4->{snmp_offers} = { '10.0.0.150'=>[ 'disk_mibhost' ] }; $tn4->{device_inst}{13}{disk_mibhost} = { 7=>'USO DE DISCO / (snmp-01.local)' };
 my ($pln4,$cn4) = splan($tn4, {}, $nd, { kind=>'metric', device=>'snmp-01.local', subtype=>'disk_mibhost', instances=>{ key=>['/var'] } });
 like(join(' ',@{apply_plan($cn4,$pln4)}), qr/metric: snmp-01\.local disk_mibhost: la clave '\/var' no corresponde a ninguna instancia/, '... la clave que el nuevo no tiene: error en el apply');

@@ -33,7 +33,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.30';
+my $VERSION     = '0.31';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -102,7 +102,8 @@ $fpth[$#fpth] -h  : Ayuda
   "instances": {"key": [...]}, {"all": true}, {"label_like": "..."} o {"iid": [...]}
   (README); solo se activan las elegidas, como la pestana Dispositivos de la consola, y
   no se desactiva ninguna; en su titulo, {instance} es la clave de cada una. Les pone o quita el monitor (watch; '-' en el
-  inventario lo quita), cambia c_label y asocia metricas a vistas estaticas.
+  inventario lo quita), cambia c_label y asocia metricas a vistas estaticas ("views": {"exact":
+  [...]}: solo en esas, la saca de las demas estaticas; las vivas no se tocan).
   Crea y cambia monitores de subtipos SNMP y xagent cfg=1 ("kind": "monitor": subtype, cause,
   expr {red, orange, yellow} y window en segundos); se identifican por subtipo y causa o, si ninguno
   del subtipo tiene esa causa, por sus condiciones (y se les cambia la causa); nunca se borran. El watch de una metrica admite el identificador del monitor o su causa, tambien la
@@ -135,8 +136,9 @@ $fpth[$#fpth] -h  : Ayuda
   A las vistas que ya existen les pone o cambia el padre (una vista tiene un solo padre;
   cambiarlo es moverla; "parent": null la deja sin padre), les anade usuarios ("users":
   {"exact": [...]}: exactamente esos, quita los demas) y les cambia type, itil_type y global. A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP
-  (version 0, 1 o 2 y community, o 3 y el nombre de su perfil SNMPv3), campos de usuario
-  y, con *_from, nombre, dominio o IP
+  (version 0, 1 o 2 y community, o 3 y el nombre de su perfil SNMPv3), campos de usuario,
+  perfiles organizativos ("org_profiles": {"exact": [...]}: Global y esos, quita los demas;
+  Global nunca se quita) y, con *_from, nombre, dominio o IP
   (update, rename o ip, con el valor anterior y el
   nuevo; la community nunca se muestra; MODIFICA los cuenta por atributo). Si cambia SNMP,
   pregunta al equipo por sus datos MIB-2, como la provision. Si cambia status o SNMP,

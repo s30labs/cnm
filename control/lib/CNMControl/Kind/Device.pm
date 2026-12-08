@@ -19,6 +19,11 @@
 #	onm/sql/mod_Configure.sql:192) and keeps the others. The names must exist
 #	(cfg_organizational_profile.descr, its PRIMARY KEY). In the inventory, the column
 #	org_profiles with '|' between names.
+#	"org_profiles": {"exact": [...]} (B2 and B4, PROY-CNM-cnm-control-Diseno §3.17): the device is
+#	left in Global and exactly those; the others are removed ('delete_device_organizational_profile',
+#	mod_Configure.sql:196), each one said in the plan. Global is never removed, naming it changes
+#	nothing, and a device that is not in Global gets it back. Global is the profile 'Global' of
+#	cfg_organizational_profile, as for the engine (ProvisionLite.pm:1021-1023; without it, id 1).
 #
 #	Creation follows the same path as the CSV provisioning of the web console: a file in the
 #	format read by get_devices_from_csv_web ('&|&' separator, in /var/www/html/onm/tmp/) and
@@ -94,7 +99,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Device;
-$VERSION='0.83';
+$VERSION='0.84';
 use strict;
 use CNMControl::Engine;
 
@@ -233,6 +238,11 @@ my ($c,$r)=@_;
 	# A list, or a text with '|' between names (an inventory column or --set)
 	if (defined $r->{org_profiles}) {
 		my $o = $r->{org_profiles};
+		if (ref($o) eq 'HASH') {
+			foreach my $k (sort keys %$o) { return (undef,"org_profiles: clave desconocida '$k' (una lista, o {\"exact\": [...]})") if ($k ne 'exact'); }
+			return (undef,'org_profiles: {"exact": [...]} tiene que llevar una lista de nombres') if (ref($o->{exact}) ne 'ARRAY');
+			$o = $o->{exact}; $n{_org_exact} = 1;
+		}
 		my @o = (ref($o) eq 'ARRAY') ? @$o : (! ref($o)) ? split(/\|/,$o,-1) : ();
 		return (undef,'org_profiles tiene que ser una lista de nombres') if ((ref($o) && ref($o) ne 'ARRAY') || grep { ref($_) } @o);
 		@o = grep { defined $_ && $_ ne '' } map { my $x=$_; $x =~ s/^\s+|\s+$//g if (defined $x); $x } @o;
@@ -241,7 +251,7 @@ my ($c,$r)=@_;
 			return (undef,"org_profiles: nombre no admitido '$p'") if ((! _is_clean($p)) || ($p =~ /,/) || (length($p) > 255));
 		}
 		my %u=(); @o = grep { ! $u{lc $_}++ } @o;
-		$n{org_profiles} = \@o if (@o);
+		$n{org_profiles} = \@o if (@o || $n{_org_exact});
 	}
 	return (\%n, undef);
 }
@@ -500,7 +510,17 @@ my ($r,$d,$fqdn,$id,$op,$ctx,$acc,$err,$new)=@_;
 	}
 	# Organizational profiles that the device does not have yet (additive)
 	my @org = grep { ! ($d->{orgp} || {})->{$_->[0]} } grep { defined } map { ($ctx->{cache}{orgp} || {})->{lc $_} } @{$r->{org_profiles} || []};
-	return if ((! %chg) && (! %fchg) && (! %$id) && (! @org));
+	# "exact" (B2, B4): Global always, and the others it has and the state does not name, removed
+	my @org_del = ();
+	if ($r->{_org_exact}) {
+		my $cat = $ctx->{cache}{orgp} || {};
+		my $g = $cat->{global} || [ 1, 'Global' ];
+		push @org, $g if ((! ($d->{orgp} || {})->{$g->[0]}) && ! grep { $_->[0] == $g->[0] } @org);
+		my %want = map { $_->[0] => 1 } (grep { defined } map { $cat->{lc $_} } @{$r->{org_profiles} || []}), $g;
+		my %name = map { $_->[0] => $_->[1] } values %$cat;
+		@org_del = map { [ $_, (defined $name{$_} ? $name{$_} : "id $_") ] } sort { $a <=> $b } grep { ! $want{$_} } keys %{$d->{orgp} || {}};
+	}
+	return if ((! %chg) && (! %fchg) && (! %$id) && (! @org) && (! @org_del));
 	return if (@$err);
 	my %all = (%chg, %$id);
 	my $ws     = (grep { $all{$_} } qw(status version community ip)) ? 1 : 0;
@@ -513,11 +533,12 @@ my ($r,$d,$fqdn,$id,$op,$ctx,$acc,$err,$new)=@_;
 	my @what = ( (map { _show($_,$all{$_}) } grep { (($op ne 'rename') || ($_ ne 'name' && $_ ne 'domain')) && ! (($_ eq 'community') && $v3show) } sort keys %all),
 					 ($v3show ? ($v3show) : ()),
 					 (map { "$fchg{$_}[2] '$fchg{$_}[0]' -> '$fchg{$_}[1]'" } sort keys %fchg),
-					 (@org ? 'perfil organizativo + '.join(', ', map { $_->[1] } @org) : ()) );
+					 (@org ? 'perfil organizativo + '.join(', ', map { $_->[1] } @org) : ()),
+					 (@org_del ? 'perfil organizativo - '.join(', ', map { $_->[1] } @org_del) : ()) );
 	my $head = ($op eq 'rename') ? "$fqdn -> $new".(@what ? ',' : '') : $fqdn;
 	push @$acc, { kind=>'device', op=>$op, ref=>$r->{ip}, id_dev=>$d->{id_dev}, ip=>$d->{ip}, changes=>\%all, fchanges=>\%fchg,
 					  workset=>$ws, mib2=>$mib2, alerts=>$alerts, traps=>$traps, labels=>$labels, remote=>$remote, assistant=>$assist,
-					  (@org ? (org_add=>[ @org ]) : ()),
+					  (@org ? (org_add=>[ @org ]) : ()), (@org_del ? (org_del=>[ @org_del ]) : ()),
 					  ($labels ? (old_full=>"$d->{name}.$d->{domain}", new_full=>$new) : ()),
 					  text=>join(' ', $head, (@what ? join(', ',@what) : ()))
 							.($labels ? ' (+ etiquetas de sus metricas)' : '').($remote ? ' (+ alertas remotas y tareas)' : '')
@@ -642,6 +663,10 @@ my ($ctx,$acc)=@_;
 				$dbh->do("UPDATE devices_custom_data SET ".join(',', map { "$_=?" } @c)." WHERE id_dev=?", undef,
 							(map { $x->{fchanges}{$_}[1] eq '' ? '-' : $x->{fchanges}{$_}[1] } @c), $id);
 				$dbh->do("UPDATE devices_custom_data SET $_='-' WHERE id_dev=? AND ($_ IS NULL OR $_='')", undef, $id) foreach (@cols);
+			}
+			foreach my $o (@{$x->{org_del} || []}) {
+				# delete_device_organizational_profile (mod_Configure.sql:196)
+				$dbh->do("DELETE FROM cfg_devices2organizational_profile WHERE id_dev=? AND id_cfg_op=? AND cid=?", undef, $id, $o->[0], $ctx->{cid});
 			}
 			foreach my $o (@{$x->{org_add} || []}) {
 				# insert_device_organizational_profile (mod_Configure.sql:192); IGNORE: someone may
