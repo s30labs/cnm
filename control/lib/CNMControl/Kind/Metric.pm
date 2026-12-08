@@ -81,7 +81,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.60';
+$VERSION='0.61';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -111,32 +111,9 @@ my ($c,$r)=@_;
 	my %n = ( kind=>'metric', device=>$r->{device}, subtype=>$r->{subtype} );
 	my $i = defined $r->{instances} ? $r->{instances} : 'ALL';
 	if (ref($i) eq 'HASH') {
-		my %h = %$i;
-		my $miss = delete $h{missing};
-		my @k = keys %h;
-		return (undef,'instances: un objeto con "all", "key", "label_like" o "iid" (y, si acaso, "missing")') if ((@k != 1) || ($k[0] !~ /^(all|key|label_like|iid)$/));
-		my %sel=();
-		if ($k[0] eq 'all') {
-			return (undef,'instances.all tiene que ser true') if (! $h{all});
-			return (undef,'instances.missing no vale con "all"') if (defined $miss);
-			$sel{all}=1;
-		}
-		elsif ($k[0] eq 'label_like') {
-			return (undef,'instances.label_like vacio') if (ref($h{label_like}) || $h{label_like} eq '');
-			eval { qr/$h{label_like}/ }; return (undef,"instances.label_like no es una expresion valida") if ($@);
-			$sel{label_like}=$h{label_like};
-		}
-		else {
-			my $l = $h{$k[0]};
-			return (undef,"instances.$k[0] tiene que ser una lista") if ((ref($l) ne 'ARRAY') || (! @$l));
-			return (undef,"instances.$k[0]: cada elemento, un texto no vacio") if (grep { (! defined $_) || ref($_) || ($_ eq '') } @$l);
-			my %u=(); $sel{$k[0]} = [ grep { !$u{$_}++ } map { "$_" } @$l ];
-		}
-		if (defined $miss) {
-			return (undef,'instances.missing: "warn" o "error"') if (ref($miss) || ($miss !~ /^(warn|error)$/));
-			$sel{missing}='warn' if ($miss eq 'warn');
-		}
-		$i=\%sel;
+		my ($sel,$e) = CNMControl::Instances::parse_selector($i);
+		return (undef,$e) if ($e);
+		$i=$sel;
 	}
 	elsif (ref($i) || $i ne 'ALL') { return (undef,'instances: "ALL", {"all": true}, {"key": [...]}, {"label_like": "..."} o {"iid": [...]}'); }
 	$n{instances}=$i;
@@ -460,8 +437,11 @@ my (@acc,@err,@warn);
 	# For a response to alerts of this state (CNMControl::Kind::AlertResponse, A6): the device
 	# will have this metric, with this monitor
 	my $mk = (@{$cur->{dev_ids}} == 1) ? "id:$cur->{dev_ids}[0]" : 'name:'.lc($r->{device});
-	push @{$ctx->{met_plan}{$mk}}, { subtype=>$r->{subtype}, watch=>$r->{watch} };
-	return _diff_instances($r,$cur,$ctx,$ref,$new,\@warn) if ($inst);
+	# "change": this plan creates it, gives it instances or gives it a monitor (its rows are only
+	# known in the apply); a metric that changes nothing is already in the template
+	my $mp = { subtype=>$r->{subtype}, watch=>$r->{watch} };
+	push @{$ctx->{met_plan}{$mk}}, $mp;
+	if ($inst) { my @x = _diff_instances($r,$cur,$ctx,$ref,$new,\@warn); _met_change($mp,$x[0]); return @x; }
 
 	if (! $m) {
 		my $pend = ($new && $snmp) ? 1 : 0;
@@ -508,8 +488,11 @@ my (@acc,@err,@warn);
 		push @acc, { kind=>'metric', op=>'view+', ref=>$r->{device}, subtype=>$r->{subtype},
 						 view=>$v, view_id=>$vi->{id}, cid=>$vi->{cid}, cid_ip=>$vi->{cid_ip}, text=>"$ref -> vista \"$v\"" };
 	}
+	_met_change($mp,\@acc);
 	return (\@acc,\@err,\@warn);
 }
+
+sub _met_change { my ($mp,$acc)=@_; $mp->{change}=1 if (grep { $_->{op} =~ /^(provision|instance|watch)$/ } @{$acc || []}); }
 
 #----------------------------------------------------------------------------
 # _diff_instances: the instances that the selector picks on the device, and what each needs

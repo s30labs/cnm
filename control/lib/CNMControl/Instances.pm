@@ -28,7 +28,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Instances;
-$VERSION='0.10';
+$VERSION='0.11';
 use strict;
 use JSON;
 use File::Basename qw(dirname);
@@ -80,6 +80,42 @@ my ($subtype,$text,$rules)=@_;
 	return ($text, 0) if (! $r);
 	return ($1, 1) if ($r->{re} && ($text =~ $r->{re}) && defined $1);
 	return ($text, 1);
+}
+
+#----------------------------------------------------------------------------
+# parse_selector($h) -> (\%selector, $error): a selector as written in a state ({"all": true},
+# {"key": [...]}, {"label_like": "..."} or {"iid": [...]}, and "missing"), checked and normalized.
+# Used by the kinds metric and alert-response (the same text, the same rules)
+#----------------------------------------------------------------------------
+sub parse_selector {
+my $i=shift;
+	return (undef,'instances: un objeto con "all", "key", "label_like" o "iid" (y, si acaso, "missing")') if (ref($i) ne 'HASH');
+	my %h = %$i;
+	my $miss = delete $h{missing};
+	my @k = keys %h;
+	return (undef,'instances: un objeto con "all", "key", "label_like" o "iid" (y, si acaso, "missing")') if ((@k != 1) || ($k[0] !~ /^(all|key|label_like|iid)$/));
+	my %sel=();
+	if ($k[0] eq 'all') {
+		return (undef,'instances.all tiene que ser true') if (! $h{all});
+		return (undef,'instances.missing no vale con "all"') if (defined $miss);
+		$sel{all}=1;
+	}
+	elsif ($k[0] eq 'label_like') {
+		return (undef,'instances.label_like vacio') if (ref($h{label_like}) || $h{label_like} eq '');
+		eval { qr/$h{label_like}/ }; return (undef,"instances.label_like no es una expresion valida") if ($@);
+		$sel{label_like}=$h{label_like};
+	}
+	else {
+		my $l = $h{$k[0]};
+		return (undef,"instances.$k[0] tiene que ser una lista") if ((ref($l) ne 'ARRAY') || (! @$l));
+		return (undef,"instances.$k[0]: cada elemento, un texto no vacio") if (grep { (! defined $_) || ref($_) || ($_ eq '') } @$l);
+		my %u=(); $sel{$k[0]} = [ grep { !$u{$_}++ } map { "$_" } @$l ];
+	}
+	if (defined $miss) {
+		return (undef,'instances.missing: "warn" o "error"') if (ref($miss) || ($miss !~ /^(warn|error)$/));
+		$sel{missing}='warn' if ($miss eq 'warn');
+	}
+	return (\%sel, undef);
 }
 
 #----------------------------------------------------------------------------

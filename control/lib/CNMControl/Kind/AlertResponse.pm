@@ -24,7 +24,10 @@
 #	                                                   it (A4)
 #	  "transports": ["NOC"],                           mail transports by name; the whole set (A5, A7)
 #	  "apps": ["..."],                                 applications by name (or id); the whole set
-#	  "devices": ["srv-web01.local"],                  added; never removed (A6, A7)
+#	  "devices": ["srv-web01.local",                   the device: all its active metrics with the
+#	              {"device": "srv-web02.local",        monitor; or some of its instances, with the
+#	               "instances": {"key": ["C:"]}}],     selector of the kind metric (A6, 8-dic-2026);
+#	                                                   added, never removed (A7, A8)
 #	  "notify_on_clear": true,                         type        flags (A9): on create, absent = no
 #	  "app_on_clear": true,                            type_app
 #	  "app_immediate": true,                           type_run
@@ -46,22 +49,35 @@
 #	0 (it is not written: mod_Configure.sql:2207); transports and applications, all deleted and
 #	inserted again (:284-332); devices, one row per active instance of its template whose watch or
 #	subtype is the monitor (mod_Configure.sql:2611, mod_avisos_dispositivo.php:296-310), and for
-#	mon_snmp one row 'ALL' (:2626). A device is already associated when it has any row of the
-#	response, whatever its form (S3: rows 'ALL' of monitors exist). The engine only reads the
-#	device (crawler/bin/Crawler/Store.pm:6870-6872): I1, to be measured.
+#	mon_snmp one row 'ALL' (:2626).
+#	The unit is the row of the console (A6, revised 8-dic-2026, after REG-CNM-Deuda 4.157 and the
+#	engine fix 0055): a metric without instances (latency, an SNMP or xagent metric with its
+#	monitor) or an instance of a metric. Since 0055 the engine sends the response only for the
+#	rows the device has, by their mname. A device of the state is all its active metrics with the
+#	monitor: the ones it lacks are added, also when it already has others. With "instances", only
+#	the instances that the selector picks (CNMControl::Instances, the same as the kind metric);
+#	its metrics without instances are always included. A row is present when the response has
+#	one with its hiid and its mname (the key of cfg_notification2device, the one INSERT IGNORE
+#	can fill); a row with an empty mname is the whole device for the engine (Store.pm
+#	_notif_instance), and that device lacks nothing. A row of the response that the state does
+#	not ask for, or that is no longer an active metric with the monitor, is a warning: it is not
+#	removed (A8). mon_snmp: one row per device, as before.
 #	The instances are taken in the apply, after the metrics (order 40): a metric of the same
-#	state counts ($ctx->{met_plan}, left by CNMControl::Kind::Metric).
+#	state counts ($ctx->{met_plan}, left by CNMControl::Kind::Metric) when this plan creates it,
+#	gives it instances or gives it the monitor ("change"); one that changes nothing is already in
+#	the template, so that a plan applied is "sin cambios".
 #	Nothing is deleted (A8).
 #	validate, key and diff are pure; read, apply, listing and export_one use $ctx->{dbh}.
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::AlertResponse;
-$VERSION='0.1';
+$VERSION='0.2';
 use strict;
 use JSON;
 use CNMControl::Kind::Metric;
 use CNMControl::Kind::Monitor;
 use CNMControl::Kind::MetricDef;
+use CNMControl::Instances;
 
 my %KEYS  = map { $_=>1 } qw(kind id name monitor subtype severity transports apps devices notify_on_clear app_on_clear app_immediate multi_severity_once window template title_template);
 my @FLAGS = qw(notify_on_clear app_on_clear app_immediate multi_severity_once);
@@ -96,6 +112,35 @@ my ($r,$k,$num)=@_;
 	return (\@l);
 }
 
+# The devices: a name or IP, or {"device": ..., "instances": {selector}} -> (\@names, $error, \%selector by lc name)
+sub _devlist {
+my $r=shift;
+	return (undef) if (! exists $r->{devices});
+	return (undef, "devices tiene que ser una lista") if (ref($r->{devices}) ne 'ARRAY');
+	my (@l,%sel,%seen);
+	foreach my $v (@{$r->{devices}}) {
+		my ($d,$s);
+		if (ref($v) eq 'HASH') {
+			foreach my $k (sort keys %$v) { return (undef, "devices: clave desconocida '$k' (device, instances)") if ($k !~ /^(device|instances)$/); }
+			$d = $v->{device};
+			return (undef, 'devices: falta "device"') if ((! defined $d) || ref($d) || (_trim($d) eq ''));
+			return (undef, "devices: falta \"instances\" en '"._trim($d)."' (o poner solo el dispositivo)") if (! defined $v->{instances});
+			my $e; ($s,$e) = CNMControl::Instances::parse_selector($v->{instances});
+			return (undef, "devices '"._trim($d)."': $e") if ($e);
+			$s = undef if ($s->{all});		# {"all": true} is the device
+		}
+		elsif (defined $v && ! ref($v)) { $d = $v; }
+		else { return (undef, 'devices: cada elemento es un texto o {"device": ..., "instances": ...}'); }
+		my $t = _trim($d);
+		return (undef, "devices: elemento vacio") if ($t eq '');
+		return (undef, "devices: '$t' con caracteres de control") if ($t =~ /[\x00-\x1f]/);
+		return (undef, "devices: '$t' repetido") if ($seen{lc $t}++);
+		push @l, $t;
+		$sel{lc $t} = $s if ($s);
+	}
+	return (\@l, undef, \%sel);
+}
+
 sub validate {
 my ($c,$r)=@_;
 	foreach my $k (keys %$r) { return (undef,"clave desconocida '$k'") if (! $KEYS{$k}); }
@@ -120,11 +165,14 @@ my ($c,$r)=@_;
 		return (undef,'severity: red, orange o yellow') if (ref($r->{severity}) || (! $SEV{$r->{severity}}));
 		$n{severity}=$r->{severity};
 	}
-	foreach my $k (qw(transports apps devices)) {
+	foreach my $k (qw(transports apps)) {
 		my ($l,$e) = _list($r,$k);
 		return (undef,$e) if ($e);
 		$n{$k}=$l if ($l);
 	}
+	my ($dl,$de,$ds) = _devlist($r);
+	return (undef,$de) if ($de);
+	if ($dl) { $n{devices}=$dl; $n{_dsel}=$ds if (%$ds); }
 	foreach my $k (@FLAGS) {
 		next if (! exists $r->{$k});
 		my $v = $r->{$k};
@@ -149,6 +197,9 @@ my ($c,$r)=@_;
 }
 
 sub _in { my $n=shift; return join(',', ('?') x $n); }
+my $TPL = "FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c.id_template_metric=b.id_template_metric";
+# The key of a row of cfg_notification2device: hiid and mname (its primary key, with the device)
+sub _rk { my ($h,$m)=@_; return (defined $h ? $h : '')."|".(defined $m ? $m : ''); }
 
 #----------------------------------------------------------------------------
 # The monitors and metrics that a response can name, once per plan: the monitors of alert_type
@@ -276,7 +327,9 @@ my ($c,$ctx,$rs)=@_;
 		my $in = _in(scalar @all);
 		push @{$tr{$_->[0]}}, $_->[1] foreach (@{ $dbh->selectall_arrayref("SELECT id_cfg_notification,id_register_transport FROM cfg_notification2transport WHERE id_cfg_notification IN ($in)", undef, @all) });
 		push @{$ap{$_->[0]}}, $_->[1] foreach (@{ $dbh->selectall_arrayref("SELECT id_cfg_notification,id_monitor_app FROM cfg_notification2app WHERE id_cfg_notification IN ($in)", undef, @all) });
-		$dv{$_->[0]}{$_->[1]}=1 foreach (@{ $dbh->selectall_arrayref("SELECT DISTINCT id_cfg_notification,id_device FROM cfg_notification2device WHERE id_cfg_notification IN ($in)", undef, @all) });
+		foreach my $x (@{ $dbh->selectall_arrayref("SELECT id_cfg_notification,id_device,iid,hiid,mname FROM cfg_notification2device WHERE id_cfg_notification IN ($in)", undef, @all) }) {
+			$dv{$x->[0]}{$x->[1]}{_rk($x->[3],$x->[4])} = { iid=>$x->[2], hiid=>$x->[3], mname=>$x->[4] };
+		}
 	}
 	# What can be named: mail transports (by name; never their value) and applications
 	my $tcat = $ctx->{cache}{ar_tr} ||= $dbh->selectall_arrayref("SELECT id_register_transport,id_notification_type,name FROM cfg_register_transports", { Slice=>{} });
@@ -286,11 +339,11 @@ my ($c,$ctx,$rs)=@_;
 	foreach my $r (@$rs) { $dev{lc $_} ||= CNMControl::Kind::Metric::_dev_ids($dbh,$_,$ctx) foreach (@{$r->{devices}||[]}); }
 	my @d = sort { $a <=> $b } keys %{{ map { $_=>1 } map { @$_ } grep { @$_ == 1 } values %dev }};
 	my @m = sort keys %{{ map { $_->{_mon}{id}=>1 } grep { $_->{_mon} && ($_->{_mon}{kind} ne 'snmp') } @$rs }};
-	my (%has,%snmp);
+	my (%cand,%snmp);
 	if (@d && @m) {
-		my $q = "SELECT DISTINCT b.id_dev,c.watch,b.subtype FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c.id_template_metric=b.id_template_metric"
+		my $q = "SELECT DISTINCT b.id_dev,b.subtype,c.iid,c.hiid,c.mname,c.label,c.watch $TPL"
 				." WHERE c.status=0 AND b.id_dev IN ("._in(scalar @d).") AND (c.watch IN ("._in(scalar @m).") OR b.subtype IN ("._in(scalar @m)."))";
-		foreach my $x (@{ $dbh->selectall_arrayref($q, undef, @d, @m, @m) }) { $has{$x->[0]}{$x->[1]}=1 if (defined $x->[1]); $has{$x->[0]}{$x->[2]}=1; }
+		push @{$cand{$_->{id_dev}}}, $_ foreach (@{ $dbh->selectall_arrayref($q, { Slice=>{} }, @d, @m, @m) });
 	}
 	if (@d && grep { $_->{_mon} && ($_->{_mon}{kind} eq 'snmp') } @$rs) {
 		$snmp{$_->[0]}=1 foreach (@{ $dbh->selectall_arrayref("SELECT DISTINCT b.id_dev FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c.id_template_metric=b.id_template_metric WHERE b.type='snmp' AND c.status=0 AND b.id_dev IN ("._in(scalar @d).")", undef, @d) });
@@ -299,7 +352,7 @@ my ($c,$ctx,$rs)=@_;
 	foreach my $r (@$rs) {
 		my $k = $c->key($r);
 		$cur{$k} = { row=>(defined $r->{id} ? $row{$r->{id}} : undef), pair=>($pair{$k} || []), other=>($other{$k} || []),
-						 tr=>\%tr, ap=>\%ap, dv=>\%dv, tcat=>$tcat, acat=>$acat, dev=>\%dev, has=>\%has, snmp=>\%snmp };
+						 tr=>\%tr, ap=>\%ap, dv=>\%dv, tcat=>$tcat, acat=>$acat, dev=>\%dev, cand=>\%cand, snmp=>\%snmp };
 	}
 	return \%cur;
 }
@@ -334,43 +387,150 @@ sub _names { my ($ids,$cat,$f)=@_; my %n = map { $_->{$f}=>$_->{name} } @$cat; r
 sub _same_set { my ($x,$y)=@_; return join(',', sort { $a <=> $b } @$x) eq join(',', sort { $a <=> $b } @$y); }
 
 #----------------------------------------------------------------------------
-# _devices($r,$cur,$ctx,$nid) -> (\@add, $already, \@err): the devices to associate
+# The rows of the console (A6, 8-dic-2026)
+#----------------------------------------------------------------------------
+# A row of the template that the response of this monitor offers (mod_Configure.sql:2611)
+sub _mine { my ($m,$x)=@_; return (($x->{subtype} eq $m->{id}) || (defined $x->{watch} && ($x->{watch} eq $m->{id}))) ? 1 : 0; }
+# An instance (and not a metric without instances: 'ALL', or a table: 'TABLE')
+sub _inst { my $x=shift; return ($x->{iid} !~ /^(ALL|TABLE)$/) ? 1 : 0; }
+# The key of an instance, as the kind metric names it (CNMControl::Instances)
+sub _ikey {
+my ($x,$ctx)=@_;
+	return $x->{_key} if (defined $x->{_key});
+	my ($rules) = CNMControl::Instances::rules();
+	my $cat = CNMControl::Kind::Metric->catalog($ctx);
+	my $descr = ($cat->{$x->{subtype}} || {})->{descr};
+	($x->{_key}) = CNMControl::Instances::key($x->{subtype}, CNMControl::Instances::text($x->{label}, $descr), $rules);
+	return $x->{_key};
+}
+sub _show { my ($x,$ctx)=@_; return _inst($x) ? _ikey($x,$ctx) : $x->{mname}; }
+
+#----------------------------------------------------------------------------
+# _pick(\@rows,$selector,$ctx) -> (\@picked,\@err,\@warn): the rows that a selector picks.
+# It chooses among the instances, as CNMControl::Instances::select, with the key of the subtype of
+# each row (a monitor can watch more than one subtype); the metrics without instances of the
+# device are always in
+#----------------------------------------------------------------------------
+sub _pick {
+my ($rows,$sel,$ctx)=@_;
+my (%pick,@err,@warn);
+	my $soft = (defined $sel->{missing} && ($sel->{missing} eq 'warn')) ? 1 : 0;
+	my $miss = sub { if ($soft) { push @warn, $_[0]; } else { push @err, $_[0]; } };
+	my @in = grep { _inst($_) } @$rows;
+	return ([], [ '"instances": sus metricas con este monitor no tienen instancias (basta con el dispositivo)' ], []) if (! @in);
+	my ($rules,$re) = CNMControl::Instances::rules();
+	return ([], [ "reglas de identidad de instancias: $re" ], []) if ($re);
+	my $id = sub { my $x=shift; return _rk($x->{hiid},$x->{mname}); };
+	if ($sel->{iid}) {
+		foreach my $v (@{$sel->{iid}}) {
+			my @m = grep { $_->{iid} eq $v } @in;
+			if (@m) { $pick{$id->($_)}=1 foreach (@m); } else { $miss->("la instancia iid '$v' no existe en el dispositivo"); }
+		}
+	}
+	elsif (defined $sel->{label_like}) {
+		my $rx = qr/$sel->{label_like}/;
+		my @m = grep { defined $_->{label} && ($_->{label} =~ $rx) } @in;
+		if (@m) { $pick{$id->($_)}=1 foreach (@m); } else { $miss->("ninguna instancia casa con label_like '$sel->{label_like}'"); }
+	}
+	elsif ($sel->{key}) {
+		my %st = map { $_->{subtype}=>1 } @in;
+		foreach my $st (sort keys %st) {
+			my (undef,$has) = CNMControl::Instances::key($st,'',$rules);
+			push @warn, "$st no tiene regla de identidad: la clave es el texto entero de la instancia" if ((! $has) && ! $ctx->{warned_rule}{$st}++);
+		}
+		my %k=(); push @{$k{_ikey($_,$ctx)}}, $_ foreach (@in);
+		foreach my $v (@{$sel->{key}}) {
+			my $m = $k{$v} || [];
+			if (! @$m) { $miss->("la clave '$v' no corresponde a ninguna instancia del dispositivo con el monitor (hay: ".join(', ', map { "'$_'" } sort keys %k).")"); }
+			elsif (@$m > 1) { push @err, "la clave '$v' corresponde a ".scalar(@$m)." instancias (iid ".join(', ', map { $_->{iid} } @$m)."): afinar con label_like o con iid"; }
+			else { $pick{$id->($m->[0])}=1; }
+		}
+	}
+	my @p = grep { (! _inst($_)) || $pick{$id->($_)} } @$rows;
+	return (\@p,\@err,\@warn);
+}
+
+#----------------------------------------------------------------------------
+# _devices($r,$cur,$ctx,$nid) -> (\@add, $complete, \@err, \@warn): what each device of the
+# state lacks. An entry: { ref, id_dev or pending, sel, inst (the rows it lacks), later (metrics
+# of this state: their rows are read in the apply), had (rows it already has) }
 #----------------------------------------------------------------------------
 sub _devices {
 my ($r,$cur,$ctx,$nid)=@_;
-	my (@add,@err); my $already=0;
+	my (@add,@err,@warn); my $complete=0;
 	my $m = $r->{_mon};
 	my $cat = CNMControl::Kind::Metric->catalog($ctx);
 	foreach my $ref (@{$r->{devices}||[]}) {
+		my $sel = ($r->{_dsel} || {})->{lc $ref};
 		if (my $to = ($ctx->{gone} || {})->{lc $ref}) { push @err, "el dispositivo '$ref' pasa a ser '$to' en este estado: usar el nombre o la IP nuevos"; next; }
 		my $ids = $cur->{dev}{lc $ref} || [];
 		if (@$ids > 1) { push @err, "hay ".scalar(@$ids)." dispositivos que responden a '$ref'"; next; }
 		my $mk = (@$ids == 1) ? "id:$ids->[0]" : 'name:'.lc($ref);
-		if (! @$ids) {
-			if (! $ctx->{pending}{lc $ref}) {
-				push @err, CNMControl::Kind::Metric::_maybe_derived($ctx->{failed}{lc $ref}, "el dispositivo '$ref' no existe ni se crea en este estado");
-				next;
-			}
-		}
-		elsif (defined $nid && $cur->{dv}{$nid}{$ids->[0]}) { $already++; next; }
-		# Its active instances with this monitor: in the database, or a metric of this state
-		my $pl = ($ctx->{met_plan} || {})->{$mk} || [];
-		my $ok = 0;
-		if ($m->{kind} eq 'snmp') {
-			$ok = 1 if (@$ids && $cur->{snmp}{$ids->[0]});
-			$ok = 1 if (grep { ($cat->{$_->{subtype}} || {})->{type} && ($cat->{$_->{subtype}}{type} eq 'snmp') } @$pl);
-		}
-		else {
-			$ok = 1 if (@$ids && $cur->{has}{$ids->[0]}{$m->{id}});
-			$ok = 1 if (grep { ($_->{subtype} eq $m->{id}) || (defined $_->{watch} && ($_->{watch} eq $m->{id})) } @$pl);
-		}
-		if (! $ok) {
-			push @err, "el dispositivo '$ref' no tiene ninguna metrica activa ".(($m->{kind} eq 'snmp') ? 'SNMP' : "con $m->{show}")." (ni en este estado)";
+		if ((! @$ids) && (! $ctx->{pending}{lc $ref})) {
+			push @err, CNMControl::Kind::Metric::_maybe_derived($ctx->{failed}{lc $ref}, "el dispositivo '$ref' no existe ni se crea en este estado");
 			next;
 		}
-		push @add, { ref=>$ref, (@$ids ? (id_dev=>$ids->[0]) : (pending=>1)) };
+		my $have = (defined $nid && @$ids) ? ($cur->{dv}{$nid}{$ids->[0]} || {}) : {};
+		my $pl = ($ctx->{met_plan} || {})->{$mk} || [];
+		# mon_snmp: one row per device, as before
+		if ($m->{kind} eq 'snmp') {
+			if ($sel) { push @err, "\"instances\" no vale con mon_snmp: es una fila por dispositivo ('$ref')"; next; }
+			if (%$have) { $complete++; next; }
+			my $ok = 0;
+			$ok = 1 if (@$ids && $cur->{snmp}{$ids->[0]});
+			$ok = 1 if (grep { ($cat->{$_->{subtype}} || {})->{type} && ($cat->{$_->{subtype}}{type} eq 'snmp') } @$pl);
+			if (! $ok) { push @err, "el dispositivo '$ref' no tiene ninguna metrica activa SNMP (ni en este estado)"; next; }
+			push @add, { ref=>$ref, (@$ids ? (id_dev=>$ids->[0]) : (pending=>1)), inst=>[], had=>0 };
+			next;
+		}
+		# A row with no mname: the whole device for the engine; it lacks nothing
+		if (grep { ($_->{mname} // '') eq '' } values %$have) {
+			push @warn, "'$ref' tiene en el aviso una fila de todo el dispositivo (sin metrica): el motor avisa de todas sus metricas; \"instances\" no cambia nada" if ($sel);
+			$complete++; next;
+		}
+		my @cand = @$ids ? (grep { _mine($m,$_) } @{$cur->{cand}{$ids->[0]} || []}) : ();
+		my $later = (grep { (($_->{subtype} eq $m->{id}) || (defined $_->{watch} && ($_->{watch} eq $m->{id}))) && $_->{change} } @$pl) ? 1 : 0;
+		if ((! @cand) && (! $later)) {
+			if (%$have) {
+				push @warn, "'$ref': sus filas del aviso (".join(', ', map { $_->{mname} } sort { $a->{mname} cmp $b->{mname} } values %$have).") ya no son metricas activas con $m->{show}: no se quitan (sin borrados)";
+				$complete++; next;
+			}
+			push @err, "el dispositivo '$ref' no tiene ninguna metrica activa con $m->{show} (ni en este estado)";
+			next;
+		}
+		my @want = @cand;
+		if ($sel && @cand) {
+			my ($p,$e,$w) = _pick(\@cand,$sel,$ctx);
+			push @warn, map { "'$ref': $_" } @$w;
+			if (@$e) { push @err, map { "'$ref': $_" } @$e; next; }
+			@want = @$p;
+		}
+		# What it has and the state does not ask for: a warning, never removed (A8)
+		my %w = map { _rk($_->{hiid},$_->{mname}) => 1 } @want;
+		my %c = map { _rk($_->{hiid},$_->{mname}) => $_ } @cand;
+		my (@stale,@extra);
+		foreach my $k (sort keys %$have) {
+			next if ($w{$k});
+			if ($c{$k}) { push @extra, _show($c{$k},$ctx); } else { push @stale, $have->{$k}{mname}; }
+		}
+		push @warn, "'$ref': ".join(', ', @extra).(@extra > 1 ? ' estan' : ' esta')." en el aviso y el estado no lo pide: no se quita (sin borrados)" if (@extra);
+		push @warn, "'$ref': ".join(', ', @stale).(@stale > 1 ? ' estan' : ' esta')." en el aviso y ya no es una metrica activa con $m->{show}: no se quita (sin borrados)" if (@stale);
+		my @miss = grep { ! $have->{_rk($_->{hiid},$_->{mname})} } @want;
+		if ((! @miss) && (! $later)) { $complete++; next; }
+		push @add, { ref=>$ref, (@$ids ? (id_dev=>$ids->[0]) : (pending=>1)), ($sel ? (sel=>$sel) : ()), later=>$later,
+						 had=>scalar(keys %$have), inst=>[ map { +{ iid=>$_->{iid}, hiid=>$_->{hiid}, mname=>$_->{mname}, show=>_show($_,$ctx) } } @miss ] };
 	}
-	return (\@add,$already,\@err);
+	return (\@add,$complete,\@err,\@warn);
+}
+
+# A device in the text of the plan: "srv01 (+ E:, F:; ya tenia 1)"
+sub _dshow {
+my $d=shift;
+	my @p=();
+	push @p, '+ '.join(', ', map { $_->{show} } @{$d->{inst}}) if (@{$d->{inst}} && ($d->{had} || grep { _inst($_) } @{$d->{inst}}));
+	push @p, 'metricas de este estado' if ($d->{later});
+	push @p, "ya tenia $d->{had}" if ($d->{had});
+	return $d->{ref}.($d->{pending} ? ' (nuevo)' : '').(@p ? ' ('.join('; ', @p).')' : '');
 }
 
 sub diff {
@@ -414,9 +574,9 @@ my (@acc,@err,@warn);
 	my ($tids,$te) = $r->{transports} ? _transports($r->{transports},$cur->{tcat}) : (undef,[]);
 	my ($aids,$ae) = $r->{apps} ? _apps($r->{apps},$cur->{acat}) : (undef,[]);
 	push @err, @$te, @$ae;
-	# Devices (A6): added
-	my ($add,$already,$de) = _devices($r,$cur,$ctx,$nid);
-	push @err, @$de;
+	# Devices (A6): the rows they lack, added
+	my ($add,$already,$de,$dw) = _devices($r,$cur,$ctx,$nid);
+	push @err, @$de; push @warn, @$dw;
 	return ([],\@err,\@warn) if (@err);
 
 	my $ref = $c->label($r);
@@ -426,7 +586,7 @@ my (@acc,@err,@warn);
 	$want{title_template} = exists $r->{title_template} ? $r->{title_template} : '';
 	my $tn = sub { _names(shift, $cur->{tcat}, 'id_register_transport'); };
 	my $an = sub { _names(shift, $cur->{acat}, 'id_monitor_app'); };
-	my $dtext = sub { my $l=shift; return join(', ', map { $_->{ref}.($_->{pending} ? ' (nuevo)' : '') } @$l); };
+	my $dtext = sub { my $l=shift; return join(', ', map { _dshow($_) } @$l); };
 	my $ftext = sub { my $h=shift; my @f = grep { $h->{$COL{$_}} } @FLAGS; return @f ? join(', ', map { $FTEXT{$_} } @f) : 'ninguna marca'; };
 
 	# New
@@ -479,7 +639,7 @@ my (@acc,@err,@warn);
 	if ($aids && ! _same_set($aids, $cur->{ap}{$nid} || [])) { $na=$aids; push @what, "aplicaciones ".$an->($cur->{ap}{$nid} || [])." -> ".$an->($aids); }
 	my $ft = $tids || $cur->{tr}{$nid} || []; my $fa = $aids || $cur->{ap}{$nid} || [];
 	if (($nt || $na) && (! @$ft) && (! @$fa)) { return ([], [ "se quedaria sin transportes ni aplicaciones: el motor no lo usaria" ], \@warn); }
-	push @what, "dispositivos + ".$dtext->($add).($already ? " ($already ya asociados)" : '') if (@$add);
+	push @what, "dispositivos + ".$dtext->($add).($already ? " ($already ya completos)" : '') if (@$add);
 	return ([],[],\@warn) if (! @what);
 	push @acc, { kind=>'alert-response', op=>'update', ref=>$ref, id=>$nid, set=>\%set, monitor=>$m->{id}, mkind=>$m->{kind},
 					 (defined $nt ? (transports=>$nt) : ()), (defined $na ? (apps=>$na) : ()), devices=>$add,
@@ -495,14 +655,15 @@ my (@acc,@err,@warn);
 #----------------------------------------------------------------------------
 sub _rows_for {
 my ($dbh,$x,$id_dev)=@_;
-	my $j = "FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c.id_template_metric=b.id_template_metric";
 	if ($x->{mkind} eq 'snmp') {
-		my $h = $dbh->selectall_arrayref("SELECT c.hiid $j WHERE b.type='snmp' AND c.status=0 AND b.id_dev=? ORDER BY c.hiid LIMIT 1", undef, $id_dev);
-		return @$h ? [ [ 'ALL', $h->[0][0], 'mon_snmp' ] ] : [];
+		my $h = $dbh->selectall_arrayref("SELECT c.hiid $TPL WHERE b.type='snmp' AND c.status=0 AND b.id_dev=? ORDER BY c.hiid LIMIT 1", undef, $id_dev);
+		return @$h ? [ { iid=>'ALL', hiid=>$h->[0][0], mname=>'mon_snmp' } ] : [];
 	}
-	return $dbh->selectall_arrayref("SELECT DISTINCT c.iid,c.hiid,c.mname $j WHERE c.status=0 AND b.id_dev=? AND (c.watch=? OR b.subtype=?) ORDER BY c.mname", undef, $id_dev, $x->{monitor}, $x->{monitor});
+	return $dbh->selectall_arrayref("SELECT DISTINCT b.subtype,c.iid,c.hiid,c.mname,c.label,c.watch $TPL WHERE c.status=0 AND b.id_dev=? AND (c.watch=? OR b.subtype=?) ORDER BY c.mname", { Slice=>{} }, $id_dev, $x->{monitor}, $x->{monitor});
 }
 
+# The rows a device lacks, read now (after the metrics of the state): the ones the selector
+# picks, without the ones it has; with a row of the whole device (no mname), none
 sub _add_devices {
 my ($dbh,$nid,$x,$ctx,$warn)=@_;
 	foreach my $d (@{$x->{devices}||[]}) {
@@ -512,13 +673,21 @@ my ($dbh,$nid,$x,$ctx,$warn)=@_;
 			if (@$ids != 1) { push @$warn, "alert-response $x->{ref}: el dispositivo '$d->{ref}' no se encuentra despues de crearlo: no se asocia"; next; }
 			$id = $ids->[0];
 		}
-		my ($n) = $dbh->selectrow_array("SELECT COUNT(*) FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=?", undef, $nid, $id);
-		next if ($n);
+		my %have = map { _rk($_->[0],$_->[1]) => ($_->[1] // '') } @{ $dbh->selectall_arrayref("SELECT hiid,mname FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=?", undef, $nid, $id) };
+		next if (($x->{mkind} eq 'snmp') && %have);
+		next if (grep { $_ eq '' } values %have);
 		my $rows = _rows_for($dbh,$x,$id);
 		if (! @$rows) { push @$warn, "alert-response $x->{ref}: el dispositivo '$d->{ref}' no tiene ninguna metrica activa con el monitor: no se asocia"; next; }
+		if ($d->{sel}) {
+			my ($p,$e) = _pick($rows,$d->{sel},$ctx);
+			if (@$e) { push @$warn, "alert-response $x->{ref}: '$d->{ref}': ".join('; ', @$e).": no se asocia"; next; }
+			$rows = $p;
+		}
 		my ($st) = $dbh->selectrow_array("SELECT status FROM devices WHERE id_dev=?", undef, $id);
-		$dbh->do("INSERT IGNORE INTO cfg_notification2device (id_cfg_notification,id_device,status,iid,hiid,mname) VALUES (?,?,?,?,?,?)", undef,
-					$nid, $id, (defined $st ? $st : 0), @$_) foreach (@$rows);
+		foreach my $w (grep { ! exists $have{_rk($_->{hiid},$_->{mname})} } @$rows) {
+			$dbh->do("INSERT IGNORE INTO cfg_notification2device (id_cfg_notification,id_device,status,iid,hiid,mname) VALUES (?,?,?,?,?,?)", undef,
+						$nid, $id, (defined $st ? $st : 0), $w->{iid}, $w->{hiid}, $w->{mname});
+		}
 	}
 }
 
@@ -641,8 +810,33 @@ my ($c,$ctx,$id)=@_;
 	my $al = $dbh->selectall_arrayref("SELECT a.id_monitor_app,a.name FROM cfg_notification2app b JOIN cfg_monitor_apps a ON a.id_monitor_app=b.id_monitor_app WHERE b.id_cfg_notification=? ORDER BY a.name", undef, $id);
 	my %an=(); $an{lc _trim($_->[1])}++ foreach (@{ $dbh->selectall_arrayref("SELECT id_monitor_app,name FROM cfg_monitor_apps WHERE ready=1") });
 	$x{apps} = [ map { ($an{lc _trim($_->[1])} || 0) > 1 ? "$_->[0]" : $_->[1] } @$al ];
-	my $d = $dbh->selectall_arrayref("SELECT DISTINCT d.name,d.domain FROM cfg_notification2device n JOIN devices d ON d.id_dev=n.id_device WHERE n.id_cfg_notification=? ORDER BY d.name,d.domain", undef, $id);
-	$x{devices} = [ map { "$_->[0].$_->[1]" } @$d ];
+	# Devices (A6, 8-dic-2026): the name when it has all its active metrics with the monitor (or a
+	# row of the whole device, or mon_snmp); with only some of its instances, the selector that
+	# picks them, so that applying the export changes nothing
+	my %have=();
+	foreach my $y (@{ $dbh->selectall_arrayref("SELECT n.id_device,d.name,d.domain,n.iid,n.hiid,n.mname FROM cfg_notification2device n JOIN devices d ON d.id_dev=n.id_device WHERE n.id_cfg_notification=? ORDER BY d.name,d.domain", undef, $id) }) {
+		$have{$y->[0]}{name} = "$y->[1].$y->[2]";
+		$have{$y->[0]}{rows}{_rk($y->[4],$y->[5])} = { iid=>$y->[3], hiid=>$y->[4], mname=>$y->[5] };
+	}
+	my @dv=();
+	foreach my $dev (sort { $have{$a}{name} cmp $have{$b}{name} || $a <=> $b } keys %have) {
+		my $h = $have{$dev}; my $n = $h->{name};
+		if (($m->{kind} eq 'snmp') || grep { ($_->{mname} // '') eq '' } values %{$h->{rows}}) { push @dv, $n; next; }
+		my @cand = grep { _mine($m,$_) } @{ $dbh->selectall_arrayref("SELECT DISTINCT b.subtype,c.iid,c.hiid,c.mname,c.label,c.watch $TPL WHERE c.status=0 AND b.id_dev=? AND (c.watch=? OR b.subtype=?) ORDER BY c.mname", { Slice=>{} }, $dev, $m->{id}, $m->{id}) };
+		my @in  = grep { $h->{rows}{_rk($_->{hiid},$_->{mname})} } @cand;
+		my @out = grep { ! $h->{rows}{_rk($_->{hiid},$_->{mname})} } @cand;
+		if (! @in) { push @warn, "'$n': sus filas del aviso ya no son metricas activas con el monitor: no se exporta"; next; }
+		if (! @out) { push @dv, $n; next; }
+		my @ii = grep { _inst($_) } @in;
+		if ((! @ii) || grep { ! _inst($_) } @out) {
+			push @warn, "'$n': le faltan ".join(', ', map { _show($_,$ctx) } @out)." y no se puede decir con \"instances\": aplicar lo exportado las anadiria";
+			push @dv, $n; next;
+		}
+		my %k=(); $k{_ikey($_,$ctx)}++ foreach (grep { _inst($_) } @cand);
+		my $sel = (grep { $k{_ikey($_,$ctx)} > 1 } @ii) ? { iid=>[ map { "$_->{iid}" } @ii ] } : { key=>[ map { _ikey($_,$ctx) } @ii ] };
+		push @dv, { device=>$n, instances=>$sel };
+	}
+	$x{devices} = \@dv;
 	return (\%x, \@warn);
 }
 

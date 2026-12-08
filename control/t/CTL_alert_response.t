@@ -39,21 +39,23 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 		@r = map { +{ id_cfg_notification=>$_->{id_cfg_notification}, monitor=>$_->{monitor} } } grep { _ci($_->{name}) eq _ci($b[0]) && $_->{monitor} ne $b[1] } @{$t->{notif}}; }
 	elsif ($q =~ /^SELECT id_cfg_notification,id_register_transport FROM cfg_notification2transport WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; @r = map { [ @$_ ] } grep { $i{$_->[0]} } @{$t->{n2t}}; }
 	elsif ($q =~ /^SELECT id_cfg_notification,id_monitor_app FROM cfg_notification2app WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; @r = map { [ @$_ ] } grep { $i{$_->[0]} } @{$t->{n2a}}; }
-	elsif ($q =~ /^SELECT DISTINCT id_cfg_notification,id_device FROM cfg_notification2device WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; my %u=();
-		$u{"$_->{nid}|$_->{dev}"}=[ $_->{nid}, $_->{dev} ] foreach (grep { $i{$_->{nid}} } @{$t->{n2d}}); @r = map { $u{$_} } sort keys %u; }
+	elsif ($q =~ /^SELECT id_cfg_notification,id_device,iid,hiid,mname FROM cfg_notification2device WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b;
+		@r = map { [ $_->{nid}, $_->{dev}, $_->{iid}, $_->{hiid}, $_->{mname} ] } grep { $i{$_->{nid}} } @{$t->{n2d}}; }
+	elsif ($q eq 'SELECT hiid,mname FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=?') {
+		@r = map { [ $_->{hiid}, $_->{mname} ] } grep { $_->{nid}==$b[0] && $_->{dev}==$b[1] } @{$t->{n2d}}; }
 	elsif ($q eq 'SELECT id_register_transport,id_notification_type,name FROM cfg_register_transports') { @r = map { +{ %$_ } } @{$t->{tr}}; }
 	elsif ($q =~ /^SELECT a\.id_monitor_app,a\.name,a\.script,s\.script AS script_ok FROM cfg_monitor_apps a LEFT JOIN cfg_monitor_agent_script s ON s\.script=a\.script WHERE a\.ready=1$/) {
 		@r = map { +{ id_monitor_app=>$_->{id}, name=>$_->{name}, script=>$_->{script}, script_ok=>($t->{scripts}{$_->{script}} ? $_->{script} : undef) } } grep { $_->{ready} } @{$t->{apps}}; }
-	elsif ($q =~ /^SELECT DISTINCT b\.id_dev,c\.watch,b\.subtype FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev IN \(([?,]+)\) AND \(c\.watch IN \(([?,]+)\) OR b\.subtype IN/) {
-		my ($nd,$nm)=(($1=~tr/?//),($2=~tr/?//)); my @d=splice(@b,0,$nd); my %m=map{$_=>1} splice(@b,0,$nm); my %u=();
-		foreach my $d (@d) { foreach my $x (grep { "$_->{status}" eq '0' && ($m{$_->{watch}//''} || $m{$_->{subtype}}) } _tpl($t,$d)) { $u{"$d|".($x->{watch}//'')."|$x->{subtype}"}=[ $d, $x->{watch}, $x->{subtype} ]; } }
-		@r = map { $u{$_} } sort keys %u; }
+	elsif ($q =~ /^SELECT DISTINCT b\.id_dev,b\.subtype,c\.iid,c\.hiid,c\.mname,c\.label,c\.watch FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev IN \(([?,]+)\) AND \(c\.watch IN \(([?,]+)\) OR b\.subtype IN \(([?,]+)\)\)$/) {
+		my ($nd,$nm)=(($1=~tr/?//),($2=~tr/?//)); my @d=splice(@b,0,$nd); my %m=map{$_=>1} splice(@b,0,$nm);
+		foreach my $d (@d) { push @r, map { +{ id_dev=>$d, subtype=>$_->{subtype}, iid=>$_->{iid}, hiid=>$_->{hiid}, mname=>$_->{mname}, label=>$_->{label}, watch=>$_->{watch} } }
+			grep { "$_->{status}" eq '0' && ($m{$_->{watch}//''} || $m{$_->{subtype}}) } _tpl($t,$d); } }
 	elsif ($q =~ /^SELECT DISTINCT b\.id_dev FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE b\.type='snmp' AND c\.status=0 AND b\.id_dev IN/) {
 		my %u=(); foreach my $d (@b) { $u{$d}=1 if (grep { $_->{type} eq 'snmp' && "$_->{status}" eq '0' } _tpl($t,$d)); } @r = map { [$_] } sort keys %u; }
 	elsif ($q =~ /^SELECT c\.hiid FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE b\.type='snmp' AND c\.status=0 AND b\.id_dev=\? ORDER BY c\.hiid LIMIT 1$/) {
 		my @h = sort map { $_->{hiid} } grep { $_->{type} eq 'snmp' && "$_->{status}" eq '0' } _tpl($t,$b[0]); @r = @h ? ([ $h[0] ]) : (); }
-	elsif ($q =~ /^SELECT DISTINCT c\.iid,c\.hiid,c\.mname FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev=\? AND \(c\.watch=\? OR b\.subtype=\?\) ORDER BY c\.mname$/) {
-		@r = map { [ $_->{iid}, $_->{hiid}, $_->{mname} ] } sort { $a->{mname} cmp $b->{mname} } grep { "$_->{status}" eq '0' && ((($_->{watch}//'') eq $b[1]) || ($_->{subtype} eq $b[2])) } _tpl($t,$b[0]); }
+	elsif ($q =~ /^SELECT DISTINCT b\.subtype,c\.iid,c\.hiid,c\.mname,c\.label,c\.watch FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev=\? AND \(c\.watch=\? OR b\.subtype=\?\) ORDER BY c\.mname$/) {
+		@r = map { +{ subtype=>$_->{subtype}, iid=>$_->{iid}, hiid=>$_->{hiid}, mname=>$_->{mname}, label=>$_->{label}, watch=>$_->{watch} } } sort { $a->{mname} cmp $b->{mname} } grep { "$_->{status}" eq '0' && ((($_->{watch}//'') eq $b[1]) || ($_->{subtype} eq $b[2])) } _tpl($t,$b[0]); }
 	# listing
 	elsif ($q =~ /^SELECT c\.id_cfg_notification,c\.name,c\.monitor,c\.severity,a\.cause,m\.description FROM cfg_notifications c LEFT JOIN alert_type a ON a\.monitor=c\.monitor LEFT JOIN cfg_monitor m ON m\.monitor=c\.monitor( WHERE (.*))? ORDER BY c\.name,c\.id_cfg_notification$/) {
 		my $w = $2 || ''; my $like = sub { my ($v,$p)=@_; $p =~ s/^%|%$//g; return defined $v && (index(lc $v, lc $p) >= 0); };
@@ -78,9 +80,9 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q eq 'SELECT a.id_monitor_app,a.name FROM cfg_notification2app b JOIN cfg_monitor_apps a ON a.id_monitor_app=b.id_monitor_app WHERE b.id_cfg_notification=? ORDER BY a.name') {
 		foreach my $x (grep { $_->[0]==$b[0] } @{$t->{n2a}}) { my ($ap)=grep { $_->{id}==$x->[1] } @{$t->{apps}}; push @r, [ $ap->{id}, $ap->{name} ]; } }
 	elsif ($q eq 'SELECT id_monitor_app,name FROM cfg_monitor_apps WHERE ready=1') { @r = map { [ $_->{id}, $_->{name} ] } grep { $_->{ready} } @{$t->{apps}}; }
-	elsif ($q eq 'SELECT DISTINCT d.name,d.domain FROM cfg_notification2device n JOIN devices d ON d.id_dev=n.id_device WHERE n.id_cfg_notification=? ORDER BY d.name,d.domain') {
-		my %u=(); foreach my $x (grep { $_->{nid}==$b[0] } @{$t->{n2d}}) { my ($d)=grep { $_->{id_dev}==$x->{dev} } @{$t->{devices}}; $u{"$d->{name}|$d->{domain}"}=[ $d->{name}, $d->{domain} ] if ($d); }
-		@r = map { $u{$_} } sort keys %u; }
+	elsif ($q eq 'SELECT n.id_device,d.name,d.domain,n.iid,n.hiid,n.mname FROM cfg_notification2device n JOIN devices d ON d.id_dev=n.id_device WHERE n.id_cfg_notification=? ORDER BY d.name,d.domain') {
+		foreach my $x (grep { $_->{nid}==$b[0] } @{$t->{n2d}}) { my ($d)=grep { $_->{id_dev}==$x->{dev} } @{$t->{devices}}; push @r, [ $x->{dev}, $d->{name}, $d->{domain}, $x->{iid}, $x->{hiid}, $x->{mname} ] if ($d); }
+		@r = sort { "$a->[1].$a->[2]" cmp "$b->[1].$b->[2]" } @r; }
 	else { die "query not simulated: $q"; }
 	return [ map { $slice ? (ref($_) eq 'HASH' ? {%$_} : $_) : $_ } @r ];
 }
@@ -139,6 +141,7 @@ sub base {
 			{ id_alert_type=>14, monitor=>'s_disk-dddd', cause=>'Repetida', mname=>'disk', expr=>'v1>1', severity=>2, hide=>0 },
 			{ id_alert_type=>15, monitor=>'s_mem-eeee', cause=>'Repetida', mname=>'mem', expr=>'v1>1', severity=>3, hide=>0 },
 			{ id_alert_type=>16, monitor=>'s_hid-ffff', cause=>'Oculto', mname=>'hid', expr=>'v1>1', severity=>1, hide=>1 },
+			{ id_alert_type=>17, monitor=>'s_dk-gggg', cause=>'Disco > 90', mname=>'disk_mibhost', expr=>'v1>90', severity=>2, hide=>0 },
 		],
 		cm => {
 			'w_mon_tcp-1234' => { description=>'Web 8080', severity=>2, cfg=>1 },
@@ -147,7 +150,7 @@ sub base {
 			'mon_snmp'  => { description=>'Monitor de variable snmp', severity=>2, cfg=>1 },
 			'mon_xagent'=> { description=>'Monitor xagent', severity=>2, cfg=>0 },
 		},
-		snmp => { cpu=>'Uso de CPU', ifx=>'Trafico de interfaz', disk=>'Disco', mem=>'Memoria' },
+		snmp => { cpu=>'Uso de CPU', ifx=>'Trafico de interfaz', disk=>'Disco', mem=>'Memoria', disk_mibhost=>'Uso de disco' },
 		devices => [
 			{ id_dev=>1, name=>'srv-web01', domain=>'local', ip=>'10.0.0.1', status=>0 },
 			{ id_dev=>2, name=>'srv-web02', domain=>'local', ip=>'10.0.0.2', status=>0 },
@@ -155,8 +158,8 @@ sub base {
 			{ id_dev=>4, name=>'srv-x',     domain=>'local', ip=>'10.0.0.4', status=>0 },
 		],
 		tpl => [
-			{ id_dev=>1, subtype=>'ifx', type=>'snmp', rows=>[ { iid=>'1', hiid=>'h1', mname=>'ifx-1', watch=>'s_if-cccc', status=>0 }, { iid=>'2', hiid=>'h2', mname=>'ifx-2', watch=>'s_if-cccc', status=>0 },
-																		 { iid=>'3', hiid=>'h3', mname=>'ifx-3', watch=>'s_if-cccc', status=>1 } ] },
+			{ id_dev=>1, subtype=>'ifx', type=>'snmp', rows=>[ { iid=>'1', hiid=>'h1', mname=>'ifx-1', label=>'Trafico de interfaz eth0 (srv-web01.local)', watch=>'s_if-cccc', status=>0 }, { iid=>'2', hiid=>'h2', mname=>'ifx-2', label=>'Trafico de interfaz eth1 (srv-web01.local)', watch=>'s_if-cccc', status=>0 },
+																		 { iid=>'3', hiid=>'h3', mname=>'ifx-3', label=>'Trafico de interfaz eth2 (srv-web01.local)', watch=>'s_if-cccc', status=>1 } ] },
 			{ id_dev=>1, subtype=>'cpu', type=>'snmp', rows=>[ { iid=>'ALL', hiid=>'hc1', mname=>'cpu', watch=>'s_cpu-aaaa', status=>0 } ] },
 			{ id_dev=>2, subtype=>'cpu', type=>'snmp', rows=>[ { iid=>'ALL', hiid=>'hc2', mname=>'cpu', watch=>'s_cpu-bbbb', status=>0 } ] },
 			{ id_dev=>2, subtype=>'w_mon_tcp-1234', type=>'latency', rows=>[ { iid=>'ALL', hiid=>'hw2', mname=>'w_mon_tcp-1234', watch=>'0', status=>0 } ] },
@@ -351,13 +354,15 @@ sub ntext { my $p=shift; return join("\n", map { $_->{text} } @{$p->{actions}});
 	like(errs($p), qr/el dispositivo 'srv-web02\.local' no tiene ninguna metrica activa con 'Trafico alto' \(s_if-cccc\) \(ni en este estado\)/, 'dispositivo sin metrica con ese monitor: error');
 	($p) = xplan($t, [ ar(name=>'X', monitor=>'Trafico alto', transports=>['NOC'], devices=>['no-existe.local']) ]);
 	like(errs($p), qr/el dispositivo 'no-existe\.local' no existe ni se crea en este estado/, 'dispositivo que no existe');
-	($p) = xplan($t, [ ar(name=>'X', monitor=>'Trafico alto', transports=>['NOC'], devices=>['srv-web02.local']) ], met_plan=>{ 'id:2'=>[ { subtype=>'ifx', watch=>'s_if-cccc' } ] });
+	($p) = xplan($t, [ ar(name=>'X', monitor=>'Trafico alto', transports=>['NOC'], devices=>['srv-web02.local']) ], met_plan=>{ 'id:2'=>[ { subtype=>'ifx', watch=>'s_if-cccc', change=>1 } ] });
 	is(errs($p), '', 'dispositivo con una metrica de este estado con ese monitor');
+	($p) = xplan($t, [ ar(name=>'X', monitor=>'Trafico alto', transports=>['NOC'], devices=>['srv-web02.local']) ], met_plan=>{ 'id:2'=>[ { subtype=>'ifx', watch=>'s_if-cccc' } ] });
+	like(errs($p), qr/no tiene ninguna metrica activa/, 'una metrica de este estado que el plan no cambia no cuenta (ya estaria en la plantilla)');
 	($p) = xplan($t, [ ar(name=>'X', monitor=>'Trafico alto', transports=>['NOC'], devices=>['srv-web02.local']) ], met_plan=>{ 'id:2'=>[ { subtype=>'ifx', watch=>undef } ] });
 	like(errs($p), qr/no tiene ninguna metrica activa/, 'la metrica de este estado sin ese monitor no cuenta');
 	($p) = xplan($t, [ ar(name=>'X', monitor=>'Trafico alto', transports=>['NOC'], devices=>['nuevo.local']) ], pending=>{ 'nuevo.local'=>1 });
 	like(errs($p), qr/'nuevo\.local' no tiene ninguna metrica activa/, 'dispositivo nuevo sin metrica con ese monitor');
-	my ($p2,$e2,$p3,$c2) = run($t, [ ar(name=>'X', monitor=>'Trafico alto', transports=>['NOC'], devices=>['nuevo.local']) ], pending=>{ 'nuevo.local'=>1 }, met_plan=>{ 'name:nuevo.local'=>[ { subtype=>'ifx', watch=>'s_if-cccc' } ] });
+	my ($p2,$e2,$p3,$c2) = run($t, [ ar(name=>'X', monitor=>'Trafico alto', transports=>['NOC'], devices=>['nuevo.local']) ], pending=>{ 'nuevo.local'=>1 }, met_plan=>{ 'name:nuevo.local'=>[ { subtype=>'ifx', watch=>'s_if-cccc', change=>1 } ] });
 	is(errs($p2), '', 'dispositivo nuevo con una metrica de este estado');
 	like(ntext($p2), qr/dispositivos nuevo\.local \(nuevo\)/, 'el plan dice que es nuevo');
 	like(join("\n", @{$c2->{apply_warnings}}), qr/'nuevo\.local' no se encuentra despues de crearlo: no se asocia/, 'al aplicar, si no aparece, un aviso (no se escribe nada de el)');
@@ -426,7 +431,7 @@ sub ntext { my $p=shift; return join("\n", map { $_->{text} } @{$p->{actions}});
 	my $t = base();
 	my ($p,$e,$p2) = run($t, [ ar(id=>100, name=>'CPU alta - NOC', monitor=>'s_cpu-aaaa', transports=>['Guardia','NOC'], devices=>['srv-db01.local','srv-web01.local'], notify_on_clear=>JSON::false) ]);
 	is(errs($p), '', 'cambiar transportes, dispositivos y una marca');
-	like(ntext($p), qr/aviso al borrarse no; transportes NOC -> NOC, Guardia; dispositivos \+ srv-web01\.local \(1 ya asociados\)/, 'el plan: transportes, dispositivos (uno ya asociado, con fila ALL) y marca');
+	like(ntext($p), qr/aviso al borrarse no; transportes NOC -> NOC, Guardia; dispositivos \+ srv-web01\.local \(1 ya completos\)/, 'el plan: transportes, dispositivos (uno ya asociado, con fila ALL) y marca');
 	is_deeply([ sort map { $_->[1] } grep { $_->[0]==100 } @{$t->{n2t}} ], [1,2], 'transportes: el conjunto entero');
 	is_deeply([ sort map { "$_->{dev}:$_->{iid}" } grep { $_->{nid}==100 } @{$t->{n2d}} ], [ '1:ALL', '3:ALL' ], 'dispositivos: anadido srv-web01 (su instancia de cpu); el que tenia ALL, intacto');
 	is(FakeAR::_n($t,100)->{type}, 0, 'marca cambiada');
@@ -471,6 +476,129 @@ sub ntext { my $p=shift; return join("\n", map { $_->{text} } @{$p->{actions}});
 	$e = apply_plan($c,$p);
 	is(scalar(@{$t->{notif}}).'|'.(scalar(@$e) ? 'error' : 'ok'), "$n0|error", 'fallo al escribir los dispositivos: deshecho entero');
 	is_deeply($c->{apply_warnings} || [], [], 'deshecho: no dice que se ha creado');
+}
+
+#--- instances (A6, 8-dic-2026: the unit is the row of the console) --------------------
+sub disks {
+	my $t = base();
+	my $dk = sub { my ($dev,$iid,$txt,$st)=@_; return { iid=>$iid, hiid=>"hd$dev-$iid", mname=>"disk_mibhost-$iid", label=>"Uso de disco $txt (srv)", watch=>'s_dk-gggg', status=>($st // 0) }; };
+	push @{$t->{tpl}}, { id_dev=>1, subtype=>'disk_mibhost', type=>'snmp', rows=>[ $dk->(1,'1','C:\ Label:OS'), $dk->(1,'2','E:\ Label:Datos'), $dk->(1,'3','F:\ Label:Logs'), $dk->(1,'4','G:\ Label:Viejo',1) ] };
+	push @{$t->{tpl}}, { id_dev=>2, subtype=>'disk_mibhost', type=>'snmp', rows=>[ $dk->(2,'1','/'), $dk->(2,'2','/boot') ] };
+	push @{$t->{tpl}}, { id_dev=>4, subtype=>'disk_mibhost', type=>'snmp', rows=>[ $dk->(4,'1','C:\ Label:A'), $dk->(4,'2','C:\ Label:B'), $dk->(4,'3','D:\ Label:X') ] };
+	push @{$t->{notif}}, { id_cfg_notification=>110, monitor=>'s_dk-gggg', name=>'Disco - NOC', severity=>2, type=>1, type_app=>0, type_run=>0, type_mwatch=>0, wsize=>0, template=>'', title_template=>'', id_alert_type=>17 };
+	push @{$t->{n2t}}, [ 110, 1 ];
+	push @{$t->{n2d}}, { nid=>110, dev=>1, iid=>'1', hiid=>'hd1-1', mname=>'disk_mibhost-1', status=>0 };
+	return $t;
+}
+sub rows110 { my ($t,$dev)=@_; return [ sort map { $_->{mname} } grep { $_->{nid}==110 && $_->{dev}==$dev } @{$t->{n2d}} ]; }
+sub d110 { return ar(id=>110, name=>'Disco - NOC', monitor=>'Disco > 90', devices=>[ @_ ]); }
+{
+	my $v = sub { my ($n,$e) = $AR->validate({ kind=>'alert-response', name=>'A', monitor=>'m', @_ }); return ($n,$e // ''); };
+	my ($n,$e) = $v->(devices=>[ 'a.local', { device=>' b.local ', instances=>{ key=>['C:'] } } ]);
+	is($e, '', 'devices: texto y objeto con instances');
+	is_deeply([ $n->{devices}, $n->{_dsel} ], [ [ 'a.local', 'b.local' ], { 'b.local'=>{ key=>['C:'] } } ], 'devices: normaliza el nombre y guarda el selector');
+	(undef,$e) = $v->(devices=>[ { device=>'b.local' } ]);
+	like($e, qr/falta "instances" en 'b\.local'/, 'devices: objeto sin instances');
+	(undef,$e) = $v->(devices=>[ { device=>'b.local', instances=>{ key=>['C:'] }, otra=>1 } ]);
+	like($e, qr/clave desconocida 'otra'/, 'devices: clave desconocida en el objeto');
+	(undef,$e) = $v->(devices=>[ { instances=>{ key=>['C:'] } } ]);
+	like($e, qr/falta "device"/, 'devices: objeto sin device');
+	(undef,$e) = $v->(devices=>[ { device=>'b.local', instances=>{ key=>'C:' } } ]);
+	like($e, qr/devices 'b\.local': instances\.key tiene que ser una lista/, 'devices: selector mal escrito (el mismo texto que metric)');
+	(undef,$e) = $v->(devices=>[ 'b.local', { device=>'B.local', instances=>{ key=>['C:'] } } ]);
+	like($e, qr/'B\.local' repetido/, 'devices: el mismo dispositivo dos veces');
+	($n) = $v->(devices=>[ { device=>'b.local', instances=>{ all=>JSON::true } } ]);
+	ok(! $n->{_dsel}, 'devices: {"all": true} es el dispositivo');
+	(undef,$e) = $v->(devices=>[ ['x'] ]);
+	like($e, qr/cada elemento es un texto o \{"device"/, 'devices: elemento que no es texto ni objeto');
+}
+{
+	# The device: the rows it lacks are added, also when it already has one (A6, 8-dic-2026)
+	my $t = disks();
+	my ($p,$e,$p2,$c) = run($t, [ d110('srv-web01.local') ]);
+	is(errs($p), '', 'completar: sin errores');
+	like(ntext($p), qr/^110 'Disco - NOC': dispositivos \+ srv-web01\.local \(\+ E:, F:; ya tenia 1\)$/, 'completar: el plan dice las instancias que faltan');
+	is_deeply($e, [], 'completar: aplica');
+	is_deeply(rows110($t,1), [ 'disk_mibhost-1', 'disk_mibhost-2', 'disk_mibhost-3' ], 'completar: C:, E: y F:, no la inactiva G:');
+	is(scalar @{$p2->{actions}}.'|'.errs($p2), '0|', 'completar: aplicar dos veces no cambia nada');
+	my ($f) = grep { $_->{nid}==110 && $_->{mname} eq 'disk_mibhost-2' } @{$t->{n2d}};
+	is("$f->{iid}|$f->{hiid}|$f->{status}", '2|hd1-2|0', 'completar: la fila como la consola (iid, hiid, estado del dispositivo)');
+}
+{
+	my $t = disks();
+	my ($p) = xplan($t, [ d110({ device=>'srv-web01.local', instances=>{ key=>['C:'] } }) ]);
+	is(scalar @{$p->{actions}}.'|'.errs($p).'|'.warns($p), '0||', 'selector: solo C:, que ya esta: sin cambios ni avisos');
+	my ($p1,$e1,$p12) = run($t, [ d110({ device=>'srv-web01.local', instances=>{ key=>['C:','E:'] } }) ]);
+	like(ntext($p1), qr/dispositivos \+ srv-web01\.local \(\+ E:; ya tenia 1\)$/, 'selector: anade E:');
+	is_deeply(rows110($t,1), [ 'disk_mibhost-1', 'disk_mibhost-2' ], 'selector: escribe solo E: (no F:)');
+	is(scalar @{$p12->{actions}}, 0, 'selector: aplicar dos veces no cambia nada');
+	($p) = xplan($t, [ d110({ device=>'srv-web01.local', instances=>{ key=>['C:'] } }) ]);
+	is(scalar @{$p->{actions}}.'|'.errs($p), '0|', 'el estado pide menos de lo que hay: no se quita nada (A8)');
+	like(warns($p), qr/'srv-web01\.local': E: esta en el aviso y el estado no lo pide: no se quita \(sin borrados\)/, 'el estado pide menos de lo que hay: aviso');
+	($p) = xplan($t, [ d110({ device=>'srv-web01.local', instances=>{ label_like=>'disco F:' } }) ]);
+	like(ntext($p), qr/\+ F:; ya tenia 2/, 'label_like: elige por la etiqueta');
+	($p) = xplan($t, [ d110({ device=>'srv-web01.local', instances=>{ iid=>['3'] } }) ]);
+	like(ntext($p), qr/\+ F:; ya tenia 2/, 'iid: elige por el iid');
+}
+{
+	my $t = disks();
+	my ($p) = xplan($t, [ d110({ device=>'srv-web01.local', instances=>{ key=>['G:'] } }) ]);
+	like(errs($p), qr/'srv-web01\.local': la clave 'G:' no corresponde a ninguna instancia del dispositivo con el monitor \(hay: 'C:', 'E:', 'F:'\)/, 'una clave que no esta (G: inactiva): error, con las que hay');
+	is(scalar @{$p->{actions}}, 0, 'una clave que no esta: nada');
+	($p) = xplan($t, [ d110({ device=>'srv-web01.local', instances=>{ key=>['G:','E:'], missing=>'warn' } }) ]);
+	is(errs($p), '', 'missing warn: sin error');
+	like(warns($p), qr/la clave 'G:' no corresponde/, 'missing warn: aviso');
+	like(ntext($p), qr/\+ E:; ya tenia 1/, 'missing warn: anade las que si estan');
+	($p) = xplan($t, [ d110({ device=>'srv-x.local', instances=>{ key=>['C:'] } }) ]);
+	like(errs($p), qr/la clave 'C:' corresponde a 2 instancias \(iid 1, 2\): afinar con label_like o con iid/, 'una clave de dos instancias: error');
+	($p) = xplan($t, [ d110({ device=>'srv-x.local', instances=>{ label_like=>'Label:B' } }) ]);
+	like(ntext($p), qr/dispositivos \+ srv-x\.local \(\+ C:\)$/, 'dos C: en el mismo equipo: label_like las distingue');
+	($p) = xplan($t, [ ar(id=>100, name=>'CPU alta - NOC', monitor=>'CPU alta', devices=>[ { device=>'srv-web01.local', instances=>{ key=>['C:'] } } ]) ]);
+	like(errs($p), qr/"instances": sus metricas con este monitor no tienen instancias \(basta con el dispositivo\)/, 'instances en un monitor de metricas sin instancias: error');
+	($p) = xplan($t, [ ar(name=>'S', monitor=>'mon_snmp', transports=>['NOC'], devices=>[ { device=>'srv-web01.local', instances=>{ key=>['C:'] } } ]) ]);
+	like(errs($p), qr/"instances" no vale con mon_snmp/, 'instances con mon_snmp: error');
+}
+{
+	# A row of the whole device (no mname): it lacks nothing. A row no longer active: a warning
+	my $t = disks();
+	push @{$t->{n2d}}, { nid=>110, dev=>2, iid=>'ALL', hiid=>'none', mname=>'', status=>0 };
+	my ($p) = xplan($t, [ d110('srv-web02.local') ]);
+	is(scalar @{$p->{actions}}.'|'.errs($p).'|'.warns($p), '0||', 'fila de todo el dispositivo: completo, nada que anadir');
+	($p) = xplan($t, [ d110({ device=>'srv-web02.local', instances=>{ key=>['/'] } }) ]);
+	like(warns($p), qr/fila de todo el dispositivo \(sin metrica\): el motor avisa de todas sus metricas/, 'fila de todo el dispositivo con instances: aviso');
+	$t = disks();
+	push @{$t->{n2d}}, { nid=>110, dev=>1, iid=>'9', hiid=>'hd1-9', mname=>'disk_mibhost-9', status=>0 };
+	($p) = xplan($t, [ d110('srv-web01.local') ]);
+	like(warns($p), qr/'srv-web01\.local': disk_mibhost-9 esta en el aviso y ya no es una metrica activa con 'Disco > 90' \(s_dk-gggg\): no se quita/, 'fila de una metrica que ya no esta activa: aviso');
+	like(ntext($p), qr/\+ E:, F:; ya tenia 2/, 'fila que ya no esta activa: las que faltan, igual');
+}
+{
+	# A new response with a selector: written in the apply, read again there
+	my $t = disks();
+	my ($p,$e,$p2) = run($t, [ ar(name=>'Disco - Guardia', monitor=>'Disco > 90', transports=>['Guardia'],
+		devices=>[ { device=>'srv-web01.local', instances=>{ key=>['C:','F:'] } }, 'srv-web02.local' ]) ]);
+	is(errs($p), '', 'crear con selector: sin errores');
+	like(ntext($p), qr/dispositivos srv-web01\.local \(\+ C:, F:\), srv-web02\.local \(\+ \/, \/boot\)$/, 'crear con selector: el plan');
+	my ($n) = grep { $_->{name} eq 'Disco - Guardia' } @{$t->{notif}};
+	is_deeply([ sort map { "$_->{dev}:$_->{mname}" } grep { $_->{nid}==$n->{id_cfg_notification} } @{$t->{n2d}} ],
+				 [ '1:disk_mibhost-1', '1:disk_mibhost-3', '2:disk_mibhost-1', '2:disk_mibhost-2' ], 'crear con selector: C: y F: de srv-web01, todo srv-web02');
+	is(scalar @{$p2->{actions}}.'|'.errs($p2), '0|', 'crear con selector: aplicar dos veces no cambia nada');
+}
+{
+	# export: the selector when it lacks instances, so that applying it changes nothing
+	my $t = disks();
+	push @{$t->{n2d}}, { nid=>110, dev=>2, iid=>'1', hiid=>'hd2-1', mname=>'disk_mibhost-1', status=>0 }, { nid=>110, dev=>2, iid=>'2', hiid=>'hd2-2', mname=>'disk_mibhost-2', status=>0 },
+						  { nid=>110, dev=>4, iid=>'1', hiid=>'hd4-1', mname=>'disk_mibhost-1', status=>0 };
+	my ($r,$w) = $AR->export_one(ctx($t), 110);
+	is_deeply($r->{devices}, [ { device=>'srv-web01.local', instances=>{ key=>['C:'] } }, 'srv-web02.local', { device=>'srv-x.local', instances=>{ iid=>['1'] } } ],
+				 'export: con selector si le faltan (por iid si la clave se repite); el nombre si las tiene todas');
+	is_deeply($w, [], 'export: sin avisos');
+	my ($p) = xplan($t, [ JSON->new->decode(JSON->new->encode($r)) ]);
+	is(scalar @{$p->{actions}}.'|'.errs($p).'|'.warns($p), '0||', 'export con selectores aplicado: sin cambios ni avisos');
+	push @{$t->{n2d}}, { nid=>110, dev=>3, iid=>'5', hiid=>'x', mname=>'disk_mibhost-5', status=>0 };
+	($r,$w) = $AR->export_one(ctx($t), 110);
+	ok(! grep { ! ref($_) && /srv-db01/ } @{$r->{devices}}, 'export: un dispositivo con filas que ya no estan activas no se exporta');
+	like(join("\n", @$w), qr/'srv-db01\.local': sus filas del aviso ya no son metricas activas con el monitor: no se exporta/, 'export: y lo avisa');
 }
 
 #--- list and export ---------------------------------------------------------------------

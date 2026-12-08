@@ -115,16 +115,19 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q eq 'SELECT id_cfg_notification,monitor FROM cfg_notifications WHERE name=? AND monitor<>?') { @r = map { +{ id_cfg_notification=>$_->{id_cfg_notification}, monitor=>$_->{monitor} } } grep { lc($_->{name}) eq lc($b[0]) && $_->{monitor} ne $b[1] } @{$t->{notif}||[]}; }
 	elsif ($q =~ /^SELECT id_cfg_notification,id_register_transport FROM cfg_notification2transport WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; @r = map { [ @$_ ] } grep { $i{$_->[0]} } @{$t->{n2t}||[]}; }
 	elsif ($q =~ /^SELECT id_cfg_notification,id_monitor_app FROM cfg_notification2app WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; @r = map { [ @$_ ] } grep { $i{$_->[0]} } @{$t->{n2a}||[]}; }
-	elsif ($q =~ /^SELECT DISTINCT id_cfg_notification,id_device FROM cfg_notification2device WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b; my %u=();
-		$u{"$_->{nid}|$_->{dev}"}=[ $_->{nid}, $_->{dev} ] foreach (grep { $i{$_->{nid}} } @{$t->{n2d}||[]}); @r = map { $u{$_} } sort keys %u; }
+	elsif ($q =~ /^SELECT id_cfg_notification,id_device,iid,hiid,mname FROM cfg_notification2device WHERE id_cfg_notification IN/) { my %i=map{$_=>1}@b;
+		@r = map { [ $_->{nid}, $_->{dev}, $_->{iid}, $_->{hiid}, $_->{mname} ] } grep { $i{$_->{nid}} } @{$t->{n2d}||[]}; }
+	elsif ($q eq 'SELECT hiid,mname FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=?') {
+		@r = map { [ $_->{hiid}, $_->{mname} ] } grep { $_->{nid}==$b[0] && $_->{dev}==$b[1] } @{$t->{n2d}||[]}; }
 	elsif ($q eq 'SELECT id_register_transport,id_notification_type,name FROM cfg_register_transports') { @r = map { +{ %$_ } } @{$t->{tr}||[]}; }
 	elsif ($q =~ /^SELECT a\.id_monitor_app,a\.name,a\.script,s\.script AS script_ok FROM cfg_monitor_apps a/) { @r = map { +{ %$_ } } @{$t->{mapps}||[]}; }
-	elsif ($q =~ /^SELECT DISTINCT b\.id_dev,c\.watch,b\.subtype FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev IN \(([?,]+)\) AND \(c\.watch IN \(([?,]+)\) OR b\.subtype IN/) {
-		my ($nd,$nm)=(($1=~tr/?//),($2=~tr/?//)); my %d=map{$_=>1} splice(@b,0,$nd); my %m=map{$_=>1} splice(@b,0,$nm); my %u=();
-		foreach my $tm (grep { $d{$_->{id_dev}} } @{$t->{tpl}||[]}) { foreach my $x (grep { "$_->{status}" eq '0' && ($m{$_->{watch}//''} || $m{$tm->{subtype}}) } @{$tm->{rows}}) { $u{"$tm->{id_dev}|".($x->{watch}//'')."|$tm->{subtype}"}=[ $tm->{id_dev}, $x->{watch}, $tm->{subtype} ]; } }
-		@r = map { $u{$_} } sort keys %u; }
-	elsif ($q =~ /^SELECT DISTINCT c\.iid,c\.hiid,c\.mname FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev=\? AND \(c\.watch=\? OR b\.subtype=\?\) ORDER BY c\.mname$/) {
-		foreach my $tm (grep { $_->{id_dev}==$b[0] } @{$t->{tpl}||[]}) { push @r, map { [ $_->{iid}, $_->{hiid}, $_->{mname} ] } grep { "$_->{status}" eq '0' && ((($_->{watch}//'') eq $b[1]) || ($tm->{subtype} eq $b[2])) } @{$tm->{rows}}; } }
+	elsif ($q =~ /^SELECT DISTINCT b\.id_dev,b\.subtype,c\.iid,c\.hiid,c\.mname,c\.label,c\.watch FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev IN \(([?,]+)\) AND \(c\.watch IN \(([?,]+)\) OR b\.subtype IN \(([?,]+)\)\)$/) {
+		my ($nd,$nm)=(($1=~tr/?//),($2=~tr/?//)); my %d=map{$_=>1} splice(@b,0,$nd); my %m=map{$_=>1} splice(@b,0,$nm);
+		foreach my $tm (grep { $d{$_->{id_dev}} } @{$t->{tpl}||[]}) { push @r, map { +{ id_dev=>$tm->{id_dev}, subtype=>$tm->{subtype}, iid=>$_->{iid}, hiid=>$_->{hiid}, mname=>$_->{mname}, label=>$_->{label}, watch=>$_->{watch} } }
+			grep { "$_->{status}" eq '0' && ($m{$_->{watch}//''} || $m{$tm->{subtype}}) } @{$tm->{rows}}; } }
+	elsif ($q =~ /^SELECT DISTINCT b\.subtype,c\.iid,c\.hiid,c\.mname,c\.label,c\.watch FROM prov_template_metrics b JOIN prov_template_metrics2iid c ON c\.id_template_metric=b\.id_template_metric WHERE c\.status=0 AND b\.id_dev=\? AND \(c\.watch=\? OR b\.subtype=\?\) ORDER BY c\.mname$/) {
+		foreach my $tm (grep { $_->{id_dev}==$b[0] } @{$t->{tpl}||[]}) { push @r, map { +{ subtype=>$tm->{subtype}, iid=>$_->{iid}, hiid=>$_->{hiid}, mname=>$_->{mname}, label=>$_->{label}, watch=>$_->{watch} } } grep { "$_->{status}" eq '0' && ((($_->{watch}//'') eq $b[1]) || ($tm->{subtype} eq $b[2])) } @{$tm->{rows}}; }
+		@r = sort { $a->{mname} cmp $b->{mname} } @r; }
 	else { die "query not simulated: $q"; }
 	return [ map { $slice ? {%$_} : $_ } @r ];
 }
@@ -2024,7 +2027,7 @@ is(CNMControl::Kind::Metric::_latency_detectable('w_mon_ssh-1',22).CNMControl::K
 	is($errs->($p), '', 'avisos: monitor, metrica y aviso en un paso, sin errores');
 	is(join(' | ', map { "$_->{kind}.$_->{op}" } @{$p->{actions}}), 'monitor.create | metric.provision | metric.watch | alert-response.create', 'avisos: el aviso, despues de la metrica');
 	my $id = 's_custom_nocred-'.substr(Digest::MD5::md5_hex('correo lento'),0,8);
-	like($p->{actions}[-1]{text}, qr/crear sobre 'Correo lento' \(\Q$id\E\), severidad roja; transportes NOC; ninguna marca; dispositivos tda-00\.local$/, 'avisos: el monitor del mismo estado, por su causa');
+	like($p->{actions}[-1]{text}, qr/crear sobre 'Correo lento' \(\Q$id\E\), severidad roja; transportes NOC; ninguna marca; dispositivos tda-00\.local \(metricas de este estado\)$/, 'avisos: el monitor del mismo estado, por su causa');
 	($c) = ctx($t); $e = apply_plan($c,$p);
 	is(scalar(@$e), 0, 'avisos: apply sin errores') or diag(join("\n",@$e));
 	my ($n) = @{$t->{notif}||[]};
@@ -2042,7 +2045,7 @@ is(CNMControl::Kind::Metric::_latency_detectable('w_mon_ssh-1',22).CNMControl::K
 		{ kind=>'alert-response', id=>41, name=>'Correo lento - NOC', monitor=>$id, devices=>['tda-01.local'] } ] });
 	($c) = ctx($t); my $p4 = make_plan($c,$b4);
 	is($errs->($p4), '', 'avisos: anadir un dispositivo con su metrica, por id');
-	like($p4->{actions}[-1]{text}, qr/^41 'Correo lento - NOC': dispositivos \+ tda-01\.local$/, 'avisos: el plan lo dice');
+	like($p4->{actions}[-1]{text}, qr/^41 'Correo lento - NOC': dispositivos \+ tda-01\.local \(metricas de este estado\)$/, 'avisos: el plan lo dice');
 	($c) = ctx($t); $e = apply_plan($c,$p4);
 	is(join(',', map { "$_->{dev}" } grep { $_->{nid}==41 } @{$t->{n2d}}), '12,13', 'avisos: anadido');
 }
