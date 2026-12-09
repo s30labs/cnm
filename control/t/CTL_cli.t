@@ -19,4 +19,7 @@ my %first = map { my $x=$_; $x =~ s/^'|'$//g; $x =~ s/[=!:+].*$//; (split(/\|/,$
 my %used = map { $_ => 1 } ($src =~ /\$o\{'?([\w\-]+)'?\}/g);
 ok(scalar(keys %used) > 5, 'las opciones que lee el programa');
 foreach my $u (sort keys %used) { ok($first{$u}, "\$o{$u}: es el primer nombre de su opcion"); }
+# umask(077) before anything is written (runs, copies of deletes): measured 0666 under actionsd
+my ($pre) = $src =~ /^(.*?)GetOptionsFromArray\(/s;
+like($pre, qr/^umask\(077\);$/m, 'umask(077) antes de leer las opciones y de escribir nada');
 done_testing();

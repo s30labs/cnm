@@ -24,9 +24,10 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.50';
+$VERSION='0.51';
 use strict;
 use JSON;
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use CNMControl::Kind::View;
 use CNMControl::Kind::Device;
 use CNMControl::Kind::Metric;
@@ -253,9 +254,16 @@ my ($ctx,$plan,$dir,$lim,$free)=@_;
 	my $pct = 100 * ($avail - $bytes) / $total;
 	return (undef, sprintf("con la copia quedaria un %.0f%% libre y el minimo es %d%% (backup.min_free_pct): no se borra nada", $pct, $lim->{backup}{min_free_pct}))
 		if ($pct < $lim->{backup}{min_free_pct});
-	if (! -d $dir) { mkdir($dir, 0700) or return (undef, "no se puede crear $dir: $!"); }
+	# Only for its user (0700 and 0600), whatever the umask; a new directory, never through a link
+	return (undef, "$dir ya existe: no se escribe la copia encima") if (-e $dir || -l $dir);
+	mkdir($dir, 0700) or return (undef, "no se puede crear $dir: $!");
+	chmod(0700, $dir) or return (undef, "no se pueden poner los permisos de $dir: $!");
 	foreach my $n (sort keys %f) {
-		open(my $fh, '>:raw', "$dir/$n") or return (undef, "no se puede escribir $dir/$n: $!");
+		my $old = umask(077);
+		my $ok = sysopen(my $fh, "$dir/$n", O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW, 0600);
+		umask($old);
+		return (undef, "no se puede escribir $dir/$n: $!") if (! $ok);
+		binmode($fh);
 		my $t = $f{$n}; utf8::encode($t) if (utf8::is_utf8($t));
 		print $fh $t; close($fh) or return (undef, "no se puede escribir $dir/$n: $!");
 	}

@@ -730,10 +730,16 @@ sub d110 { return ar(id=>110, name=>'Disco - NOC', monitor=>'Disco > 90', device
 	my $dir = tempdir(CLEANUP=>1);
 	my ($pb,$cb) = xplan($t, [ $del ]);
 	my $lim = { max_delete=>{ 'alert-response'=>10 }, backup=>{ max_mb=>2048, min_free_pct=>20 } };
+	my $um = umask(000);
 	my ($sum,$be) = CNMControl::Core::backup_deletes($cb,$pb,"$dir/backup",$lim, sub { return (50e9, 84e9); });
+	umask($um);
 	is($be // '', '', 'copia: sin errores');
 	is("$sum->{objects}|$sum->{rows}", '1|6', 'copia: 1 objeto, 6 filas (aviso, transporte, aplicacion, dispositivo, 2 avisos enviados)');
 	ok(-f "$dir/backup/$_", "copia: $_") foreach (qw(manifest.json state.json db.sql LEEME.txt));
+	is(sprintf('%04o', (stat("$dir/backup"))[2] & 07777), '0700', 'copia: el directorio, 0700');
+	is(join(',', map { sprintf('%04o', (stat("$dir/backup/$_"))[2] & 07777) } qw(manifest.json state.json db.sql LEEME.txt)), '0600,0600,0600,0600', 'copia: los ficheros, 0600 (con umask 000, como actionsd)');
+	my ($s0,$be0) = CNMControl::Core::backup_deletes($cb,$pb,"$dir/backup",$lim, sub { return (50e9, 84e9); });
+	like($be0, qr/ya existe: no se escribe la copia encima/, 'copia: nunca encima de otra');
 	my $sql = do { local $/; open(my $fh,'<:raw',"$dir/backup/db.sql"); <$fh> };
 	like($sql, qr/^SET NAMES utf8;\nSTART TRANSACTION;\n/m, 'db.sql: una transaccion');
 	like($sql, qr/INSERT INTO cfg_notifications \(.*`id_cfg_notification`.*\) VALUES \(.*'100'.*'CPU alta - NOC'/, 'db.sql: el aviso con su id');

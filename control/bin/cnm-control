@@ -34,7 +34,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.33';
+my $VERSION     = '0.34';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -200,6 +200,9 @@ my $cmd = shift @ARGS;
 if ((defined $cmd) && ($cmd =~ /^--?h(elp)?$/)) { print $USAGE; exit 0; }
 usage("falta la orden") if (! defined $cmd);
 my %o=();
+# What cnm-control writes (runs, copies, outputs) is only for its user, whatever the umask of who
+# launches it (actionsd: 000; measured, cnm-11-8-test, 9-dic-2026, the copy of a delete with 0666)
+umask(077);
 GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
@@ -488,7 +491,8 @@ my ($do_apply,$job)=@_;
 	my $ndel = delete_counts($plan);
 	if (%$ndel && ! $do_apply) {
 		my ($lim,undef,$le) = load_limits();
-		print "BORRADO: para aplicarlo, cnm-control plan ... --save y cnm-control apply ... --plan ID --allow-delete --confirm\n";
+		my $in = join(' ', (map { "-f $_" } @{$o{f}||[]}), (defined $o{cid} ? ("--cid $o{cid}") : ()));
+		print "BORRADO: para aplicarlo, cnm-control plan $in --save y despues cnm-control apply $in --plan ID --allow-delete --confirm\n";
 		print "AVISO  $_\n" foreach ($le ? ("topes: $le") : @{check_deletes($plan,$lim,undef)});
 	}
 	if (! $do_apply || ! @{$plan->{actions}}) { $LAST_MSG='OK: sin cambios'; return 0; }
