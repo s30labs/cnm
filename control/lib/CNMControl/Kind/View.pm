@@ -19,6 +19,13 @@
 #	a view without parent gets it (parent+); a view with another parent is moved (move: the
 #	old link is deleted, the new one inserted); a view that already has two or more parents
 #	is an error if the state gives it a parent, and a warning otherwise.
+#	Rename (phase 1, PROY-CNM-cnm-control-Diseno §3.17, 9-dic-2026): "from": the name it has now.
+#	The view keeps its id, so its metrics, subviews, users and parent stay; only cfg_views.name
+#	changes (part of its PRIMARY KEY with cid), as 'update_view' of the console does with the
+#	name, and, as save() with a view that is not live, the two search store clears. If the view
+#	with the new name already exists and the old one does not, it is already renamed: nothing.
+#	Both existing (two views): an error. In the same state, the new name can be used (as parent of
+#	another view or for metrics); the old one, not.
 #	Relations exact (B2, PROY-CNM-cnm-control-Diseno §3.17): "parent": null removes the links to
 #	its parents ('vista_desasociar_subvista', mod_Configure.sql:525; also when it has two or
 #	more) and "users": {"exact": [...]} removes the users that are not in the list
@@ -54,11 +61,11 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::View;
-$VERSION='0.41';
+$VERSION='0.42';
 use strict;
 use JSON;
 
-my %KEYS   = map { $_=>1 } qw(kind name create like fields parent users);
+my %KEYS   = map { $_=>1 } qw(kind name create like fields parent users from);
 my %FIELDS = map { $_=>1 } qw(type itil_type global);
 
 sub order { return 10; }
@@ -99,6 +106,12 @@ my ($c,$r)=@_;
 		}
 		$n{fields}=\%f if (%f);
 	}
+	if (exists $r->{from}) {
+		return (undef,'"from" tiene que ser el nombre que tiene ahora la vista') if ((! defined $r->{from}) || ref($r->{from}) || ($r->{from} !~ /\S/));
+		return (undef,'"from" y "create" no van juntos: o se renombra una vista o se crea') if ($n{create});
+		return (undef,'"from" igual que "name": no cambia nada') if ($r->{from} eq $r->{name});
+		$n{from}=$r->{from};
+	}
 	if (exists($r->{parent}) && ! defined($r->{parent})) {
 		$n{_noparent}=1;		# null: without parent (B2)
 	}
@@ -137,7 +150,7 @@ my ($c,$a,$b)=@_;
 	return ({ %$b, name=>$a->{name} }, undef) if ($bare->($a));
 	return ({ %$a }, undef) if ($bare->($b));
 	my $j = JSON->new->canonical(1);
-	foreach my $k (qw(create like fields)) {
+	foreach my $k (qw(create like fields from)) {
 		return (undef,"'$k' distinto en las dos definiciones")
 			if ($j->encode([ $a->{$k} ]) ne $j->encode([ $b->{$k} ]));
 	}
@@ -190,8 +203,17 @@ my ($c,$ctx,$names)=@_;
 sub read {
 my ($c,$ctx,$rs)=@_;
 	my $dbh=$ctx->{dbh};
-	my @names = map { ($_->{name}, (defined $_->{parent} ? ($_->{parent}) : ()), ($_->{like} ? ($_->{like}) : ())) } @$rs;
+	my @names = map { ($_->{name}, (defined $_->{parent} ? ($_->{parent}) : ()), ($_->{like} ? ($_->{like}) : ()), ($_->{from} ? ($_->{from}) : ())) } @$rs;
 	my $views = $c->find($ctx, \@names);
+	# Rename: the view is the one with the old name, also by its new name for the rest of the
+	# state (parent of another view, cycles, users); both existing, an error in diff
+	my %ren=();
+	foreach my $r (grep { $_->{from} } @$rs) {
+		my ($vn,$vo) = ($views->{$r->{name}}, $views->{$r->{from}});
+		if ($vo && $vn && ($vo->{id} != $vn->{id})) { $ren{lc $r->{name}} = { error=>"ya existen las dos vistas, '$vo->{name}' y '$vn->{name}': no se puede renombrar una con el nombre de la otra" }; next; }
+		if ($vo && ((! $vn) || ($vo->{name} ne $r->{name}))) { $ren{lc $r->{name}} = { from=>$vo }; $views->{$r->{name}} = $vo; next; }
+		$ren{lc $r->{name}} = { done=>1 } if ($vn);			# already renamed
+	}
 
 	# Links between views of this cid: parent id => [child ids], child id => [parent ids].
 	# Read always: a view of the state with two parents is reported even without "parent"
@@ -229,7 +251,9 @@ my ($c,$ctx,$rs)=@_;
 	my %cur=();
 	foreach my $r (@$rs) {
 		my $v = $views->{$r->{name}};
-		$cur{lc $r->{name}} = { view=>$v, views=>$views, users=>\%user, types=>$types, cid_ip=>$check,
+		$cur{lc $r->{name}} = { view=>$v, views=>$views, users=>\%user, types=>$types, cid_ip=>$check, rename=>$ren{lc $r->{name}},
+									renamed_from=>{ map { lc($_->{from}{name}) => $_->{from} } grep { $_->{from} } values %ren },
+									renamed_new=>{ map { lc($_) => 1 } grep { $ren{$_}{from} } keys %ren },
 									parents_now=>($v ? [ map { { id=>$_, name=>(defined $vname{$_} ? $vname{$_} : "id $_") } } sort { $a <=> $b } @{$parents_of{$v->{id}}||[]} ] : []),
 									has_user=>($has_user{$r->{name}}||{}),
 									cycle=>$cycles->{lc $r->{name}}, will_create=>\%will };
@@ -295,6 +319,16 @@ my (@acc,@err,@warn);
 	my $v = $cur->{view};
 	my $name = $r->{name};
 	my $views = $cur->{views} || {};
+	my $ren = $cur->{rename};
+	if ($r->{from}) {
+		if ($ren && $ren->{error}) { $ctx->{failed_view}{lc $name}=1; return ([], [ $ren->{error} ], []); }
+		if (! $v) { $ctx->{failed_view}{lc $name}=1; return ([], [ "no existe ni '$r->{from}' ni '$name' en cid=$ctx->{cid} (cnm-control list views)" ], []); }
+	}
+	# The old name of a view this state renames cannot be used
+	if (defined $r->{parent} && ($cur->{renamed_from} || {})->{lc $r->{parent}} && ! ($cur->{renamed_new} || {})->{lc $r->{parent}}) {
+		$ctx->{failed_view}{lc $name}=1 if (! $v);
+		return ([], [ "la vista padre '$r->{parent}' se renombra en este estado: usar su nombre nuevo" ], []);
+	}
 	if ((! $v) && (! $r->{create})) {
 		$ctx->{failed_view}{lc $name}=1;		# for the derived errors of the metrics
 		return ([], [ "no existe en cid=$ctx->{cid} (cnm-control list views; para crearla, \"create\": true)" ], []);
@@ -348,6 +382,13 @@ my (@acc,@err,@warn);
 								 ($r->{like} ? ", como \"$r->{like}\"" : '').")" };
 	}
 	else {
+		if ($ren && $ren->{from}) {
+			$ctx->{pending_view}{lc $name}=1;			# the metrics of the state can use the new name
+			$ctx->{renamed_view}{lc $ren->{from}{name}} = $name;
+			$ctx->{renamed_view_new}{lc $name} = 1;
+			push @acc, { kind=>'view', op=>'rename', ref=>$name, name=>$name, from=>$ren->{from}{name}, id=>$v->{id}, cid=>$v->{cid}, cid_ip=>$v->{cid_ip},
+							 live=>($v->{live_metric} ? 1 : 0), text=>"\"$ren->{from}{name}\" -> \"$name\"" };
+		}
 		my %chg = map { $_ => [ (defined $v->{$_} ? "$v->{$_}" : ''), "$want{$_}" ] }
 					 grep { defined $want{$_} && ((! defined $v->{$_}) || ("$v->{$_}" ne "$want{$_}")) } qw(type itil_type global);
 		push @acc, { kind=>'view', op=>'update', ref=>$name, name=>$name, id=>$v->{id}, cid=>$v->{cid}, cid_ip=>$v->{cid_ip},
@@ -410,6 +451,19 @@ my ($c,$ctx,$acc)=@_;
 			# save() with live_metric=0 and live_remote=0 (onm/inc/class.cnmview.php)
 			$dbh->do("DELETE FROM search_store2cfg_views2metrics WHERE id_cfg_view=?", undef, $id);
 			$dbh->do("DELETE FROM search_store2cfg_views2remote_alerts WHERE id_cfg_view=?", undef, $id);
+		}
+		foreach my $x (grep { $_->{op} eq 'rename' } @$acc) {
+			my $now = $dbh->selectrow_hashref("SELECT name FROM cfg_views WHERE id_cfg_view=? AND cid=? AND cid_ip=? FOR UPDATE", undef, $x->{id}, $x->{cid}, $x->{cid_ip});
+			die "la vista '$x->{from}' ya no existe\n" if (! $now);
+			die "vista '$x->{from}': se llama '$now->{name}'; ha cambiado desde el plan\n" if ($now->{name} ne $x->{from});
+			my ($dup) = $dbh->selectrow_array("SELECT COUNT(*) FROM cfg_views WHERE cid=? AND name=? AND id_cfg_view<>?", undef, $x->{cid}, $x->{name}, $x->{id});
+			die "ya hay una vista '$x->{name}' (creada despues del plan)\n" if ($dup);
+			# 'update_view' (onm/sql/mod_Configure.sql:441), only the name
+			$dbh->do("UPDATE cfg_views SET name=? WHERE id_cfg_view=? AND cid=? AND cid_ip=?", undef, $x->{name}, $x->{id}, $x->{cid}, $x->{cid_ip});
+			if (! $x->{live}) {		# save() (onm/inc/class.cnmview.php)
+				$dbh->do("DELETE FROM search_store2cfg_views2metrics WHERE id_cfg_view=?", undef, $x->{id});
+				$dbh->do("DELETE FROM search_store2cfg_views2remote_alerts WHERE id_cfg_view=?", undef, $x->{id});
+			}
 		}
 		foreach my $x (grep { $_->{op} eq 'update' } @$acc) {
 			my $now = $dbh->selectrow_hashref("SELECT type,itil_type,global FROM cfg_views WHERE id_cfg_view=? AND cid=? AND cid_ip=? FOR UPDATE",

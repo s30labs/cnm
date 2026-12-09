@@ -411,6 +411,14 @@ my (@acc,@err,@warn);
 		else { $r = { %$r, watch=>$id, _wshow=>$show }; }
 	}
 	foreach my $v (@{$r->{views}||[]}) {
+		# A view this state renames: by its new name; with "exact", not in the same state (its
+		# metrics are only known by its id after the rename)
+		if ((my $nv = ($ctx->{renamed_view} || {})->{lc $v}) && ! ($ctx->{renamed_view_new} || {})->{lc $v}) {
+			push @err, "la vista '$v' se renombra en este estado a '$nv': usar el nombre nuevo"; next;
+		}
+		if ($r->{_views_exact} && ($ctx->{renamed_view_new} || {})->{lc $v} && ! $cur->{views}{$v}) {
+			push @err, "\"views\": {\"exact\": [...]} con la vista '$v', que se renombra en este estado: en dos pasos (primero el nombre)"; next;
+		}
 		next if ((! $cur->{views}{$v}) && $ctx->{pending_view}{lc $v});		# created by this state, before the metrics
 		if (! $cur->{views}{$v}) { push @err, _maybe_derived($ctx->{failed_view}{lc $v}, "la vista '$v' no existe ni se crea en este estado (cnm-control list views)"); }
 		elsif ($cur->{views}{$v}{live_metric}) { push @err, _maybe_derived($ctx->{failed_view}{lc $v}, "la vista '$v' es viva: su recalculo borraria la asociacion"); }

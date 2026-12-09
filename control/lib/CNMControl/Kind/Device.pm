@@ -8,7 +8,8 @@
 #	  "snmp": { "version": 0 },                 0 = no SNMP; 1 and 2 need "community"
 #	critic and snmp are optional: when the device is created they default to 50 and version 0;
 #	an existing device is never changed with a default (only with what the state declares).
-#	  "geodata": "40.4168,-3.7038",            devices.geodata (varchar(30))
+#	  "geodata": "40.4168,-3.7038",            devices.geodata (varchar(30)); "" or "-" empties it,
+#	                                            as the console ('', mod_dispositivo_detalle.php:42)
 #	  "status": 0,                              0 active, 1 inactive, 2 maintenance (0 when created)
 #	  "fields": { "CNM-METRICS": "icmp-basic.json" },     user fields
 #	  "org_profiles": ["Tiendas"] }             organizational profiles, added (never removed)
@@ -99,7 +100,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Device;
-$VERSION='0.84';
+$VERSION='0.85';
 use strict;
 use CNMControl::Engine;
 
@@ -200,7 +201,9 @@ my ($c,$r)=@_;
 		$n{status} = "$r->{status}";
 	}
 	if (defined $r->{geodata}) {
-		return (undef,'"geodata" no valido') if (! _is_clean($r->{geodata}) || $r->{geodata} eq '');
+		# "" (a state) or "-" (an inventory cell: an empty one changes nothing) empties it (phase 1, 9-dic-2026)
+		return (undef,'"geodata" no valido') if (ref($r->{geodata}) || ! _is_clean($r->{geodata}));
+		$r = { %$r, geodata=>'' } if ($r->{geodata} =~ /^\s*-?\s*$/);
 		return (undef,'"geodata" de mas de 30 caracteres (devices.geodata)') if (length($r->{geodata}) > 30);
 		$n{geodata}=$r->{geodata};
 	}

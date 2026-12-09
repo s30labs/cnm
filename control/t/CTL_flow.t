@@ -154,6 +154,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t};
 	if ($q =~ /SELECT \* FROM devices_custom_data WHERE id_dev=\? FOR UPDATE/) { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}};
 		my $c=$t->{custom}{$d->{ip}} or return undef; my $n=0; my %col=map { uc($_) => 'columna'.++$n } @{$t->{fields}};
 		return { id_dev=>$b[0], map { ($col{$_} => $c->{$_}) } keys %$c }; }
+	if ($q eq 'SELECT name FROM cfg_views WHERE id_cfg_view=? AND cid=? AND cid_ip=? FOR UPDATE') { my ($v)=grep { $_->{id_cfg_view}==$b[0] } @{$t->{views}}; return $v ? { name=>$v->{name} } : undef; }
 	if ($q =~ /SELECT type,itil_type,global FROM cfg_views WHERE id_cfg_view=\? AND cid=\? AND cid_ip=\? FOR UPDATE/) {
 		my ($v)=grep { $_->{id_cfg_view}==$b[0] } @{$t->{views}}; return $v ? { map { $_=>$v->{$_} } qw(type itil_type global) } : undef; }
 	if ($q =~ /SELECT name,domain,ip,version,community FROM devices WHERE id_dev=\?/) { my ($d)=grep { $_->{id_dev}==$b[0] } @{$t->{devices}};
@@ -168,6 +169,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t};
 sub selectrow_array {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; my $v=$b[0];
 	return ($t->{last_id}) if ($q =~ /LAST_INSERT_ID/);
+	return (scalar(grep { $_->{cid} eq $b[0] && lc($_->{name}) eq lc($b[1]) && $_->{id_cfg_view}!=$b[2] } @{$t->{views}})) if ($q eq 'SELECT COUNT(*) FROM cfg_views WHERE cid=? AND name=? AND id_cfg_view<>?');
 	if ($q eq 'SELECT id_alert_type FROM alert_type WHERE monitor=?') { my @a = FakeDBH::_at($t); my ($i) = grep { $a[$_]{monitor} eq $b[0] } 0..$#a; return defined $i ? (1000+$i) : (); }
 	return (scalar(grep { $_->{monitor} eq $b[0] && lc($_->{name}) eq lc($b[1]) } @{$t->{notif}||[]})) if ($q eq 'SELECT COUNT(*) FROM cfg_notifications WHERE monitor=? AND name=?');
 	return (scalar(grep { $_->{id_cfg_notification}==$b[0] } @{$t->{notif}||[]})) if ($q eq 'SELECT COUNT(*) FROM cfg_notifications WHERE id_cfg_notification=?');
@@ -559,6 +561,75 @@ is(scalar(@{$plv2->{actions}}).'+'.scalar(@{$plv2->{errors}}), '0+0', 'vistas: e
 	%$tv = %{ Storable::dclone($vb) };
 	(undef,$ev) = validate_state(vstate({ kind=>'view', name=>'Tiendas', parent=>undef }, { kind=>'view', name=>'Tiendas', parent=>'Sedes' }));
 	like(join(' ',@$ev), qr/'parent' distinto en las dos definiciones \(una sin padre\)/, 'parent null y otro padre: error');
+}
+
+# 0059: rename a view ("from"), phase 1 of modify
+{
+	my $tr = Storable::dclone($tv);
+	my $vs = sub { return (validate_state(vstate(@_)))[0]; };
+	my ($cr) = ctx($tr); my $pr = make_plan($cr, $vs->({ kind=>'view', name=>'Tiendas Sur', from=>'Tiendas', users=>['operador1'] }));
+	is(scalar(@{$pr->{errors}}), 0, 'renombrar: sin errores') or diag(join("\n",@{$pr->{errors}}));
+	is(join(',', map { $_->{op} } @{$pr->{actions}}), 'rename,user+', 'renombrar: el nombre y, en la misma vista, su usuario');
+	like($pr->{actions}[0]{text}, qr/^"Tiendas" -> "Tiendas Sur"$/, '... el plan dice el nombre viejo y el nuevo');
+	my $er = apply_plan($cr,$pr);
+	is(scalar(@$er), 0, 'renombrar: apply sin errores') or diag(join("\n",@$er));
+	my ($v162) = grep { $_->{id_cfg_view}==162 } @{$tr->{views}};
+	is($v162->{name}, 'Tiendas Sur', '... la misma vista (mismo id) con el nombre nuevo');
+	ok((grep { $_->[0]==162 && $_->[1] eq 'operador1' } @{$tr->{u2v}}), '... y el usuario en ella');
+	ok((grep { $_ eq 'metrics:162' } @{$tr->{cleared}||[]}), '... busquedas almacenadas limpiadas, como save() de la consola');
+	my ($cr2) = ctx($tr); my $pr2 = make_plan($cr2, $vs->({ kind=>'view', name=>'Tiendas Sur', from=>'Tiendas', users=>['operador1'] }));
+	is(scalar(@{$pr2->{actions}}).'/'.scalar(@{$pr2->{errors}}), '0/0', '... el plan repetido: ya esta renombrada, sin cambios');
+
+	($cr2) = ctx($tr); $pr2 = make_plan($cr2, $vs->({ kind=>'view', name=>'Sedes', from=>'Tiendas Sur' }));
+	like(join(' ',@{$pr2->{errors}}), qr/ya existen las dos vistas, 'Tiendas Sur' y 'Sedes'/, 'las dos existen: error');
+	($cr2) = ctx($tr); $pr2 = make_plan($cr2, $vs->({ kind=>'view', name=>'Nada', from=>'Tampoco' }));
+	like(join(' ',@{$pr2->{errors}}), qr/no existe ni 'Tampoco' ni 'Nada'/, 'ninguna existe: error');
+	my (undef,$ev) = validate_state(vstate({ kind=>'view', name=>'Nueva', from=>'Sedes', create=>1, fields=>{ type=>'Sedes' } }));
+	like(join(' ',@$ev), qr/"from" y "create" no van juntos/, 'from con create: error');
+	($cr2) = ctx($tr); $pr2 = make_plan($cr2, $vs->({ kind=>'view', name=>'SEDES', from=>'Sedes' }));
+	is(join(',', map { $_->{text} } @{$pr2->{actions}}), '"Sedes" -> "SEDES"', 'solo mayusculas: se renombra');
+
+	# In the same state: the new name works; the old one, not
+	my $t2 = Storable::dclone($tv);
+	my ($c2) = ctx($t2); my $p2 = make_plan($c2, $vs->({ kind=>'view', name=>'Tiendas Sur', from=>'Tiendas' },
+		{ kind=>'view', name=>'Sede Madrid', parent=>'Tiendas Sur' },
+		{ kind=>'metric', device=>'tda-00.local', subtype=>'disp_icmp', views=>['Tiendas Sur'] }));
+	is(scalar(@{$p2->{errors}}), 0, 'nombre nuevo en el mismo estado (padre y vista de una metrica): sin errores') or diag(join("\n",@{$p2->{errors}}));
+	my $e2 = apply_plan($c2,$p2);
+	is(scalar(@$e2), 0, '... aplicado') or diag(join("\n",@$e2));
+	my %vw2 = map { $_->{name} => $_ } @{$t2->{views}};
+	ok((grep { $_->[0]==162 && $_->[1]==$vw2{'Sede Madrid'}{id_cfg_view} } @{$t2->{v2v}}), '... Sede Madrid cuelga de la vista renombrada');
+	ok((grep { $_->[0]==162 && $_->[1]==500 } @{$t2->{v2m}}), '... y la metrica esta en ella');
+	($c2) = ctx(Storable::dclone($tv)); $p2 = make_plan($c2, $vs->({ kind=>'view', name=>'Tiendas Sur', from=>'Tiendas' },
+		{ kind=>'metric', device=>'tda-00.local', subtype=>'disp_icmp', views=>['Tiendas'] }));
+	like(join(' ',@{$p2->{errors}}), qr/la vista 'Tiendas' se renombra en este estado a 'Tiendas Sur': usar el nombre nuevo/, 'metrica con el nombre viejo: error');
+	($c2) = ctx(Storable::dclone($tv)); $p2 = make_plan($c2, $vs->({ kind=>'view', name=>'Tiendas Sur', from=>'Tiendas' },
+		{ kind=>'view', name=>'Sede Madrid', parent=>'Tiendas' }));
+	like(join(' ',@{$p2->{errors}}), qr/la vista padre 'Tiendas' se renombra en este estado: usar su nombre nuevo/, 'padre con el nombre viejo: error');
+	($c2) = ctx(Storable::dclone($tv)); $p2 = make_plan($c2, $vs->({ kind=>'view', name=>'Tiendas Sur', from=>'Tiendas' },
+		{ kind=>'metric', device=>'tda-00.local', subtype=>'disp_icmp', views=>{ exact=>['Tiendas Sur'] } }));
+	like(join(' ',@{$p2->{errors}}), qr/con la vista 'Tiendas Sur', que se renombra en este estado: en dos pasos/, 'views exact con la vista que se renombra: error');
+
+	# Precondition: renamed in the console between plan and apply
+	my $t3 = Storable::dclone($tv);
+	my ($c3) = ctx($t3); my $p3 = make_plan($c3, $vs->({ kind=>'view', name=>'Tiendas Sur', from=>'Tiendas' }));
+	my ($v3) = grep { $_->{id_cfg_view}==162 } @{$t3->{views}}; $v3->{name}='Otra cosa';
+	like(join(' ',@{apply_plan($c3,$p3)}), qr/vista 'Tiendas': se llama 'Otra cosa'; ha cambiado desde el plan/, 'precondicion: renombrada en la consola entre plan y apply');
+	is($v3->{name}, 'Otra cosa', '... y no se escribe nada');
+}
+# 0059: geodata "" or "-" empties it
+{
+	my $tg = base(); $tg->{devices}[0]{geodata}='40.4,-3.7';
+	foreach my $g ('', '-') {
+		my $t4 = Storable::dclone($tg);
+		my ($b4,$e4) = validate_state(vstate({ kind=>'device', name=>'tda-00', domain=>'local', ip=>'10.0.0.100', geodata=>$g }));
+		is(scalar(@$e4), 0, "geodata '$g': valido");
+		my ($c4) = ctx($t4); my $p4 = make_plan($c4,$b4);
+		like(join(' ', map { $_->{text} } @{$p4->{actions}}), qr/geodata '40\.4,-3\.7' -> ''/, "geodata '$g': la vacia");
+		is(scalar(@{apply_plan($c4,$p4)}), 0, '... aplicado');
+		is($t4->{devices}[0]{geodata}, '', '... y queda vacia');
+		my ($c5) = ctx($t4); is(scalar(@{make_plan($c5,$b4)->{actions}}), 0, '... el plan repetido, sin cambios');
+	}
 }
 
 # Existing view with different fields: update (modify, phase 1)

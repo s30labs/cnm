@@ -33,7 +33,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.31';
+my $VERSION     = '0.32';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -135,8 +135,9 @@ $fpth[$#fpth] -h  : Ayuda
   ventana 0 y plantillas vacias; al cambiar, no se toca.
   A las vistas que ya existen les pone o cambia el padre (una vista tiene un solo padre;
   cambiarlo es moverla; "parent": null la deja sin padre), les anade usuarios ("users":
-  {"exact": [...]}: exactamente esos, quita los demas) y les cambia type, itil_type y global. A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP
-  (version 0, 1 o 2 y community, o 3 y el nombre de su perfil SNMPv3), campos de usuario,
+  {"exact": [...]}: exactamente esos, quita los demas), les cambia type, itil_type y global y
+  las renombran ("from": el nombre que tienen; la misma vista, con sus metricas y subvistas). A los dispositivos que ya existen les cambia type, critic, geodata, status, SNMP
+  (version 0, 1 o 2 y community, o 3 y el nombre de su perfil SNMPv3; geodata "" o '-' la vacia), campos de usuario,
   perfiles organizativos ("org_profiles": {"exact": [...]}: Global y esos, quita los demas;
   Global nunca se quita) y, con *_from, nombre, dominio o IP
   (update, rename o ip, con el valor anterior y el
