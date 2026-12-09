@@ -234,8 +234,7 @@ causa, por sus condiciones (comparadas en forma canónica: `=` y `==`, `<>` y `!
 `&&`, `or` y `||` son lo mismo), y entonces se le cambia la causa. Así se cambia un umbral
 manteniendo la causa, o la causa manteniendo los umbrales. Si no hay ninguno se crea, con el
 identificador `s_<subtipo>-<md5(causa)[0:8]>`; si existe, se cambian sus condiciones y su
-ventana. Con `"monitor": "s_..."` se apunta a uno concreto, para cambiarle la causa. No se
-borra ninguno. El `watch` de una métrica admite el identificador o la causa, también la de
+ventana. Con `"monitor": "s_..."` se apunta a uno concreto, para cambiarle la causa. El `watch` de una métrica admite el identificador o la causa, también la de
 un monitor del mismo estado:
 
 ```json
@@ -249,8 +248,35 @@ Las expresiones admiten solo `v1` a `v25`, números, `+ - * /`, comparaciones (`
 != <>`), `and`, `or`, `&&`, `||` y paréntesis: el motor las evalúa con `eval` de Perl
 (4.155 en `REG-CNM-Seguridad`). Se escriben como la consola: las condiciones por posición en
 `alert_type.expr`, la severidad más grave, `class` y `apptype` del subtipo, y su documentación
-en `tips`. Cambiar un monitor de un subtipo del producto (`custom=0`) avisa: al actualizar su
-plugin, vuelve a como venía.
+en `tips`. `custom=0` es de la métrica (el subtipo, de base o de un plugin), no del monitor:
+los monitores los crea casi siempre el usuario (los pocos de base son didácticos) y se cambian
+o se borran igual vengan de donde vengan.
+
+Borrar un monitor: su identificador (`cnm-control list monitors`, con `--search` por la causa
+o `--device`) y su causa, que tienen que coincidir:
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "monitor", "monitor": "s_disk_mibhost-489a770c", "cause": "DISCO UMBRAL50", "state": "absent" } ] }
+```
+
+Hace lo que la consola: lo quita de sus métricas y de las filas de sus plantillas
+(`watch='0'`), borra sus alertas abiertas (sin pasar al histórico), su documentación y sus
+avisos (con sus dispositivos, transportes, aplicaciones e histórico de envíos), y el
+monitor; después, workset de sus dispositivos. Sus avisos son los que lo tienen en `monitor`
+y su `id_alert_type` (el motor une aviso y alerta por `id_alert_type`, la consola enseña
+`monitor`): si en alguno no coinciden, error y no se borra nada. El plan dice todo eso con
+cuentas y los avisos por id y nombre. Un estado que borra un monitor no puede usarlo en otro
+recurso (el `watch` de una métrica, otro monitor o un aviso): son dos pasos. Tope: 10 por
+apply.
+
+La copia: `db.sql` devuelve el monitor, su documentación y sus avisos con sus ids, y el
+monitor a sus métricas y plantillas. Antes de escribir nada comprueba que el monitor y sus
+avisos no existen ya y que sus métricas y filas de plantilla siguen ahí sin monitor; si no,
+para (`ERROR 1644 ... cnm-control: ...`) y no escribe nada. Sus alertas abiertas van aparte,
+en `alertas.sql`, solo como registro: no se aplica (con el monitor de vuelta, si la condición
+se cumple, el motor abre alertas nuevas). Después de `db.sql`, el workset que dice
+`LEEME.txt`.
 
 ## Métricas propias: latencia configurada
 

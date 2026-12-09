@@ -2,6 +2,7 @@
   "comment": "Topes de cnm-control (PROY-CNM-cnm-control-Diseno §3.17, B8 y B11). Valores del producto: para cambiarlos en una instalacion, /cfg/cnm-control/limits.json con solo las claves que cambian. cnm-control list limits ensena los que estan en vigor.",
   "max_delete": {
     "alert-response": 10,
+    "monitor": 10,
     "metric": 50,
     "device": 1
   },

@@ -215,6 +215,25 @@ my ($dbh,$table,$where,@bind)=@_;
 }
 
 #----------------------------------------------------------------------------
+# _guards([ { sql => "SELECT COUNT(*) ...", want => N, msg => "..." } ]) -> lines of db.sql: before
+# writing anything, inside its transaction, each count must be the one wanted; if not, SIGNAL
+# stops it with the message (the client stops at the error and nothing is committed). MariaDB:
+# BEGIN NOT ATOMIC (10.1.1), with DELIMITER of the client. MESSAGE_TEXT: 128 characters at most
+#----------------------------------------------------------------------------
+sub _guards {
+my $g=shift;
+	return () if (! @$g);
+	my @l = ("-- Comprobaciones: si algo no cuadra, para aqui y no escribe nada", "DELIMITER //", "BEGIN NOT ATOMIC");
+	foreach my $x (@$g) {
+		my $m = "cnm-control: $x->{msg}: no se restaura nada";
+		$m = substr($m,0,128) if (length($m) > 128);
+		$m =~ s/'/''/g;
+		push @l, "  IF ($x->{sql}) <> ".int($x->{want})." THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '$m'; END IF;";
+	}
+	return (@l, "END//", "DELIMITER ;");
+}
+
+#----------------------------------------------------------------------------
 # backup_deletes($ctx, $plan, $dir, \%limits, \&free) -> (\%summary, $error): before deleting
 # (B8), in $dir (runs/<id>/backup): manifest.json (what is deleted), state.json (to create it
 # again: cnm-control apply -f), db.sql (the rows deleted, as INSERT with their ids, in one
@@ -225,7 +244,7 @@ my ($dbh,$table,$where,@bind)=@_;
 #----------------------------------------------------------------------------
 sub backup_deletes {
 my ($ctx,$plan,$dir,$lim,$free)=@_;
-	my (@man,@res,@sql);
+	my (@man,@res,@sql,@lee,%lee,@grd,%ext);
 	foreach my $x (grep { $_->{op} eq 'delete' } @{$plan->{actions}}) {
 		my $kind = $KINDS{$x->{kind}};
 		return (undef, "$x->{kind}: no sabe hacer la copia de lo que borra") if (! $kind->can('backup'));
@@ -233,18 +252,22 @@ my ($ctx,$plan,$dir,$lim,$free)=@_;
 		return (undef, "copia de $x->{kind} $x->{text}: $e") if ($e);
 		push @man, $b->{manifest}; push @res, $b->{resource} if ($b->{resource});
 		push @sql, "-- $x->{kind} $x->{text}", @{$b->{sql}};
+		foreach (@{$b->{leeme} || []}) { push @lee, $_ if (! $lee{$_}++); }
+		push @grd, @{$b->{guards} || []};
+		foreach my $f (sort keys %{$b->{extra} || {}}) { push @{$ext{$f}}, @{$b->{extra}{$f}}; }
 	}
 	my $json = JSON->new->canonical(1)->pretty;
 	my %f = (
 		'manifest.json' => $json->encode({ created=>time(), cid=>$ctx->{cid}, deleted=>\@man }),
 		'state.json'    => $json->encode({ version=>1, resources=>\@res }),
 		'db.sql'        => join("\n", "-- cnm-control: filas borradas, con sus ids. Restaurar: mysql onm < db.sql (todo o nada)",
-										"SET NAMES utf8;", "START TRANSACTION;", @sql, "COMMIT;", ''),
+										"SET NAMES utf8;", "START TRANSACTION;", _guards(\@grd), @sql, "COMMIT;", ''),
+		(map { ($_ => join("\n", "-- cnm-control: copia solo como registro. NO se aplica (LEEME.txt).", @{$ext{$_}}, '')) } keys %ext),
 		'LEEME.txt'     => join("\n", 'Copia de lo que borro cnm-control (PROC-CNM-cnm-control-Recetas, restaurar).',
 										'1. Con sus ids, si no se ha vuelto a crear nada igual:  mysql onm < db.sql',
 										'   (es una transaccion: si falla una fila, no se escribe ninguna).',
 										'2. Si no: cnm-control plan -f state.json, y apply; lo crea de nuevo, con otro id.',
-										'manifest.json dice que se borro y con que.', ''),
+										@lee, 'manifest.json dice que se borro y con que.', ''),
 	);
 	my $bytes = 0; $bytes += length($_) foreach (values %f);
 	my $max = $lim->{backup}{max_mb} * 1024 * 1024;

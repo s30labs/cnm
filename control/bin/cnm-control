@@ -24,6 +24,7 @@ use CNMControl::Profile qw(check_profile parse_inventory expand read_file);
 use CNMControl::Text qw(utf8_io raw_io json_text decode_bytes deep_copy);
 use CNMControl::Kind::Metric;
 use CNMControl::Kind::AlertResponse;
+use CNMControl::Kind::Monitor;
 use CNMControl::Audit qw(audit_row audit_write audit_delete_rows);
 use CNMControl::Export;
 use CNMControl::Instances;
@@ -34,7 +35,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.34';
+my $VERSION     = '0.35';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -60,6 +61,7 @@ $fpth[$#fpth] expand --profile P --inventory F.csv             imprime los recur
 $fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type latency|snmp|xagent] | fields | types | profiles | plans | limits
 $fpth[$#fpth] list   alert-responses [--search TXT] [--monitor TXT] [--device D] [--transport TXT]
                                                           avisos (respuesta a alertas) con su id
+$fpth[$#fpth] list   monitors [--search TXT] [--device D]       monitores con su identificador, causa y lo que usan
 $fpth[$#fpth] list   transports                                  transportes por nombre (nunca su destino)
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
 $fpth[$#fpth] export --device D [-o FICHERO]                    el estado del dispositivo D (nombre.dominio o IP), para -f
@@ -109,7 +111,7 @@ $fpth[$#fpth] -h  : Ayuda
   [...]}: solo en esas, la saca de las demas estaticas; las vivas no se tocan).
   Crea y cambia monitores de subtipos SNMP y xagent cfg=1 ("kind": "monitor": subtype, cause,
   expr {red, orange, yellow} y window en segundos); se identifican por subtipo y causa o, si ninguno
-  del subtipo tiene esa causa, por sus condiciones (y se les cambia la causa); nunca se borran. El watch de una metrica admite el identificador del monitor o su causa, tambien la
+  del subtipo tiene esa causa, por sus condiciones (y se les cambia la causa). El watch de una metrica admite el identificador del monitor o su causa, tambien la
   de un monitor que se crea en el mismo estado. Las expresiones: v1 a v25, numeros, + - * /,
   comparaciones, and, or y parentesis.
   Crea y cambia metricas de latencia configuradas desde una base ("kind": "metric-def", "type":
@@ -179,8 +181,14 @@ $fpth[$#fpth] -h  : Ayuda
   Lo encolado lleva una copia de la ENTRADA en /store/data/support/$TOOL/state/queue/ (con
   la community: solo root, y se borra al empezar a aplicarlo). --sync aplica en este proceso,
   como antes de la cola (para cuando actionsd no esta en marcha o no merece la pena).
-  Borrar: un recurso con "state": "absent" (de momento, alert-response, con su "id" y su
-  "name", que tienen que coincidir). El plan dice todo lo que borra con el (BORRA cuenta los
+  Borrar: un recurso con "state": "absent": alert-response, con su "id" y su "name", que
+  tienen que coincidir; monitor, con su identificador ("monitor", cnm-control list monitors) y
+  su "cause", que tienen que coincidir: se quita de sus metricas y plantillas, se borran sus
+  alertas abiertas (sin historico), su documentacion y sus avisos (los que lo tienen en
+  monitor y su id_alert_type; si en alguno no coinciden, error), y workset de sus
+  dispositivos, como la consola. Su db.sql comprueba antes de escribir y sus alertas van en
+  alertas.sql, solo como registro. Un estado que borra un monitor no puede usarlo en otro
+  recurso (metrica, monitor o aviso): son dos pasos. El plan dice todo lo que borra con el (BORRA cuenta los
   objetos). Solo desde un fichero con -f (nunca desde un perfil o un inventario), solo desde
   un plan guardado y con --allow-delete, y no mas de los topes de list limits por apply
   (--max-delete N los sustituye en ese apply). Antes de borrar deja una copia en
@@ -854,11 +862,13 @@ sub list_profiles {
 
 sub cmd_list {
 my ($what)=@_;
-	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | transports | limits';
+	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | monitors | transports | limits';
 	usage("list: $ok") if (! defined $what);
-	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|transports|limits)$/);
-	usage("--monitor, --device y --transport solo valen con list alert-responses")
-		if (($what ne 'alert-responses') && grep { defined $o{$_} } qw(monitor device transport));
+	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|monitors|transports|limits)$/);
+	usage("--monitor y --transport solo valen con list alert-responses")
+		if (($what ne 'alert-responses') && grep { defined $o{$_} } qw(monitor transport));
+	usage("--device solo vale con list alert-responses y list monitors")
+		if (($what !~ /^(alert-responses|monitors)$/) && defined $o{device});
 	return list_profiles() if ($what eq 'profiles');
 	return list_saved_plans() if ($what eq 'plans');
 	return list_limits() if ($what eq 'limits');
@@ -868,6 +878,12 @@ my ($what)=@_;
 		my ($l,$e) = CNMControl::Kind::AlertResponse->listing($ctx, { map { $_=>$o{$_} } grep { defined $o{$_} } qw(search monitor device transport) });
 		fail($e) if ($e);
 		@head=('id','aviso','monitor','severidad','dispositivos','transportes','aplicaciones');
+		@rows = map { my $x=$_; [ map { $x->{$_} } @head ] } @$l;
+	}
+	elsif ($what eq 'monitors') {
+		my ($l,$e) = CNMControl::Kind::Monitor->listing($ctx, { map { $_=>$o{$_} } grep { defined $o{$_} } qw(search device) });
+		fail($e) if ($e);
+		@head=('monitor','causa','subtipo','metricas','dispositivos','avisos','alertas');
 		@rows = map { my $x=$_; [ map { $x->{$_} } @head ] } @$l;
 	}
 	elsif ($what eq 'transports') {

@@ -82,7 +82,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.62';
+$VERSION='0.63';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -622,6 +622,13 @@ sub _wshow { my $r=shift; return '(sin monitor)' if (! defined $r->{watch}); ret
 # the database
 #----------------------------------------------------------------------------
 sub _watch_id {
+my ($r,$cur,$ctx)=@_;
+	my ($id,$show,$e) = _watch_id0($r,$cur,$ctx);
+	return (undef,undef,"el monitor $id se borra en este mismo estado: no se puede poner en una metrica (son dos pasos)") if (defined $id && $ctx->{mon_deleted}{$id});
+	return ($id,$show,$e);
+}
+
+sub _watch_id0 {
 my ($r,$cur,$ctx)=@_;
 	my $w = $r->{watch}; my $sub = $r->{subtype};
 	my $mn = ($cur->{monitors} || {})->{$w};

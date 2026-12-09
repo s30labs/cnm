@@ -79,7 +79,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::AlertResponse;
-$VERSION='0.4';
+$VERSION='0.5';
 use strict;
 use JSON;
 use CNMControl::Kind::Metric;
@@ -603,6 +603,11 @@ my (@acc,@err,@warn);
 	return _diff_delete($r,$cur,$ctx) if ($r->{absent});
 	return ([], [ $r->{_monerr} ], []) if ($r->{_monerr});
 	my $m = $r->{_mon};
+	# A monitor deleted in this same state (CNMControl::Kind::Monitor): its avisos go with it
+	return ([], [ "el monitor $m->{id} se borra en este mismo estado (y con el, sus avisos): borrarlo y cambiar sus avisos son dos pasos" ], [])
+		if ($ctx->{mon_deleted}{$m->{id}});
+	return ([], [ "el aviso $r->{id} es del monitor $cur->{row}{monitor}, que se borra en este mismo estado (y con el, el aviso): son dos pasos" ], [])
+		if (defined $r->{id} && $cur->{row} && $ctx->{mon_deleted}{$cur->{row}{monitor}});
 	# Which one (A2): the id, or none (new); without id, the one with this monitor and this name
 	my $row; my $same;
 	if (defined $r->{id}) {
@@ -729,6 +734,8 @@ sub _diff_delete {
 my ($r,$cur,$ctx)=@_;
 	my $row = $cur->{row};
 	return ([], [], []) if (! $row);
+	return ([], [], [ "el aviso $r->{id} '$row->{name}' lo borra ya el monitor $row->{monitor}, que se borra en este mismo estado" ])
+		if ($ctx->{mon_deleted}{$row->{monitor}} && ($row->{name} eq $r->{name}));
 	return ([], [ "el aviso $r->{id} se llama '$row->{name}', no '$r->{name}': no se borra (cnm-control list alert-responses)" ], []) if ($row->{name} ne $r->{name});
 	my $id = $r->{id};
 	my $dv = $cur->{dv}{$id} || {};

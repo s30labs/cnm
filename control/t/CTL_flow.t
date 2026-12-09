@@ -2119,14 +2119,15 @@ is($pe->{actions}[0]{id}, $id1, 'identificador ocupado: el siguiente, md5 de la 
 my ($be2) = validate_state({ version=>1, resources=>[ $mon->(), $mon->(cause=>'DNS LENTO') ] });
 is(scalar(@{$be2->{monitor}}), 1, 'la misma causa con otras mayusculas: el mismo monitor (un recurso)');
 
-# f) The product subtype (custom=0): a change is undone by its plugin (D3); also a change of
-#    its cause by its conditions; a new monitor in it, no
+# f) A monitor of a product subtype (custom=0 is of the metric, not of the monitor; monitors
+#    are created by the user, 9-dic-2026): changing it, its cause, or creating one, warns nothing
 my $tf = mbase(); $tf->{at} = [ { monitor=>'s_xagt_prod-11111111', mname=>'xagt_prod', cause=>'Alto', expr=>'v1>1', severity=>1, wsize=>0 } ];
 my ($cf) = ctx($tf); my ($bf) = validate_state({ version=>1, resources=>[ { kind=>'monitor', subtype=>'xagt_prod', cause=>'Alto', expr=>{ red=>'v1>2' } } ] });
-like(join(' ',@{make_plan($cf,$bf)->{warnings}}), qr/s_xagt_prod-11111111 es de un subtipo del producto \(custom=0\): al actualizar su plugin, el monitor vuelve a como venia/, 'subtipo del producto: aviso al modificar');
-($cf) = ctx($tf); ($bf) = validate_state({ version=>1, resources=>[ { kind=>'monitor', subtype=>'xagt_prod', cause=>'Muy alto', expr=>{ red=>'v1>1' } } ] });
 my $pf = make_plan($cf,$bf);
-like(join(' ',@{$pf->{warnings}}), qr/custom=0/, '... y al cambiarle la causa por sus condiciones');
+is(join(' ',map { $_->{op} } @{$pf->{actions}}).'|'.join(' ',@{$pf->{warnings}}), 'update|', 'subtipo del producto: se modifica sin aviso');
+($cf) = ctx($tf); ($bf) = validate_state({ version=>1, resources=>[ { kind=>'monitor', subtype=>'xagt_prod', cause=>'Muy alto', expr=>{ red=>'v1>1' } } ] });
+$pf = make_plan($cf,$bf);
+is(join(' ',map { $_->{op} } @{$pf->{actions}}).'|'.join(' ',@{$pf->{warnings}}), 'update|', '... y al cambiarle la causa por sus condiciones, tampoco');
 ($cf) = ctx($tf); ($bf) = validate_state({ version=>1, resources=>[ { kind=>'monitor', subtype=>'xagt_prod', cause=>'Muy alto', expr=>{ red=>'v1>7' } } ] });
 $pf = make_plan($cf,$bf);
 is(join(' ',map { $_->{op} } @{$pf->{actions}}).'|'.join(' ',@{$pf->{warnings}}), 'create|', '... y crear uno en un subtipo del producto no avisa: su plugin no lo toca');
