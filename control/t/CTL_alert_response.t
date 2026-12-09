@@ -14,12 +14,16 @@ use Storable qw(dclone);
 use JSON;
 use CNMControl::Core qw(validate_state make_plan apply_plan);
 use CNMControl::Kind::AlertResponse;
+use CNMControl::Audit;
+use CNMControl::Limits;
+use File::Temp qw(tempdir);
 
 my $AR = 'CNMControl::Kind::AlertResponse';
 
 #--- Fake database ----------------------------------------------------------------
 package FakeAR;
 sub new { my $c=shift; return bless { t=>shift, log=>[] }, $c; }
+sub quote { my ($s,$v)=@_; $v =~ s/'/''/g; return "'$v'"; }
 sub _ci { my $s=shift; $s='' if (! defined $s); $s =~ s/^\s+|\s+$//g; return lc $s; }		# the collation: no case, no spaces at the end
 sub _n { my ($t,$id)=@_; my ($n)=grep { $_->{id_cfg_notification}==$id } @{$t->{notif}}; return $n; }
 sub _tpl { my ($t,$d)=@_; return map { my $tm=$_; map { +{ %$_, id_dev=>$tm->{id_dev}, subtype=>$tm->{subtype}, type=>$tm->{type} } } @{$tm->{rows}} } grep { $_->{id_dev}==$d } @{$t->{tpl}}; }
@@ -28,7 +32,18 @@ sub selectall_arrayref {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	my $slice = $attr && $attr->{Slice};
 	my @r;
-	if    ($q eq 'SELECT monitor,lapse,cfg,port,description FROM cfg_monitor') { @r = map { [ $_, 300, $t->{cm}{$_}{cfg}, 0, $t->{cm}{$_}{description} ] } sort keys %{$t->{cm}}; }
+	if    ($q =~ /^SELECT id_cfg_notification,COUNT\(\*\) FROM notifications WHERE id_cfg_notification IN \(([?,]+)\) GROUP BY id_cfg_notification$/) {
+		my %i=map{$_=>1}@b; my %n=(); $n{$_->{nid}}++ foreach (grep { $i{$_->{nid}} } @{$t->{sent}||[]}); @r = map { [ $_, $n{$_} ] } sort keys %n; }
+	elsif ($q =~ /^SELECT \* FROM (\w+) WHERE id_cfg_notification=\?$/) {
+		my $tb=$1;
+		if    ($tb eq 'cfg_notifications') { @r = map { +{ %$_ } } grep { $_->{id_cfg_notification}==$b[0] } @{$t->{notif}}; }
+		elsif ($tb eq 'cfg_notification2transport') { @r = map { +{ id_cfg_notification=>$_->[0], id_register_transport=>$_->[1] } } grep { $_->[0]==$b[0] } @{$t->{n2t}}; }
+		elsif ($tb eq 'cfg_notification2app') { @r = map { +{ id_cfg_notification=>$_->[0], id_monitor_app=>$_->[1] } } grep { $_->[0]==$b[0] } @{$t->{n2a}}; }
+		elsif ($tb eq 'cfg_notification2device') { @r = map { +{ id_cfg_notification=>$_->{nid}, id_device=>$_->{dev}, iid=>$_->{iid}, hiid=>$_->{hiid}, mname=>$_->{mname}, status=>$_->{status} } } grep { $_->{nid}==$b[0] } @{$t->{n2d}}; }
+		elsif ($tb eq 'notifications') { @r = map { +{ id_cfg_notification=>$_->{nid}, id_notification=>$_->{id}, msg=>$_->{msg} } } grep { $_->{nid}==$b[0] } @{$t->{sent}||[]}; }
+		else { die "query not simulated: $q"; }
+		return \@r; }
+	elsif ($q eq 'SELECT monitor,lapse,cfg,port,description FROM cfg_monitor') { @r = map { [ $_, 300, $t->{cm}{$_}{cfg}, 0, $t->{cm}{$_}{description} ] } sort keys %{$t->{cm}}; }
 	elsif ($q eq 'SELECT subtype,lapse,cfg,esp,descr FROM cfg_monitor_snmp') { @r = map { [ $_, 300, 1, '', $t->{snmp}{$_} ] } sort keys %{$t->{snmp}||{}}; }
 	elsif ($q =~ /^SELECT a\.subtype,a\.lapse,a\.cfg,a\.params,a\.script,s\.script,a\.iptab,a\.description FROM cfg_monitor_agent a/) { @r = (); }
 	elsif ($q eq 'SELECT monitor,cause,mname,expr,severity,hide FROM alert_type') { @r = map { +{ %$_ } } @{$t->{at}}; }
@@ -108,6 +123,7 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 sub selectrow_hashref {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t};
 	if ($q eq "SELECT $COLS FROM cfg_notifications WHERE id_cfg_notification=?") { my $n=_n($t,$b[0]); return $n ? { %$n } : undef; }
+	if ($q eq 'SELECT name FROM cfg_notifications WHERE id_cfg_notification=? FOR UPDATE') { my $n=_n($t,$b[0]); return $n ? { name=>$n->{name} } : undef; }
 	die "query not simulated: $q";
 }
 sub do {
@@ -128,6 +144,14 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 		$t->{n2d} = [ grep { !($_->{nid}==$b[0] && $_->{dev}==$b[1]) } @{$t->{n2d}} ]; }
 	elsif ($q eq 'DELETE FROM cfg_notification2device WHERE id_cfg_notification=? AND id_device=? AND iid<=>? AND hiid<=>? AND mname<=>?') {
 		$t->{n2d} = [ grep { !($_->{nid}==$b[0] && $_->{dev}==$b[1] && ($_->{iid}//'') eq ($b[2]//'') && ($_->{hiid}//'') eq ($b[3]//'') && ($_->{mname}//'') eq ($b[4]//'')) } @{$t->{n2d}} ]; }
+	elsif ($q =~ /^DELETE FROM (\w+) WHERE id_cfg_notification=\?$/) {
+		my $tb=$1;
+		if    ($tb eq 'cfg_notifications') { $t->{notif} = [ grep { $_->{id_cfg_notification}!=$b[0] } @{$t->{notif}} ]; }
+		elsif ($tb eq 'cfg_notification2transport') { $t->{n2t} = [ grep { $_->[0]!=$b[0] } @{$t->{n2t}} ]; }
+		elsif ($tb eq 'cfg_notification2app') { $t->{n2a} = [ grep { $_->[0]!=$b[0] } @{$t->{n2a}} ]; }
+		elsif ($tb eq 'cfg_notification2device') { $t->{n2d} = [ grep { $_->{nid}!=$b[0] } @{$t->{n2d}} ]; }
+		elsif ($tb eq 'notifications') { $t->{sent} = [ grep { $_->{nid}!=$b[0] } @{$t->{sent}||[]} ]; }
+		else { die "do not simulated: $q"; } }
 	else { die "do not simulated: $q"; }
 	return 1;
 }
@@ -212,6 +236,7 @@ my ($t,$res,%x)=@_;
 	return ($p,$e,$p2,$c);
 }
 sub ar { return { kind=>'alert-response', @_ }; }
+sub _n_rename { my ($t,$id,$nm)=@_; $_->{name}=$nm foreach (grep { $_->{id_cfg_notification}==$id } @{$t->{notif}}); }
 sub errs { my $p=shift; return join("\n", @{$p->{errors}}, @{$p->{derived}||[]}); }
 sub warns { my $p=shift; return join("\n", @{$p->{warnings}}); }
 sub ntext { my $p=shift; return join("\n", map { $_->{text} } @{$p->{actions}}); }
@@ -662,6 +687,130 @@ sub d110 { return ar(id=>110, name=>'Disco - NOC', monitor=>'Disco > 90', device
 	($p1,$e1) = run($t, [ $x->('srv-web01.local') ]);
 	like(join("\n", @$e1), qr/deshecho/, 'exact: un fallo al quitar deshace todo');
 	is(scalar(grep { $_->{nid}==110 } @{$t->{n2d}}), 2, 'exact: tras el fallo, las filas como estaban');
+}
+
+#--- delete (0060: B1, B3, B5, B8, B11) -----------------------------------------
+{
+	my $v = sub { my ($n,$e) = $AR->validate({ kind=>'alert-response', @_ }); return ($n,$e // ''); };
+	my ($n,$e) = $v->(id=>100, name=>' CPU alta - NOC ', state=>'absent');
+	is($e.'|'.join(',', map { "$_=$n->{$_}" } sort keys %$n), '|absent=1,id=100,kind=alert-response,name=CPU alta - NOC', 'absent: id y name');
+	(undef,$e) = $v->(id=>100, state=>'absent');
+	like($e, qr/hacen falta su "id" y su "name"/, 'absent sin name: error');
+	(undef,$e) = $v->(name=>'X', state=>'absent');
+	like($e, qr/hacen falta su "id" y su "name"/, 'absent sin id: error');
+	(undef,$e) = $v->(id=>100, name=>'X', monitor=>'m', state=>'absent');
+	like($e, qr/solo van "id" y "name" \(sobran: monitor\)/, 'absent con otras claves: error');
+	(undef,$e) = $v->(id=>100, name=>'X', state=>'borrado');
+	like($e, qr/state: "absent" \(borrarlo\) o "present"/, 'state no valido');
+	($n,$e) = $v->(name=>'A', monitor=>'m', state=>'present');
+	is($e, '', 'state present: como sin state');
+
+	my (undef,$ep) = validate_state({ version=>1, resources=>[ { kind=>'alert-response', id=>100, name=>'CPU alta - NOC', state=>'absent', _from_profile=>1 } ] });
+	like(join(' ',@$ep), qr/solo desde un fichero con -f, nunca desde un perfil o un inventario/, 'absent desde un perfil: error (B11)');
+	my ($bk) = validate_state({ version=>1, resources=>[ { kind=>'alert-response', name=>'A', monitor=>'CPU alta', transports=>['NOC'], _from_profile=>1 } ] });
+	ok($bk->{'alert-response'}, 'desde un perfil, sin absent: valido');
+
+	my $t = base();
+	$t->{n2a} = [ [100,21] ];
+	$t->{sent} = [ { nid=>100, id=>9001, msg=>"CPU 'alta'" }, { nid=>100, id=>9002, msg=>'x' }, { nid=>101, id=>9003, msg=>'y' } ];
+	my $del = ar(id=>100, name=>'CPU alta - NOC', state=>'absent');
+	my ($p) = xplan($t, [ $del ]);
+	is(errs($p), '', 'borrar: sin errores');
+	is(ntext($p), "100 'CPU alta - NOC' (monitor s_cpu-aaaa): se borran 1 dispositivo, 1 transporte, 1 aplicacion, 2 avisos enviados (historico)", 'borrar: el plan dice todo lo que borra');
+	like(CNMControl::Core::plan_text($p), qr/BORRA: alert-response en 1/, '... y BORRA lo cuenta');
+	is_deeply(CNMControl::Core::delete_counts($p), { 'alert-response'=>1 }, 'delete_counts');
+	($p) = xplan($t, [ ar(id=>100, name=>'Otro nombre', state=>'absent') ]);
+	like(errs($p), qr/el aviso 100 se llama 'CPU alta - NOC', no 'Otro nombre': no se borra/, 'id y nombre que no coinciden: error (B5)');
+	($p) = xplan($t, [ ar(id=>999, name=>'Ya no esta', state=>'absent') ]);
+	is(scalar(@{$p->{actions}}).'|'.errs($p).'|'.$p->{unchanged}, '0||1', 'ya borrado: sin cambios');
+	(undef,$ep) = validate_state({ version=>1, resources=>[ $del, ar(id=>100, name=>'CPU alta - NOC', monitor=>'CPU alta') ] });
+	like(join(' ',@$ep), qr/repetido con valores distintos/, 'borrar y cambiar el mismo aviso: error');
+
+	# The copy (B8)
+	my $dir = tempdir(CLEANUP=>1);
+	my ($pb,$cb) = xplan($t, [ $del ]);
+	my $lim = { max_delete=>{ 'alert-response'=>10 }, backup=>{ max_mb=>2048, min_free_pct=>20 } };
+	my ($sum,$be) = CNMControl::Core::backup_deletes($cb,$pb,"$dir/backup",$lim, sub { return (50e9, 84e9); });
+	is($be // '', '', 'copia: sin errores');
+	is("$sum->{objects}|$sum->{rows}", '1|6', 'copia: 1 objeto, 6 filas (aviso, transporte, aplicacion, dispositivo, 2 avisos enviados)');
+	ok(-f "$dir/backup/$_", "copia: $_") foreach (qw(manifest.json state.json db.sql LEEME.txt));
+	my $sql = do { local $/; open(my $fh,'<:raw',"$dir/backup/db.sql"); <$fh> };
+	like($sql, qr/^SET NAMES utf8;\nSTART TRANSACTION;\n/m, 'db.sql: una transaccion');
+	like($sql, qr/INSERT INTO cfg_notifications \(.*`id_cfg_notification`.*\) VALUES \(.*'100'.*'CPU alta - NOC'/, 'db.sql: el aviso con su id');
+	like($sql, qr/INSERT INTO notifications .*'CPU ''alta'''/, 'db.sql: el historico, con las comillas escapadas');
+	like($sql, qr/COMMIT;\n$/, 'db.sql: COMMIT al final');
+	my $st = JSON->new->decode(do { local $/; open(my $fh,'<:raw',"$dir/backup/state.json"); <$fh> });
+	is(join('|', $st->{resources}[0]{name}, (exists $st->{resources}[0]{id} ? 'con id' : 'sin id'), $st->{resources}[0]{monitor}), 'CPU alta - NOC|sin id|s_cpu-aaaa', 'state.json: para crearlo de nuevo (sin id)');
+	my ($s2,$be2) = CNMControl::Core::backup_deletes($cb,$pb,"$dir/b2",$lim, sub { return (10e9, 84e9); });
+	like($be2, qr/quedaria un 12% libre y el minimo es 20% \(backup\.min_free_pct\): no se borra nada/, 'copia: menos del 20 % libre, error');
+	ok(! -d "$dir/b2", '... y no escribe nada');
+	($s2,$be2) = CNMControl::Core::backup_deletes($cb,$pb,"$dir/b3",$lim, sub { return (); });
+	like($be2, qr/no se puede saber el espacio libre/, 'copia: sin saber el espacio libre, error');
+	($s2,$be2) = CNMControl::Core::backup_deletes($cb,$pb,"$dir/b4",{ %$lim, backup=>{ max_mb=>0, min_free_pct=>20 } }, sub { return (50e9, 84e9); });
+	like($be2, qr/el tope es 0 MB \(backup\.max_mb\)/, 'copia: por encima de backup.max_mb, error');
+
+	# Limits (B11)
+	is_deeply(CNMControl::Core::check_deletes($pb,$lim,undef), [], 'tope: 1 de 10, bien');
+	like(join(' ',@{CNMControl::Core::check_deletes($pb,{ max_delete=>{ 'alert-response'=>0 } },undef)}), qr/borra 1 alert-response y el tope \(max_delete\.alert-response, cnm-control list limits\) es 0: --max-delete 1 para este apply/, 'tope 0: error');
+	like(join(' ',@{CNMControl::Core::check_deletes($pb,{ max_delete=>{} },undef)}), qr/el tope .* es 0/, 'un tipo sin tope no borra nada');
+	is_deeply(CNMControl::Core::check_deletes($pb,{ max_delete=>{ 'alert-response'=>0 } },1), [], '--max-delete 1: sustituye al tope');
+
+	# Apply
+	my ($p1,$e1,$p2) = run($t, [ $del ]);
+	is_deeply($e1, [], 'borrar: aplica');
+	ok(! (grep { $_->{id_cfg_notification}==100 } @{$t->{notif}}), '... el aviso, borrado');
+	is(join(',', scalar(grep { $_->[0]==100 } @{$t->{n2t}}), scalar(grep { $_->[0]==100 } @{$t->{n2a}}), scalar(grep { $_->{nid}==100 } @{$t->{n2d}}), scalar(grep { $_->{nid}==100 } @{$t->{sent}})), '0,0,0,0',
+		'... con sus transportes, aplicaciones, dispositivos e historico (sin huerfanos, 4.161)');
+	is(scalar(grep { $_->{id_cfg_notification}==101 } @{$t->{notif}}).'|'.scalar(grep { $_->{nid}==101 } @{$t->{sent}}), '1|1', '... los demas avisos, intactos');
+	is(scalar(@{$p2->{actions}}).'|'.errs($p2), '0|', '... y el plan repetido, sin cambios');
+
+	# Precondition: renamed in the console between plan and apply
+	$t = base();
+	my ($pc,$cc) = xplan($t, [ ar(id=>101, name=>'Trafico - NOC', state=>'absent') ]);
+	_n_rename($t,101,'Renombrado');
+	my $ec = apply_plan($cc,$pc);
+	like(join(' ',@$ec), qr/ahora se llama 'Renombrado' \(cambiado despues del plan\): no se borra/, 'precondicion: nombre cambiado entre plan y apply');
+	ok((grep { $_->{id_cfg_notification}==101 } @{$t->{notif}}), '... y no borra nada');
+
+	# Audit: one row per object deleted
+	my $rows = CNMControl::Audit::audit_delete_rows(plan=>$pb, ok=>1, errors=>[], run=>'/store/runs/20261209-120000-apply', backup=>{ dir=>'/store/runs/20261209-120000-apply/backup' },
+																	origin=>'x.json', user=>'root', t0=>1, t1=>2, saved_plan=>'20261209-115900-abcdef');
+	is(scalar(@$rows), 1, 'auditoria: una fila por objeto borrado');
+	is("$rows->[0]{name}|$rows->[0]{descr}|$rows->[0]{rc}", "cnm-control-20261209-120000-b1|cnm-control borra alert-response 100 'CPU alta - NOC'|0", '... con su nombre y lo que borra');
+	like($rows->[0]{rcstr}, qr/^OK: 100 .*se borran .*; copia en \/store\/runs\/20261209-120000-apply\/backup/, '... lo que arrastra y donde esta la copia');
+	like($rows->[0]{params}, qr/;delete=copia$/, '... y si hubo copia');
+	$rows = CNMControl::Audit::audit_delete_rows(plan=>$pb, ok=>1, errors=>[], run=>'/r/x-apply', backup=>{ none=>1 }, origin=>'x', user=>'root', t0=>1, t1=>2);
+	like($rows->[0]{rcstr}.$rows->[0]{params}, qr/sin copia previa \(--no-backup\).*delete=sin-copia$/, '--no-backup queda en la auditoria');
+}
+{
+	# Limits: product file and, over it, the installation (only the keys that change)
+	my $dir = tempdir(CLEANUP=>1);
+	my $w = sub { my ($f,$x)=@_; open(my $fh,'>',$f); print $fh $x; close($fh); };
+	local $CNMControl::Limits::PRODUCT_FILE = "$dir/p.json";
+	local $CNMControl::Limits::LOCAL_FILE = "$dir/l.json";
+	$w->("$dir/p.json", '{"comment":"x","max_delete":{"alert-response":10,"device":1},"backup":{"max_mb":2048,"min_free_pct":20}}');
+	my ($l,$src,$e) = CNMControl::Limits::load_limits();
+	is(($e // '')."|$l->{max_delete}{'alert-response'}|$src->{'max_delete.alert-response'}", "|10|$dir/p.json", 'topes del producto');
+	$w->("$dir/l.json", '{"max_delete":{"alert-response":3}}');
+	($l,$src,$e) = CNMControl::Limits::load_limits();
+	is(($e // '')."|$l->{max_delete}{'alert-response'}|$src->{'max_delete.alert-response'}|$l->{max_delete}{device}", "|3|$dir/l.json|1", 'la instalacion cambia solo lo suyo');
+	$w->("$dir/l.json", '{"max_delete":{"alert-response":"tres"}}');
+	(undef,undef,$e) = CNMControl::Limits::load_limits();
+	like($e, qr/l\.json: max_delete\.alert-response: un entero .*: no se borra nada hasta corregirlo/, 'un fichero de la instalacion mal escrito: error, no los del producto');
+	$w->("$dir/l.json", '{"max_delete":{"aviso":3}}');
+	(undef,undef,$e) = CNMControl::Limits::load_limits();
+	like($e, qr/max_delete\.aviso: tipo desconocido/, 'tipo desconocido: error');
+	$w->("$dir/l.json", '{ no es json');
+	(undef,undef,$e) = CNMControl::Limits::load_limits();
+	like($e, qr/JSON no valido: no se borra nada/, 'JSON no valido: error');
+	unlink("$dir/l.json");
+	$w->("$dir/p.json", '{"max_delete":{}}');
+	(undef,undef,$e) = CNMControl::Limits::load_limits();
+	like($e, qr/falta backup\.max_mb/, 'el del producto sin backup: error');
+	local $CNMControl::Limits::PRODUCT_FILE = "$FindBin::Bin/../rules/limits.json";
+	($l,undef,$e) = CNMControl::Limits::load_limits();
+	is(($e // '').'|'.join(',', map { "$_=$l->{max_delete}{$_}" } sort keys %{$l->{max_delete}}).'|'.join(',', map { "$_=$l->{backup}{$_}" } sort keys %{$l->{backup}}),
+		'|alert-response=10,device=1,metric=50|max_mb=2048,min_free_pct=20', 'rules/limits.json: los topes decididos (B8, B11)');
 }
 
 #--- list and export ---------------------------------------------------------------------

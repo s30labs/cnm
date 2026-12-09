@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.49';
+$VERSION='0.50';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -35,7 +35,7 @@ use CNMControl::Kind::MetricDef;
 use CNMControl::Kind::AlertResponse;
 require Exporter;
 our @ISA = qw(Exporter);
-our @EXPORT_OK = qw(kinds validate_state make_plan apply_plan plan_text summary blocked);
+our @EXPORT_OK = qw(kinds validate_state make_plan apply_plan plan_text summary blocked delete_counts check_deletes backup_deletes sql_rows);
 
 # Name of the kind in the state file ("kind") => module
 my %KINDS = (
@@ -81,6 +81,12 @@ my @err=();
 		my $kind = $KINDS{$r->{kind}};
 		if (! $kind) { push @err, "$where: kind desconocido '$r->{kind}' (validos: ".join(', ',kinds()).")"; next; }
 		my %copy = %$r; delete $copy{_origin};
+		# Deleting only from a file given with -f, never from a profile or an inventory (B11)
+		if (delete $copy{_from_profile}) {
+			if (defined($copy{state}) && ! ref($copy{state}) && ($copy{state} eq 'absent')) {
+				push @err, "$where ($r->{kind}): borrar (\"state\": \"absent\") solo desde un fichero con -f, nunca desde un perfil o un inventario"; next;
+			}
+		}
 		my ($n,$e) = $kind->validate(\%copy);
 		if ($e) {
 			my $o = $kind->order();
@@ -171,6 +177,91 @@ sub blocked { my $p=shift; return (@{$p->{errors}} || @{$p->{derived}||[]}) ? 1 
 # With errors, the text starts saying that nothing can be applied, shows the causes, groups
 # the derived errors (listed with $verbose) and shows the actions as blocked.
 #----------------------------------------------------------------------------
+#----------------------------------------------------------------------------
+# Deleting (PROY-CNM-cnm-control-Diseno §3.17, B1, B8, B11)
+#----------------------------------------------------------------------------
+# delete_counts($plan) -> { kind => objects deleted }
+sub delete_counts {
+my $plan=shift;
+	my %n=(); $n{$_->{kind}}++ foreach (grep { $_->{op} eq 'delete' } @{$plan->{actions}});
+	return \%n;
+}
+
+# check_deletes($plan, \%limits, $max) -> [ errors ]: over the limit of its kind (or over --max-delete,
+# when given: it replaces the limits)
+sub check_deletes {
+my ($plan,$lim,$max)=@_;
+	my $n = delete_counts($plan);
+	my @e=();
+	foreach my $k (sort keys %$n) {
+		my $t = defined $max ? $max : ($lim->{max_delete}{$k} // 0);
+		push @e, "borra $n->{$k} $k y el tope ".(defined $max ? "(--max-delete)" : "(max_delete.$k, cnm-control list limits)")." es $t"
+			.(defined $max ? '' : ": --max-delete $n->{$k} para este apply") if ($n->{$k} > $t);
+	}
+	return \@e;
+}
+
+# sql_rows($dbh, $table, $where, @bind) -> [ "INSERT INTO ..." ]: the rows as they are, to put them back
+sub sql_rows {
+my ($dbh,$table,$where,@bind)=@_;
+	my $rows = $dbh->selectall_arrayref("SELECT * FROM $table WHERE $where", { Slice=>{} }, @bind);
+	my @s=();
+	foreach my $r (@$rows) {
+		my @c = sort keys %$r;
+		push @s, "INSERT INTO $table (".join(',', map { "`$_`" } @c).") VALUES (".join(',', map { defined $r->{$_} ? $dbh->quote($r->{$_}) : 'NULL' } @c).");";
+	}
+	return \@s;
+}
+
+#----------------------------------------------------------------------------
+# backup_deletes($ctx, $plan, $dir, \%limits, \&free) -> (\%summary, $error): before deleting
+# (B8), in $dir (runs/<id>/backup): manifest.json (what is deleted), state.json (to create it
+# again: cnm-control apply -f), db.sql (the rows deleted, as INSERT with their ids, in one
+# transaction: mysql onm < db.sql) and LEEME.txt (how to restore). Each kind gives its part
+# (backup($ctx,$action) -> ({ manifest, resource, sql }, $error)). $free($dir) -> (bytes free,
+# bytes of the file system). Over backup.max_mb, or leaving less than backup.min_free_pct free:
+# an error, and nothing is deleted.
+#----------------------------------------------------------------------------
+sub backup_deletes {
+my ($ctx,$plan,$dir,$lim,$free)=@_;
+	my (@man,@res,@sql);
+	foreach my $x (grep { $_->{op} eq 'delete' } @{$plan->{actions}}) {
+		my $kind = $KINDS{$x->{kind}};
+		return (undef, "$x->{kind}: no sabe hacer la copia de lo que borra") if (! $kind->can('backup'));
+		my ($b,$e) = $kind->backup($ctx,$x);
+		return (undef, "copia de $x->{kind} $x->{text}: $e") if ($e);
+		push @man, $b->{manifest}; push @res, $b->{resource} if ($b->{resource});
+		push @sql, "-- $x->{kind} $x->{text}", @{$b->{sql}};
+	}
+	my $json = JSON->new->canonical(1)->pretty;
+	my %f = (
+		'manifest.json' => $json->encode({ created=>time(), cid=>$ctx->{cid}, deleted=>\@man }),
+		'state.json'    => $json->encode({ version=>1, resources=>\@res }),
+		'db.sql'        => join("\n", "-- cnm-control: filas borradas, con sus ids. Restaurar: mysql onm < db.sql (todo o nada)",
+										"SET NAMES utf8;", "START TRANSACTION;", @sql, "COMMIT;", ''),
+		'LEEME.txt'     => join("\n", 'Copia de lo que borro cnm-control (PROC-CNM-cnm-control-Recetas, restaurar).',
+										'1. Con sus ids, si no se ha vuelto a crear nada igual:  mysql onm < db.sql',
+										'   (es una transaccion: si falla una fila, no se escribe ninguna).',
+										'2. Si no: cnm-control plan -f state.json, y apply; lo crea de nuevo, con otro id.',
+										'manifest.json dice que se borro y con que.', ''),
+	);
+	my $bytes = 0; $bytes += length($_) foreach (values %f);
+	my $max = $lim->{backup}{max_mb} * 1024 * 1024;
+	return (undef, sprintf("la copia ocupa %.1f MB y el tope es %d MB (backup.max_mb): no se borra nada", $bytes/1048576, $lim->{backup}{max_mb})) if ($bytes > $max);
+	my ($avail,$total) = $free->($dir);
+	return (undef, "no se puede saber el espacio libre de $dir: no se borra nada") if ((! defined $avail) || (! $total));
+	my $pct = 100 * ($avail - $bytes) / $total;
+	return (undef, sprintf("con la copia quedaria un %.0f%% libre y el minimo es %d%% (backup.min_free_pct): no se borra nada", $pct, $lim->{backup}{min_free_pct}))
+		if ($pct < $lim->{backup}{min_free_pct});
+	if (! -d $dir) { mkdir($dir, 0700) or return (undef, "no se puede crear $dir: $!"); }
+	foreach my $n (sort keys %f) {
+		open(my $fh, '>:raw', "$dir/$n") or return (undef, "no se puede escribir $dir/$n: $!");
+		my $t = $f{$n}; utf8::encode($t) if (utf8::is_utf8($t));
+		print $fh $t; close($fh) or return (undef, "no se puede escribir $dir/$n: $!");
+	}
+	return ({ dir=>$dir, objects=>scalar(@man), rows=>scalar(grep { /^INSERT/ } @sql), bytes=>$bytes }, undef);
+}
+
 sub plan_text {
 my ($plan,$verbose)=@_;
 my @l=();
@@ -209,6 +300,9 @@ my @l=();
 			$q{"$x->{kind}.org_profiles"} += scalar(@{$x->{org_del}}) if (ref($x->{org_del}) && @{$x->{org_del}});
 		}
 		push @l, "  QUITA: ".join(', ', map { "$_ en $q{$_}" } sort keys %q) if (%q);
+		# Objects deleted (B1): apart, with their count by kind
+		my $d = delete_counts($plan);
+		push @l, "  BORRA: ".join(', ', map { "$_ en $d->{$_}" } sort keys %$d) if (%$d);
 	}
 	push @l, map { "  AVISO  $_" } @{$plan->{warnings}};
 	push @l, sprintf("RESUMEN %d acciones, %d sin cambios, %d avisos, %d errores%s",

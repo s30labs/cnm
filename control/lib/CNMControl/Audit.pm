@@ -19,8 +19,8 @@ use strict;
 use Exporter;
 use vars qw(@ISA @EXPORT_OK $VERSION);
 @ISA = qw(Exporter);
-@EXPORT_OK = qw(audit_row audit_write);
-$VERSION='0.11';
+@EXPORT_OK = qw(audit_row audit_write audit_delete_rows);
+$VERSION='0.12';
 
 # The same value as ATYPE_CNM_CONTROL in crawler/bin/ATypes.pm (checked by t/CTL_audit.t
 # where ATypes.pm is available)
@@ -62,6 +62,36 @@ my (%a)=@_;
 		rc         => $a{ok} ? 0 : 1,
 		rcstr      => $rcstr,
 	};
+}
+
+#----------------------------------------------------------------------------
+# audit_delete_rows: one row more for each object deleted (PROY-CNM-cnm-control-Diseno §3.17,
+# B11), with what it took and its copy: the same arguments as audit_row, and backup (the
+# summary of backup_deletes, or { none=>1 } with --no-backup)
+#----------------------------------------------------------------------------
+sub audit_delete_rows {
+my (%a)=@_;
+	my $id = $a{run}; $id =~ s{.*/}{}; $id =~ s/-apply$//;
+	my $bk = (! $a{backup}) ? '' : $a{backup}{none} ? 'sin copia previa (--no-backup)' : "copia en $a{backup}{dir}";
+	my @r=(); my $n=0;
+	foreach my $x (grep { $_->{op} eq 'delete' } @{$a{plan}{actions}}) {
+		$n++;
+		my $descr = "cnm-control borra $x->{kind} $x->{ref}";
+		my $rcstr = ($a{ok} ? 'OK' : 'ERROR').": $x->{text}; $bk ($a{run})";
+		push @r, {
+			name       => "cnm-control-$id-b$n",
+			descr      => (length($descr) > 255) ? substr($descr,0,251).' ...' : $descr,
+			action     => 'cnm-control',
+			atype      => ATYPE_CNM_CONTROL,
+			params     => "run=$a{run};origin=$a{origin}".((defined $a{saved_plan}) ? ";plan=$a{saved_plan}" : '').';delete='.($a{backup} && $a{backup}{none} ? 'sin-copia' : 'copia'),
+			auser      => substr($a{user},0,50),
+			date_store => $a{t0}, date_start => $a{t0}, date_end => $a{t1},
+			status     => STAT_END,
+			rc         => $a{ok} ? 0 : 1,
+			rcstr      => (length($rcstr) > 2000) ? substr($rcstr,0,1996).' ...' : $rcstr,
+		};
+	}
+	return \@r;
 }
 
 #----------------------------------------------------------------------------

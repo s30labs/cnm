@@ -18,12 +18,13 @@ use Getopt::Long qw(GetOptionsFromArray);
 use JSON;
 use Fcntl qw(:flock);
 use SupportDir qw(support_dir new_run_dir);
-use CNMControl::Core qw(kinds validate_state make_plan apply_plan plan_text summary blocked);
+use CNMControl::Core qw(kinds validate_state make_plan apply_plan plan_text summary blocked delete_counts check_deletes backup_deletes);
+use CNMControl::Limits qw(load_limits);
 use CNMControl::Profile qw(check_profile parse_inventory expand read_file);
 use CNMControl::Text qw(utf8_io raw_io json_text decode_bytes deep_copy);
 use CNMControl::Kind::Metric;
 use CNMControl::Kind::AlertResponse;
-use CNMControl::Audit qw(audit_row audit_write);
+use CNMControl::Audit qw(audit_row audit_write audit_delete_rows);
 use CNMControl::Export;
 use CNMControl::Instances;
 use CNMControl::SavedPlan qw(public_actions input_hash plan_hash new_id valid_id plans_dir save_plan load_plan check_plan
@@ -33,7 +34,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.32';
+my $VERSION     = '0.33';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -52,9 +53,11 @@ $fpth[$#fpth] apply  ENTRADA --confirm [--cid CID] [--no-assistant]  lo deja en 
 $fpth[$#fpth] apply  ENTRADA --confirm --wait [--wait-max SEG]   ademas, espera a que termine (3600 s como mucho)
 $fpth[$#fpth] apply  ENTRADA --confirm --sync [--json]           lo aplica en este proceso, sin la cola
 $fpth[$#fpth] apply  ENTRADA --plan ID --confirm [...]          aplica ese plan guardado, si no ha cambiado nada
+$fpth[$#fpth] apply  ENTRADA --plan ID --confirm --allow-delete [--max-delete N] [--no-backup]
+                                                          un plan guardado que borra ("state": "absent")
 $fpth[$#fpth] status ID                                          estado de un apply en la cola y su salida
 $fpth[$#fpth] expand --profile P --inventory F.csv             imprime los recursos que resultan
-$fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type latency|snmp|xagent] | fields | types | profiles | plans
+$fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type latency|snmp|xagent] | fields | types | profiles | plans | limits
 $fpth[$#fpth] list   alert-responses [--search TXT] [--monitor TXT] [--device D] [--transport TXT]
                                                           avisos (respuesta a alertas) con su id
 $fpth[$#fpth] list   transports                                  transportes por nombre (nunca su destino)
@@ -176,6 +179,15 @@ $fpth[$#fpth] -h  : Ayuda
   Lo encolado lleva una copia de la ENTRADA en /store/data/support/$TOOL/state/queue/ (con
   la community: solo root, y se borra al empezar a aplicarlo). --sync aplica en este proceso,
   como antes de la cola (para cuando actionsd no esta en marcha o no merece la pena).
+  Borrar: un recurso con "state": "absent" (de momento, alert-response, con su "id" y su
+  "name", que tienen que coincidir). El plan dice todo lo que borra con el (BORRA cuenta los
+  objetos). Solo desde un fichero con -f (nunca desde un perfil o un inventario), solo desde
+  un plan guardado y con --allow-delete, y no mas de los topes de list limits por apply
+  (--max-delete N los sustituye en ese apply). Antes de borrar deja una copia en
+  runs/<id>/backup/ (db.sql con las filas y sus ids, state.json para crearlo de nuevo,
+  manifest.json y LEEME.txt con como restaurar); sin sitio para ella no se borra nada.
+  --no-backup borra sin copia, y queda en la auditoria (una fila por objeto borrado).
+  Topes: rules/limits.json del producto y, encima, $CNMControl::Limits::LOCAL_FILE.
   Codigo de salida: 0 bien (o encolada); 1 error en el plan, al aplicar o al comprobar;
   2 uso incorrecto; 3 --wait o status: todavia no ha terminado.
 USAGE
@@ -188,7 +200,7 @@ my $cmd = shift @ARGS;
 if ((defined $cmd) && ($cmd =~ /^--?h(elp)?$/)) { print $USAGE; exit 0; }
 usage("falta la orden") if (! defined $cmd);
 my %o=();
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -209,6 +221,9 @@ usage("--wait-max solo vale con --wait") if ((defined $o{'wait-max'}) && (! $o{w
 usage("--wait-max: segundos, de 1 a ".WAIT_MAX_MAX)
 	if ((defined $o{'wait-max'}) && (($o{'wait-max'} !~ /^\d+$/) || ($o{'wait-max'} < 1) || ($o{'wait-max'} > WAIT_MAX_MAX)));
 usage("--json con apply --confirm necesita --sync (la cola escribe texto)") if (($cmd eq 'apply') && $o{confirm} && $o{json} && (! $o{sync}));
+# Deleting (B11): --allow-delete, --max-delete and --no-backup only with apply --plan
+usage("--$_ solo vale con apply --plan") foreach (grep { (defined $o{$_}) && (($cmd ne 'apply') || (! defined $o{plan})) } qw(allow-delete max-delete no-backup));
+usage("--max-delete: un entero de 1 en adelante") if ((defined $o{'max-delete'}) && (($o{'max-delete'} !~ /^\d{1,6}$/) || ($o{'max-delete'} < 1)));
 
 # run-job (actionsd): fail and usage leave the result of the job before they end
 my $RUNJOB;
@@ -278,6 +293,7 @@ sub input {
 		my ($rows,$e2,$u)=parse_inventory($ti,$profile,\%set); input_error(join("\n", map { "$inv[$k]: $_" } @$e2)) if (@$e2);
 		$set_used{$_}=1 foreach (keys %$u);
 		my ($r,$e3)=expand($profile,$rows,$inv[$k]); input_error(join("\n",@$e3)) if (@$e3);
+		$_->{_from_profile}=1 foreach (grep { ref($_) eq 'HASH' } @$r);		# deleting, never from here (B11)
 		push @res, @$r;
 		push @origin, "perfil $rp + $inv[$k] (".scalar(@$rows)." filas)";
 	}
@@ -469,16 +485,42 @@ my ($do_apply,$job)=@_;
 			return 1;
 		}
 	}
+	my $ndel = delete_counts($plan);
+	if (%$ndel && ! $do_apply) {
+		my ($lim,undef,$le) = load_limits();
+		print "BORRADO: para aplicarlo, cnm-control plan ... --save y cnm-control apply ... --plan ID --allow-delete --confirm\n";
+		print "AVISO  $_\n" foreach ($le ? ("topes: $le") : @{check_deletes($plan,$lim,undef)});
+	}
 	if (! $do_apply || ! @{$plan->{actions}}) { $LAST_MSG='OK: sin cambios'; return 0; }
 	usage("apply: falta --confirm; no se ha aplicado nada") if (! $o{confirm});
+	# Deleting (B11): only from a saved plan, with --allow-delete, within the limits
+	my $lim;
+	if (%$ndel) {
+		fail("el plan borra (".join(', ', map { "$_ $ndel->{$_}" } sort keys %$ndel)."): solo desde un plan guardado (plan --save y apply --plan ID --allow-delete); no se ha aplicado nada") if (! $saved);
+		fail("el plan borra (".join(', ', map { "$_ $ndel->{$_}" } sort keys %$ndel)."): falta --allow-delete; no se ha aplicado nada") if (! $o{'allow-delete'});
+		my $le; ($lim,undef,$le) = load_limits();
+		fail("topes: $le") if ($le);
+		my $ce = check_deletes($plan,$lim,$o{'max-delete'});
+		fail(join('; ',@$ce)."; no se ha aplicado nada") if (@$ce);
+	}
 
 	# Without --sync, apply leaves it in the queue of actionsd (PROY 5.2)
 	return enqueue($ctx,$plan,$d0,$origin) if ((! $o{sync}) && (! $job));
 
 	($state_dir,$lock) = apply_lock($job ? 3600 : 0) if (! $lock);
+	my $run = eval { new_run_dir($TOOL,'apply') }; fail("directorio de la ejecucion: $@") if ($@);
+	# Deleting: the copy first (B8); without it, nothing is deleted
+	my $bk;
+	if (%$ndel) {
+		if ($o{'no-backup'}) { $bk = { none=>1 }; print "AVISO  --no-backup: se borra sin copia previa (queda en la auditoria)\n"; }
+		else {
+			my $be; ($bk,$be) = backup_deletes($ctx,$plan,"$run/backup",$lim,\&fs_free);
+			fail("copia previa: $be; no se ha aplicado nada (el plan guardado sigue: $o{plan})") if ($be);
+			print "COPIA PREVIA $bk->{dir}: $bk->{objects} objetos, $bk->{rows} filas\n";
+		}
+	}
 	# apply --plan: the plan is used once; it is removed before writing (step 7)
 	if ($saved) { my $e = remove_plan($saved_dir,$o{plan}); fail("apply --plan $o{plan}: $e; no se ha aplicado nada") if ($e); }
-	my $run = eval { new_run_dir($TOOL,'apply') }; fail("directorio de la ejecucion: $@") if ($@);
 	write_json("$run/plan.json", { origin=>$origin, cid=>$CID, actions=>public_actions($plan), warnings=>$plan->{warnings},
 										($saved ? (saved_plan=>$o{plan}, plan_hash=>$saved->{plan_hash}) : ()) });
 
@@ -501,6 +543,14 @@ my ($do_apply,$job)=@_;
 								origin=>$origin, user=>($job ? $job->{user} : ($ENV{SUDO_USER} || scalar(getpwuid($<)) || "uid $<")), t0=>$t0, t1=>time(),
 								saved_plan=>($saved ? $o{plan} : undef));
 	$LAST_MSG = $arow->{rcstr};
+	# One row more for each object deleted (B11), also in a job
+	if (%$ndel) {
+		foreach my $dr (@{ audit_delete_rows(plan=>$plan, ok=>$ok, errors=>$e, run=>$run, backup=>$bk, origin=>$origin,
+														user=>($job ? $job->{user} : user_name()), t0=>$t0, t1=>time(), saved_plan=>($saved ? $o{plan} : undef)) }) {
+			my $ae = audit_write($ctx->{dbh}, $dr);
+			push @{$ctx->{apply_warnings}}, "no se ha registrado la auditoria del borrado en qactions: $ae" if ($ae);
+		}
+	}
 	if (! $job) {
 		my $ae = audit_write($ctx->{dbh}, $arow);
 		push @{$ctx->{apply_warnings}}, "no se ha registrado la auditoria en qactions: $ae" if ($ae);
@@ -515,6 +565,33 @@ my ($do_apply,$job)=@_;
 		print $ok ? "RESULTADO OK ($run)\n" : "RESULTADO ERROR: no ha quedado como se pedia (detalle en $run)\n";
 	}
 	return $ok ? 0 : 1;
+}
+
+# fs_free($dir) -> (bytes free, bytes of the file system) of the file system of $dir (or of
+# the nearest directory that exists): df -Pk, read without a pipe
+sub fs_free {
+my $d=shift;
+	$d =~ s{/[^/]+$}{} while (($d ne '') && (! -d $d));
+	return () if ($d eq '');
+	my $out = `df -Pk '$d' 2>/dev/null`;
+	return () if ($?);
+	my @l = split(/\n/, $out);
+	my @f = split(/\s+/, $l[-1] // '');
+	return () if ((@f < 4) || ($f[1] !~ /^\d+$/) || ($f[3] !~ /^\d+$/));
+	return ($f[3]*1024, $f[1]*1024);
+}
+
+#----------------------------------------------------------------------------
+# list limits: the limits of deleting in force, and where each one comes from
+#----------------------------------------------------------------------------
+sub list_limits {
+	my ($l,$src,$e) = load_limits();
+	fail("topes: $e") if ($e);
+	printf("%-30s %-8s %s\n", 'tope', 'valor', 'de');
+	printf("%-30s %-8s %s\n", "max_delete.$_", $l->{max_delete}{$_}, $src->{"max_delete.$_"}) foreach (sort keys %{$l->{max_delete}});
+	printf("%-30s %-8s %s\n", "backup.$_", $l->{backup}{$_}, $src->{"backup.$_"}) foreach (sort keys %{$l->{backup}});
+	print "(un tipo sin max_delete no puede borrar nada; para cambiarlos: $CNMControl::Limits::LOCAL_FILE)\n";
+	return 0;
 }
 
 #----------------------------------------------------------------------------
@@ -569,6 +646,8 @@ my ($ctx,$plan,$d,$origin)=@_;
 	my $id = new_id($now);
 	my $job = { format=>'cnm-control-job', version=>1, id=>$id, tool_version=>$VERSION, host=>hostname(), cid=>$CID,
 				created=>$now, no_assistant=>($o{'no-assistant'} ? JSON::true : JSON::false), origin=>$origin,
+				allow_delete=>($o{'allow-delete'} ? JSON::true : JSON::false), no_backup=>($o{'no-backup'} ? JSON::true : JSON::false),
+				(defined $o{'max-delete'} ? (max_delete=>$o{'max-delete'}+0) : ()),
 				plan=>$o{plan}, input_hash=>input_hash($d), state=>$d, user=>user_name() };
 	my $e = save_job($qd,$job); fail("no se ha podido encolar: $e") if ($e);
 	my $row = queue_row(id=>$id, plan=>$plan, origin=>$origin, saved_plan=>$o{plan}, user=>user_name(), now=>$now);
@@ -660,7 +739,9 @@ my ($id)=@_;
 	fail("run-job $id: el trabajo es de cnm-control $job->{tool_version} y este es $VERSION: hay que encolarlo otra vez") if ($job->{tool_version} ne $VERSION);
 	fail("run-job $id: cid no valido") if ($job->{cid} !~ /^[\w\-]{1,20}$/);
 	$CID = $job->{cid};
-	%o = (confirm=>1, ($job->{no_assistant} ? ('no-assistant'=>1) : ()), (defined $job->{plan} ? (plan=>$job->{plan}) : ()));
+	%o = (confirm=>1, ($job->{no_assistant} ? ('no-assistant'=>1) : ()), (defined $job->{plan} ? (plan=>$job->{plan}) : ()),
+			($job->{allow_delete} ? ('allow-delete'=>1) : ()), ($job->{no_backup} ? ('no-backup'=>1) : ()),
+			(defined $job->{max_delete} ? ('max-delete'=>$job->{max_delete}) : ()));
 	print "TRABAJO $id - ".strftime('%d-%m-%Y %H:%M:%S', localtime($job->{created}))." - $job->{user}\n";
 	my $rc = cmd_plan(1,$job);
 	job_end($rc, $LAST_MSG);
@@ -769,13 +850,14 @@ sub list_profiles {
 
 sub cmd_list {
 my ($what)=@_;
-	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | transports';
+	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | transports | limits';
 	usage("list: $ok") if (! defined $what);
-	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|transports)$/);
+	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|transports|limits)$/);
 	usage("--monitor, --device y --transport solo valen con list alert-responses")
 		if (($what ne 'alert-responses') && grep { defined $o{$_} } qw(monitor device transport));
 	return list_profiles() if ($what eq 'profiles');
 	return list_saved_plans() if ($what eq 'plans');
+	return list_limits() if ($what eq 'limits');
 	my $ctx = context(); my $dbh=$ctx->{dbh};
 	my @rows=(); my @head=();
 	if ($what eq 'alert-responses') {

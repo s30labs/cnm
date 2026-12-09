@@ -79,7 +79,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::AlertResponse;
-$VERSION='0.3';
+$VERSION='0.4';
 use strict;
 use JSON;
 use CNMControl::Kind::Metric;
@@ -87,7 +87,7 @@ use CNMControl::Kind::Monitor;
 use CNMControl::Kind::MetricDef;
 use CNMControl::Instances;
 
-my %KEYS  = map { $_=>1 } qw(kind id name monitor subtype severity transports apps devices notify_on_clear app_on_clear app_immediate multi_severity_once window template title_template);
+my %KEYS  = map { $_=>1 } qw(kind id name monitor subtype severity transports apps devices notify_on_clear app_on_clear app_immediate multi_severity_once window template title_template state);
 my @FLAGS = qw(notify_on_clear app_on_clear app_immediate multi_severity_once);
 my %COL   = (notify_on_clear=>'type', app_on_clear=>'type_app', app_immediate=>'type_run', multi_severity_once=>'type_mwatch');
 my %FTEXT = (notify_on_clear=>'aviso al borrarse', app_on_clear=>'aplicacion al borrarse', app_immediate=>'aplicacion inmediata', multi_severity_once=>'un aviso por monitor multiseveridad');
@@ -159,6 +159,19 @@ sub validate {
 my ($c,$r)=@_;
 	foreach my $k (keys %$r) { return (undef,"clave desconocida '$k'") if (! $KEYS{$k}); }
 	my %n = (kind=>'alert-response');
+	# Delete (B1, B5; PROY-CNM-cnm-control-Diseno §3.17): its number and its name, which must be
+	# the ones of the same response; nothing else
+	if (defined $r->{state}) {
+		return (undef,'state: "absent" (borrarlo) o "present"') if (ref($r->{state}) || ($r->{state} !~ /^(absent|present)$/));
+		if ($r->{state} eq 'absent') {
+			my @o = grep { ! /^(kind|id|name|state)$/ } sort keys %$r;
+			return (undef,'con "state": "absent" solo van "id" y "name" (sobran: '.join(', ',@o).')') if (@o);
+			return (undef,'para borrar un aviso hacen falta su "id" y su "name" (cnm-control list alert-responses)') if ((! defined $r->{id}) || (! defined $r->{name}));
+			return (undef,'id: el numero del aviso (cnm-control list alert-responses)') if (ref($r->{id}) || ($r->{id} !~ /^\d{1,10}$/) || ($r->{id} == 0));
+			return (undef,'falta "name"') if (ref($r->{name}) || (_trim($r->{name}) eq ''));
+			return ({ kind=>'alert-response', id=>$r->{id}+0, name=>_trim($r->{name}), absent=>1 }, undef);
+		}
+	}
 	if (defined $r->{id}) {
 		return (undef,'id: el numero del aviso (cnm-control list alert-responses)') if (ref($r->{id}) || ($r->{id} !~ /^\d{1,10}$/) || ($r->{id} == 0));
 		$n{id} = $r->{id}+0;
@@ -317,7 +330,7 @@ sub read {
 my ($c,$ctx,$rs)=@_;
 	my $dbh=$ctx->{dbh};
 	# What "monitor" names, from the text written, every time (the plan is computed again)
-	foreach my $r (@$rs) {
+	foreach my $r (grep { ! $_->{absent} } @$rs) {
 		my ($m,$e) = _resolve($ctx,$r);
 		if ($e) { $r->{_monerr}=$e; delete $r->{_mon}; } else { $r->{_mon}=$m; delete $r->{_monerr}; }
 	}
@@ -345,6 +358,10 @@ my ($c,$ctx,$rs)=@_;
 			$dv{$x->[0]}{$x->[1]}{_rk($x->[3],$x->[4])} = { iid=>$x->[2], hiid=>$x->[3], mname=>$x->[4] };
 		}
 	}
+	# What deleting a response takes with it: its notices sent (B3, the plan says it)
+	my %hist=();
+	my @del = sort { $a <=> $b } map { $_->{id} } grep { $_->{absent} && $row{$_->{id}} } @$rs;
+	$hist{$_->[0]} = $_->[1] foreach (@del ? @{ $dbh->selectall_arrayref("SELECT id_cfg_notification,COUNT(*) FROM notifications WHERE id_cfg_notification IN ("._in(scalar @del).") GROUP BY id_cfg_notification", undef, @del) } : ());
 	# The names of the devices a response has, to say which ones "exact" removes
 	my %dname=();
 	if (grep { $_->{_dexact} } @$rs) {
@@ -372,7 +389,7 @@ my ($c,$ctx,$rs)=@_;
 	foreach my $r (@$rs) {
 		my $k = $c->key($r);
 		$cur{$k} = { row=>(defined $r->{id} ? $row{$r->{id}} : undef), pair=>($pair{$k} || []), other=>($other{$k} || []),
-						 tr=>\%tr, ap=>\%ap, dv=>\%dv, tcat=>$tcat, acat=>$acat, dev=>\%dev, cand=>\%cand, snmp=>\%snmp, dname=>\%dname };
+						 tr=>\%tr, ap=>\%ap, dv=>\%dv, tcat=>$tcat, acat=>$acat, dev=>\%dev, cand=>\%cand, snmp=>\%snmp, dname=>\%dname, hist=>\%hist };
 	}
 	return \%cur;
 }
@@ -583,6 +600,7 @@ my $d=shift;
 sub diff {
 my ($c,$r,$cur,$ctx)=@_;
 my (@acc,@err,@warn);
+	return _diff_delete($r,$cur,$ctx) if ($r->{absent});
 	return ([], [ $r->{_monerr} ], []) if ($r->{_monerr});
 	my $m = $r->{_mon};
 	# Which one (A2): the id, or none (new); without id, the one with this monitor and this name
@@ -703,6 +721,43 @@ my (@acc,@err,@warn);
 # a response that someone deleted, is an error and nothing is written. The devices: their active
 # instances with the monitor, read now (after the metrics); a device without them is a warning
 #----------------------------------------------------------------------------
+#----------------------------------------------------------------------------
+# Delete (B1, B3, B5): the response, its devices, transports and applications (also the ones
+# the console leaves, REG-CNM-Deuda 4.161) and its notices sent. Already deleted: nothing
+#----------------------------------------------------------------------------
+sub _diff_delete {
+my ($r,$cur,$ctx)=@_;
+	my $row = $cur->{row};
+	return ([], [], []) if (! $row);
+	return ([], [ "el aviso $r->{id} se llama '$row->{name}', no '$r->{name}': no se borra (cnm-control list alert-responses)" ], []) if ($row->{name} ne $r->{name});
+	my $id = $r->{id};
+	my $dv = $cur->{dv}{$id} || {};
+	my $nd = scalar(keys %$dv); my $nr = 0; $nr += scalar(keys %$_) foreach (values %$dv);
+	my $nt = scalar(@{$cur->{tr}{$id} || []}); my $na = scalar(@{$cur->{ap}{$id} || []}); my $nh = $cur->{hist}{$id} || 0;
+	my $pl = sub { my ($n,$s,$p)=@_; return "$n ".($n == 1 ? $s : $p); };
+	my $what = join(', ', $pl->($nd,'dispositivo','dispositivos').($nr != $nd ? " ($nr filas)" : ''), $pl->($nt,'transporte','transportes'),
+							$pl->($na,'aplicacion','aplicaciones'), $pl->($nh,'aviso enviado','avisos enviados').' (historico)');
+	return ([ { kind=>'alert-response', op=>'delete', ref=>"$id '$row->{name}'", id=>$id, name=>$row->{name}, monitor=>$row->{monitor},
+				  counts=>{ devices=>$nd, rows=>$nr, transports=>$nt, apps=>$na, sent=>$nh },
+				  text=>"$id '$row->{name}' (monitor $row->{monitor}): se borran $what" } ], [], []);
+}
+
+# The copy of what deleting takes (B8): its rows, with their ids, and the resource to create it
+# again (without id: with another one)
+sub backup {
+my ($c,$ctx,$x)=@_;
+	my $dbh = $ctx->{dbh}; my $id = $x->{id};
+	my @sql=();
+	foreach my $t (qw(cfg_notifications cfg_notification2transport cfg_notification2app cfg_notification2device notifications)) {
+		push @sql, @{ CNMControl::Core::sql_rows($dbh, $t, 'id_cfg_notification=?', $id) };
+	}
+	return (undef, "el aviso $id ya no existe") if (! grep { /^INSERT INTO cfg_notifications / } @sql);
+	my ($res,$w) = $c->export_one($ctx,$id);
+	my %r = %{$res || {}}; delete $r{id};
+	return ({ manifest=>{ kind=>'alert-response', id=>$id, name=>$x->{name}, monitor=>$x->{monitor}, counts=>$x->{counts} },
+				resource=>($res ? \%r : undef), sql=>\@sql }, undef);
+}
+
 sub _rows_for {
 my ($dbh,$x,$id_dev)=@_;
 	if ($x->{mkind} eq 'snmp') {
@@ -776,6 +831,17 @@ my ($c,$ctx,$acc)=@_;
 	eval {
 		$dbh->begin_work();
 		foreach my $x (@$acc) {
+			if ($x->{op} eq 'delete') {
+				my $now = $dbh->selectrow_hashref("SELECT name FROM cfg_notifications WHERE id_cfg_notification=? FOR UPDATE", undef, $x->{id});
+				die "$x->{ref}: ya no existe (borrado despues del plan)\n" if (! $now);
+				die "$x->{ref}: ahora se llama '$now->{name}' (cambiado despues del plan): no se borra\n" if ($now->{name} ne $x->{name});
+				# As the console (mod_Configure.sql:730, :733, :2174), and also its transports and
+				# applications (REG-CNM-Deuda 4.161)
+				foreach my $t (qw(cfg_notification2device cfg_notification2transport cfg_notification2app notifications cfg_notifications)) {
+					$dbh->do("DELETE FROM $t WHERE id_cfg_notification=?", undef, $x->{id});
+				}
+				next;
+			}
 			if ($x->{op} eq 'create') {
 				my ($n) = $dbh->selectrow_array("SELECT COUNT(*) FROM cfg_notifications WHERE monitor=? AND name=?", undef, $x->{monitor}, $x->{name});
 				die "$x->{ref}: ya hay un aviso con ese nombre sobre $x->{monitor} (creado despues del plan): volver a calcular el plan\n" if ($n);
