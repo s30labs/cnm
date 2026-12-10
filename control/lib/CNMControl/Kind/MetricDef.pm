@@ -60,28 +60,45 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::MetricDef;
-$VERSION='0.4';
+$VERSION='0.5';
 use strict;
 use Digest::MD5 qw(md5_hex);
 use JSON ();
 use CNMControl::Engine;
 use CNMControl::Kind::Metric;
+use CNMControl::MetricDelete;
+use CNMControl::Core ();
 
-my %KEYS = map { $_=>1 } qw(kind type from description params severity apptype);
+my %KEYS = map { $_=>1 } qw(kind type from description params severity apptype subtype state);
 my %NOBASE = map { $_=>1 } qw(mon_snmp mon_xagent);
 my $GROUP = 15;		# devices per provisioning, as the console
 
 sub order { return 22; }		# before the monitors and the metrics that use it
 
 sub ndesc { my $c=shift; $c='' if (! defined $c); $c =~ s/^\s+|\s+$//g; return lc $c; }
-sub key   { my ($c,$r)=@_; return "$r->{type}|".ndesc($r->{description}); }
-sub label { my ($c,$r)=@_; return "$r->{type} '$r->{description}'"; }
+sub key   { my ($c,$r)=@_; return $r->{unused} ? "unused|$r->{type}|$r->{subtype}" : "$r->{type}|".ndesc($r->{description}); }
+sub label { my ($c,$r)=@_; return $r->{unused} ? "$r->{type} '$r->{description}' ($r->{subtype})" : "$r->{type} '$r->{description}'"; }
 sub _secret { my $n=shift; return ($n =~ /pwd$/i) ? 1 : 0; }
 
 sub validate {
 my ($c,$r)=@_;
 	foreach my $k (keys %$r) { return (undef,"clave desconocida '$k'") if (! $KEYS{$k}); }
 	return (undef,'type: "latency" o "xagent"') if ((! defined $r->{type}) || ref($r->{type}) || ($r->{type} !~ /^(latency|xagent)$/));
+	if (defined $r->{state}) {
+		return (undef,'state: "unused" (retirarla de todos los equipos) o "present"') if (ref($r->{state}) || ($r->{state} !~ /^(unused|absent|present)$/));
+		return (undef,'state "absent" (borrar tambien la definicion) todavia no: de momento, "unused"') if ($r->{state} eq 'absent');
+		if ($r->{state} eq 'unused') {
+			my @o = grep { ! /^(kind|type|subtype|description|state)$/ } sort keys %$r;
+			return (undef,'con "state": "unused" solo van "type", "subtype" y "description" (sobran: '.join(', ',@o).')') if (@o);
+			return (undef,'para retirarla hacen falta su identificador ("subtype": w_... o custom_..., cnm-control list metric-defs) y su "description"')
+				if ((! defined $r->{subtype}) || (! defined $r->{description}) || ref($r->{subtype}) || ref($r->{description}));
+			return (undef,"subtype no valido '$r->{subtype}'") if ($r->{subtype} !~ /^[\w\-]{1,50}$/);
+			return (undef,'falta "description"') if (ndesc($r->{description}) eq '');
+			(my $ud = $r->{description}) =~ s/^\s+|\s+$//g;
+			return ({ kind=>'metric-def', type=>$r->{type}, subtype=>$r->{subtype}, description=>$ud, unused=>1 }, undef);
+		}
+	}
+	return (undef,'"subtype" solo va con "state": "unused"') if (defined $r->{subtype});
 	return (undef,'falta "from"') if ((! defined $r->{from}) || ref($r->{from}) || ($r->{from} eq ''));
 	return (undef,"from no valido '$r->{from}'") if ($r->{from} !~ /^[\w\-]{1,50}$/);
 	return (undef,'falta "description"') if ((! defined $r->{description}) || ref($r->{description}) || (ndesc($r->{description}) eq ''));
@@ -141,8 +158,9 @@ sub _in { my $n=shift; return join(',', ('?') x $n); }
 
 sub read {
 my ($c,$ctx,$rs)=@_;
-	my @l = grep { $_->{type} eq 'latency' } @$rs; my @x = grep { $_->{type} eq 'xagent' } @$rs;
-	return { %{ @l ? $c->_read_latency($ctx,\@l) : {} }, %{ @x ? $c->_read_xagent($ctx,\@x) : {} } };
+	my @u = grep { $_->{unused} } @$rs;
+	my @l = grep { (! $_->{unused}) && ($_->{type} eq 'latency') } @$rs; my @x = grep { (! $_->{unused}) && ($_->{type} eq 'xagent') } @$rs;
+	return { %{ @u ? $c->_read_unused($ctx,\@u) : {} }, %{ @l ? $c->_read_latency($ctx,\@l) : {} }, %{ @x ? $c->_read_xagent($ctx,\@x) : {} } };
 }
 
 sub _read_latency {
@@ -196,6 +214,13 @@ sub _ptext { my ($names,$v)=@_; return join(', ', map { "$_=$v->{$_}" } grep { $
 
 sub diff {
 my ($c,$r,$cur,$ctx)=@_;
+	return $c->_diff_unused($r,$cur,$ctx) if ($r->{unused});
+	# A definition retired in this same state (by its description): two steps
+	foreach my $s (sort keys %{$ctx->{mdef_deleted} || {}}) {
+		my $d = $ctx->{mdef_deleted}{$s};
+		return ([], [ "la metrica propia $d->{show} se retira (unused) en este mismo estado: retirarla y cambiarla son dos pasos" ], [])
+			if (($d->{type} eq $r->{type}) && ($d->{nd} eq ndesc($r->{description})));
+	}
 	return $c->_diff_xagent($r,$cur,$ctx) if ($r->{type} eq 'xagent');
 my (@acc,@err,@warn);
 	my $base = $cur->{base}; my $from = $r->{from};
@@ -290,14 +315,156 @@ my ($ctx,$t)=@_;
 }
 
 #----------------------------------------------------------------------------
+# "state": "unused" (B7, decisions E1 to E9 of 10-dic-2026): the definition is kept, with its
+# monitors and its avisos; its metrics are deleted in every device (CNMControl::MetricDelete:
+# RRD copied and compressed, alerts and history, its rows in the avisos and the views) and so are
+# the rows of its subtype in the templates (E6), as the console does when it deletes the
+# definition (onm/inc/Store.php:1294-1300; onm/mod_proxy_layout.php:311-366). It is named by its
+# type, its identifier (w_... or custom_..., cnm-control list metric-defs) and its description,
+# that must be of the same one (E1, as B5); only one's own (custom=1).
+#----------------------------------------------------------------------------
+my %DEF = (latency => "SELECT monitor AS id,description,custom FROM cfg_monitor WHERE monitor=?",
+			  xagent  => "SELECT subtype AS id,description,custom FROM cfg_monitor_agent WHERE subtype=?");
+my %MET = (latency => "SELECT id_metric FROM metrics WHERE type='latency' AND name=? AND status<>3 ORDER BY id_metric",
+			  xagent  => "SELECT id_metric FROM metrics WHERE type='xagent' AND subtype=? AND status<>3 ORDER BY id_metric");
+
+sub _read_unused {
+my ($c,$ctx,$rs)=@_;
+	my $dbh=$ctx->{dbh}; my %cur=();
+	foreach my $r (@$rs) {
+		my $def = $dbh->selectrow_hashref($DEF{$r->{type}}, undef, $r->{subtype});
+		my $ids = [ map { $_->[0] } @{ $dbh->selectall_arrayref($MET{$r->{type}}, undef, $r->{subtype}) } ];
+		my $tpl = $dbh->selectall_arrayref("SELECT id_template_metric,id_dev FROM prov_template_metrics WHERE subtype=? ORDER BY id_template_metric", undef, $r->{subtype});
+		my @ti = map { $_->[0] } @$tpl;
+		my ($n2iid) = @ti ? $dbh->selectrow_array("SELECT COUNT(*) FROM prov_template_metrics2iid WHERE id_template_metric IN ("._in(scalar @ti).")", undef, @ti) : (0);
+		my %tdev = map { $_->[1]=>1 } @$tpl;
+		$cur{$c->key($r)} = { def=>$def, ids=>$ids, info=>CNMControl::MetricDelete::collect($dbh, $ids, $ctx->{rrd_dir}),
+									 tpl=>\@ti, n2iid=>$n2iid, tdev=>[ sort { $a <=> $b } keys %tdev ] };
+		$ctx->{mdef_deleted}{$r->{subtype}} = { type=>$r->{type}, nd=>ndesc($def ? $def->{description} : $r->{description}), show=>"'$r->{description}' ($r->{subtype})" };
+	}
+	return \%cur;
+}
+
+sub _diff_unused {
+my ($c,$r,$cur,$ctx)=@_;
+	my $def = $cur->{def}; my $t = $r->{type};
+	return ([], [ "no hay ninguna metrica propia $t '$r->{subtype}' (cnm-control list metric-defs)" ], []) if (! $def);
+	return ([], [ "$r->{subtype} es del producto (custom=".($def->{custom} // '')."): solo se retiran las propias" ], []) if ((! defined $def->{custom}) || ("$def->{custom}" ne '1'));
+	return ([], [ "$r->{subtype} se llama '$def->{description}', no '$r->{description}': no se retira (cnm-control list metric-defs)" ], [])
+		if (ndesc($def->{description}) ne ndesc($r->{description}));
+	my $i = $cur->{info};
+	my @bad = grep { ! CNMControl::MetricDelete::supported($_) } @{$i->{types}};
+	return ([], [ "$r->{subtype}: metricas de tipo ".join(', ', @bad).": no se saben borrar" ], []) if (@bad);
+	return ([], [], []) if ((! @{$cur->{ids}}) && (! @{$cur->{tpl}}));
+	my %dev = map { $_=>1 } (@{$i->{devices}}, @{$cur->{tdev}});
+	my $pl = sub { my ($n,$s,$p)=@_; return "$n ".($n == 1 ? $s : $p); };
+	my $ref = "$t '$def->{description}' ($r->{subtype})";
+	return ([ { kind=>'metric-def', op=>'delete', verb=>'retira', mode=>'unused', type=>$t, id=>$r->{subtype}, description=>$def->{description}, ref=>$ref,
+				  ids=>$cur->{ids}, tpl=>$cur->{tpl}, devices=>[ sort { $a <=> $b } keys %dev ], cascade=>{ metric=>scalar(@{$cur->{ids}}) },
+				  counts=>{ metrics=>scalar(@{$cur->{ids}}), devices=>scalar(@{$i->{devices}}), rrd=>$i->{rrd}, rrd_bytes=>$i->{bytes}, alerts=>$i->{alerts},
+							  history=>$i->{history}, avisos=>scalar(@{$i->{avisos}}), aviso_rows=>$i->{n2d}, views=>scalar(@{$i->{views}}),
+							  template=>scalar(@{$cur->{tpl}}), template_rows=>$cur->{n2iid} },
+				  text=>"$ref: se retira (unused): se borran ".CNMControl::MetricDelete::text($i)."; y ".$pl->(scalar(@{$cur->{tpl}}),'fila','filas')
+						 ." de plantilla de ".$pl->(scalar(@{$cur->{tdev}}),'equipo','equipos')." (".$pl->($cur->{n2iid},'instancia','instancias')
+						 ."); se conservan la definicion, sus monitores y sus avisos" } ], [], []);
+}
+
+# The copy (B8): the rows with their ids, the RRD (in apply, compressed: E2), and to create the
+# metrics again: state.json with one metric per device and subtype, with its monitor
+sub backup {
+my ($c,$ctx,$x)=@_;
+	my $dbh=$ctx->{dbh};
+	return (undef, "$x->{ref}: solo se copia un unused") if (($x->{mode} // '') ne 'unused');
+	my $def = $dbh->selectrow_hashref($DEF{$x->{type}}, undef, $x->{id});
+	return (undef, "$x->{ref}: la definicion ya no existe") if (! $def);
+	my $i = CNMControl::MetricDelete::collect($dbh, $x->{ids}, $ctx->{rrd_dir});
+	my $b = CNMControl::MetricDelete::backup($dbh, $i, $ctx->{rrd_dir});
+	my @sql = @{$b->{sql}};
+	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'prov_template_metrics', 'subtype=?', $x->{id}) };
+	if (@{$x->{tpl}}) { push @sql, @{ CNMControl::Core::sql_rows($dbh, 'prov_template_metrics2iid', 'id_template_metric IN ('.join(',', map { int } @{$x->{tpl}}).')') }; }
+	my $q = $dbh->quote($x->{id});
+	my @g = ({ sql=>($x->{type} eq 'latency' ? "SELECT COUNT(*) FROM cfg_monitor WHERE monitor=$q" : "SELECT COUNT(*) FROM cfg_monitor_agent WHERE subtype=$q"), want=>1,
+				  msg=>"la definicion $x->{id} ya no existe" },
+				{ sql=>"SELECT COUNT(*) FROM prov_template_metrics WHERE subtype=$q", want=>0, msg=>"$x->{id} vuelve a estar en alguna plantilla" },
+				@{$b->{guards}});
+	my %seen; my @res = ();
+	foreach my $m (@{$b->{manifest}}) {
+		next if ((! defined $m->{device}) || $seen{$m->{device}}++);
+		push @res, { kind=>'metric', device=>$m->{device}, subtype=>$x->{id}, ((defined $m->{watch} && $m->{watch} ne '0' && $m->{watch} ne '') ? (watch=>$m->{watch}) : ()) };
+	}
+	return ({ manifest=>{ kind=>'metric-def', mode=>'unused', type=>$x->{type}, subtype=>$x->{id}, description=>$def->{description}, counts=>$x->{counts},
+								devices=>$x->{devices}, metrics=>$b->{manifest} },
+				 resources=>\@res, sql=>\@sql, guards=>\@g, extra=>{ 'alertas.sql'=>[ "-- metric-def $x->{id} '$def->{description}'", @{$b->{alerts}} ] },
+				 leeme=>[ @{$b->{leeme}}, "Metricas: despues, workset de sus equipos: /opt/crawler/bin/workset -c $ctx->{cid} -i ".join(',', @{$x->{devices}}),
+							 'Metricas: state.json las crea de nuevo (otro id, RRD nuevo); para conservar el historico, db.sql y los RRD.' ],
+				 bytes_extra=>$i->{bytes} }, undef);
+}
+
+sub _apply_unused {
+my ($c,$ctx,$x)=@_;
+	my $dbh=$ctx->{dbh}; my $mv=[];
+	my @t = localtime(); my $stamp = sprintf('%04d%02d%02d-%02d%02d%02d',$t[5]+1900,$t[4]+1,@t[3,2,1,0]);
+	eval {
+		$dbh->begin_work();
+		my $now = $dbh->selectrow_hashref($DEF{$x->{type}}." FOR UPDATE", undef, $x->{id});
+		die "$x->{ref}: ya no existe (borrada despues del plan)\n" if (! $now);
+		die "$x->{ref}: ahora se llama '$now->{description}' (cambiada despues del plan): no se retira\n" if (ndesc($now->{description}) ne ndesc($x->{description}));
+		my @ids = map { $_->[0] } @{ $dbh->selectall_arrayref($MET{$x->{type}}." FOR UPDATE", undef, $x->{id}) };
+		die "$x->{ref}: sus metricas han cambiado despues del plan: volver a calcular el plan\n" if (join(',', @ids) ne join(',', @{$x->{ids}}));
+		my @ti = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_template_metric FROM prov_template_metrics WHERE subtype=? ORDER BY id_template_metric FOR UPDATE", undef, $x->{id}) };
+		die "$x->{ref}: sus filas de plantilla han cambiado despues del plan: volver a calcular el plan\n" if (join(',', @ti) ne join(',', @{$x->{tpl}}));
+		my $i = CNMControl::MetricDelete::collect($dbh, \@ids, $ctx->{rrd_dir});
+		my $e; ($mv,$e) = CNMControl::MetricDelete::rrd_away($i, $ctx->{backup_dir}, $stamp);
+		if ($e) { $mv = []; die "$x->{ref}: RRD: $e (no se ha borrado nada)\n"; }
+		CNMControl::MetricDelete::delete_rows($ctx, $i);
+		if (@ti) {
+			my $in = _in(scalar @ti);
+			$dbh->do("DELETE FROM prov_template_metrics2iid WHERE id_template_metric IN ($in)", undef, @ti);
+			$dbh->do("DELETE FROM prov_template_metrics WHERE id_template_metric IN ($in)", undef, @ti);
+		}
+		$dbh->commit();
+	};
+	if ($@) { my $e=$@; chomp $e; eval { $dbh->rollback(); }; CNMControl::MetricDelete::rrd_back($mv); return [ "metricas propias (deshecho): $e" ]; }
+	my @err = map { "$x->{ref}: $_" } @{ CNMControl::MetricDelete::rrd_done($mv) };
+	my ($we,$wcmd) = CNMControl::Engine::workset($ctx, $x->{devices});
+	push @err, "$x->{ref}: retirada, pero sus equipos no han leido la configuracion ($we). Ejecutar: $wcmd" if ($we);
+	return \@err;
+}
+
+#----------------------------------------------------------------------------
+# listing($ctx, \%filters) -> [ { identificador, tipo, base, descripcion, metricas, equipos } ]:
+# the metrics of one's own (custom=1), to find the identifier. Filters: type, search
+#----------------------------------------------------------------------------
+sub listing {
+my ($c,$ctx,$f)=@_;
+	my $dbh=$ctx->{dbh}; my @r=();
+	my $like = defined $f->{search} ? '%'.$f->{search}.'%' : undef;
+	if ((! defined $f->{type}) || ($f->{type} eq 'latency')) {
+		push @r, map { +{ identificador=>$_->[0], tipo=>'latency', base=>$_->[1], descripcion=>$_->[2] } }
+			@{ $dbh->selectall_arrayref("SELECT monitor,subtype,description FROM cfg_monitor WHERE custom=1".(defined $like ? " AND (monitor LIKE ? OR description LIKE ?)" : '')." ORDER BY description,monitor", undef, (defined $like ? ($like,$like) : ())) };
+	}
+	if ((! defined $f->{type}) || ($f->{type} eq 'xagent')) {
+		push @r, map { +{ identificador=>$_->[0], tipo=>'xagent', base=>$_->[1], descripcion=>$_->[2] } }
+			@{ $dbh->selectall_arrayref("SELECT subtype,script,description FROM cfg_monitor_agent WHERE custom=1".(defined $like ? " AND (subtype LIKE ? OR description LIKE ?)" : '')." ORDER BY description,subtype", undef, (defined $like ? ($like,$like) : ())) };
+	}
+	my %u=();
+	foreach my $x (@{ $dbh->selectall_arrayref("SELECT type,IF(type='latency',name,subtype) AS d,COUNT(*),COUNT(DISTINCT id_dev) FROM metrics WHERE type IN ('latency','xagent') AND status<>3 GROUP BY type,d") }) {
+		$u{"$x->[0]|$x->[1]"} = [ $x->[2], $x->[3] ];
+	}
+	foreach my $x (@r) { my $n = $u{"$x->{tipo}|$x->{identificador}"} || [0,0]; $x->{metricas}=$n->[0]+0; $x->{equipos}=$n->[1]+0; }
+	return \@r;
+}
+
+#----------------------------------------------------------------------------
 # apply: the rows in one transaction; a new one that someone created with that identifier
 # since the plan is an error and nothing is written. Then the devices of the ones whose params
 # changed, provisioned again (mode 0, fast=1, 15 per call)
 #----------------------------------------------------------------------------
 sub apply {
 my ($c,$ctx,$acc)=@_;
-	my @l = grep { $_->{type} eq 'latency' } @$acc; my @x = grep { $_->{type} eq 'xagent' } @$acc;
+	my @l = grep { ($_->{op} ne 'delete') && ($_->{type} eq 'latency') } @$acc; my @x = grep { ($_->{op} ne 'delete') && ($_->{type} eq 'xagent') } @$acc;
 	my @e = ();
+	push @e, @{ $c->_apply_unused($ctx,$_) } foreach (grep { $_->{op} eq 'delete' } @$acc);
 	push @e, @{ $c->_apply_latency($ctx,\@l) } if (@l);
 	push @e, @{ $c->_apply_xagent($ctx,\@x) } if (@x);
 	delete $ctx->{cache}{subtypes};

@@ -816,7 +816,7 @@ sub d110 { return ar(id=>110, name=>'Disco - NOC', monitor=>'Disco > 90', device
 	local $CNMControl::Limits::PRODUCT_FILE = "$FindBin::Bin/../rules/limits.json";
 	($l,undef,$e) = CNMControl::Limits::load_limits();
 	is(($e // '').'|'.join(',', map { "$_=$l->{max_delete}{$_}" } sort keys %{$l->{max_delete}}).'|'.join(',', map { "$_=$l->{backup}{$_}" } sort keys %{$l->{backup}}),
-		'|alert-response=10,device=1,metric=50,monitor=10|max_mb=2048,min_free_pct=20', 'rules/limits.json: los topes decididos (B8, B11)');
+		'|alert-response=10,device=1,metric=50,metric-def=2,monitor=10|max_mb=2048,min_free_pct=20', 'rules/limits.json: los topes decididos (B8, B11)');
 }
 
 #--- list and export ---------------------------------------------------------------------

@@ -76,7 +76,7 @@ my (%a)=@_;
 	my @r=(); my $n=0;
 	foreach my $x (grep { $_->{op} eq 'delete' } @{$a{plan}{actions}}) {
 		$n++;
-		my $descr = "cnm-control borra $x->{kind} $x->{ref}";
+		my $descr = "cnm-control ".($x->{verb} || 'borra')." $x->{kind} $x->{ref}";
 		my $rcstr = ($a{ok} ? 'OK' : 'ERROR').": $x->{text}; $bk ($a{run})";
 		push @r, {
 			name       => "cnm-control-$id-b$n",

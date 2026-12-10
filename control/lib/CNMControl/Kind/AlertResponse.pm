@@ -79,7 +79,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::AlertResponse;
-$VERSION='0.5';
+$VERSION='0.6';
 use strict;
 use JSON;
 use CNMControl::Kind::Metric;
@@ -608,6 +608,17 @@ my (@acc,@err,@warn);
 		if ($ctx->{mon_deleted}{$m->{id}});
 	return ([], [ "el aviso $r->{id} es del monitor $cur->{row}{monitor}, que se borra en este mismo estado (y con el, el aviso): son dos pasos" ], [])
 		if (defined $r->{id} && $cur->{row} && $ctx->{mon_deleted}{$cur->{row}{monitor}});
+	# Devices of a metric of one's own retired (unused) in this same state: two steps
+	if (%{$ctx->{mdef_deleted} || {}} && $r->{devices} && (ref($r->{devices}) eq 'ARRAY' ? @{$r->{devices}} : 1)) {
+		my $msub = ($m->{kind} eq 'latency') ? $m->{id} : undef;
+		if ((! defined $msub) && ($m->{kind} eq 'monitor')) {
+			my $src = _sources($ctx);
+			if ($src->{at}{$m->{id}}) { $msub = $src->{at}{$m->{id}}{mname}; }
+			else { foreach my $s (keys %{$ctx->{mon_plan} || {}}) { $msub = $s if (grep { $_->{id} eq $m->{id} } values %{$ctx->{mon_plan}{$s}}); } }
+		}
+		my ($d) = grep { defined $msub && (lc($_) eq lc($msub)) } keys %{$ctx->{mdef_deleted}};
+		return ([], [ "la metrica propia $ctx->{mdef_deleted}{$d}{show} se retira (unused) en este mismo estado: ponerla en los equipos de un aviso son dos pasos" ], []) if ($d);
+	}
 	# Which one (A2): the id, or none (new); without id, the one with this monitor and this name
 	my $row; my $same;
 	if (defined $r->{id}) {

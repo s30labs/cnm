@@ -184,7 +184,12 @@ sub blocked { my $p=shift; return (@{$p->{errors}} || @{$p->{derived}||[]}) ? 1 
 # delete_counts($plan) -> { kind => objects deleted }
 sub delete_counts {
 my $plan=shift;
-	my %n=(); $n{$_->{kind}}++ foreach (grep { $_->{op} eq 'delete' } @{$plan->{actions}});
+	my %n=();
+	foreach my $x (grep { $_->{op} eq 'delete' } @{$plan->{actions}}) {
+		$n{$x->{kind}}++;
+		# What it takes with it, against the limit of that kind (E8: the metrics of a metric-def)
+		$n{$_} += $x->{cascade}{$_} foreach (keys %{$x->{cascade} || {}});
+	}
 	return \%n;
 }
 
@@ -244,13 +249,14 @@ my $g=shift;
 #----------------------------------------------------------------------------
 sub backup_deletes {
 my ($ctx,$plan,$dir,$lim,$free)=@_;
-	my (@man,@res,@sql,@lee,%lee,@grd,%ext);
+	my (@man,@res,@sql,@lee,%lee,@grd,%ext); my $extra=0;
 	foreach my $x (grep { $_->{op} eq 'delete' } @{$plan->{actions}}) {
 		my $kind = $KINDS{$x->{kind}};
 		return (undef, "$x->{kind}: no sabe hacer la copia de lo que borra") if (! $kind->can('backup'));
 		my ($b,$e) = $kind->backup($ctx,$x);
 		return (undef, "copia de $x->{kind} $x->{text}: $e") if ($e);
-		push @man, $b->{manifest}; push @res, $b->{resource} if ($b->{resource});
+		push @man, $b->{manifest}; push @res, $b->{resource} if ($b->{resource}); push @res, @{$b->{resources}} if ($b->{resources});
+		$extra += $b->{bytes_extra} || 0;		# the RRD, copied in apply: at most their size
 		push @sql, "-- $x->{kind} $x->{text}", @{$b->{sql}};
 		foreach (@{$b->{leeme} || []}) { push @lee, $_ if (! $lee{$_}++); }
 		push @grd, @{$b->{guards} || []};
@@ -269,7 +275,7 @@ my ($ctx,$plan,$dir,$lim,$free)=@_;
 										'2. Si no: cnm-control plan -f state.json, y apply; lo crea de nuevo, con otro id.',
 										@lee, 'manifest.json dice que se borro y con que.', ''),
 	);
-	my $bytes = 0; $bytes += length($_) foreach (values %f);
+	my $bytes = $extra; $bytes += length($_) foreach (values %f);
 	my $max = $lim->{backup}{max_mb} * 1024 * 1024;
 	return (undef, sprintf("la copia ocupa %.1f MB y el tope es %d MB (backup.max_mb): no se borra nada", $bytes/1048576, $lim->{backup}{max_mb})) if ($bytes > $max);
 	my ($avail,$total) = $free->($dir);

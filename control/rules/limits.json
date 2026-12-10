@@ -3,6 +3,7 @@
   "max_delete": {
     "alert-response": 10,
     "monitor": 10,
+    "metric-def": 2,
     "metric": 50,
     "device": 1
   },

@@ -314,6 +314,35 @@ los crawlers de los dispositivos que la usan:
   { "kind": "metric", "device": "vc01.local", "subtype": "vCenter rendimiento", "watch": "Latencia alta" } ] }
 ```
 
+## Métricas propias: retirarlas de todos los equipos (`unused`)
+
+`"state": "unused"` retira una métrica propia (latencia o xagent, `custom=1`) de todos los
+equipos y conserva la definición, sus monitores y sus avisos, para aplicarla más adelante. Se
+nombra por su tipo, su identificador (`cnm-control list metric-defs`) y su descripción, que
+tienen que ser de la misma:
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "metric-def", "type": "xagent", "subtype": "custom_7c1d4886", "description": "Number of Files in share asw/buffer", "state": "unused" } ] }
+```
+
+Borra sus métricas como la consola: las marca con `status=3` (las quita `cnm-watch`), las saca
+de sus vistas (y recuenta las vistas), borra sus alertas abiertas, su histórico de alertas,
+`alerts_read`, `metric2agent`/`metric2latency`, sus filas en las tablas de trabajo de los
+crawlers y en los avisos, y su RRD; y las filas de su subtipo en las plantillas de los equipos.
+Después, workset de sus equipos. Sus métricas cuentan para el tope de `metric` (50): una
+definición en 200 equipos necesita `--max-delete`. El RRD se aparta (`.removed-…`), se copia
+comprimido en `backup/rrd/`, se comprueba la copia y se borra; si algo falla antes de escribir
+en la base, vuelve a su nombre y no se borra nada. Un estado que la retira no puede usarla en
+otro recurso (una métrica, cambiar la definición, los equipos de un aviso): son dos pasos.
+
+Restaurar: `mysql onm < db.sql` (comprueba antes que la definición, sus vistas y sus avisos
+siguen, que sus métricas ya no están, también que `cnm-watch` ya las ha quitado, y que no
+vuelve a estar en ninguna plantilla), después el bucle de `LEEME.txt`, que descomprime cada RRD
+en su sitio sin pisar ninguno, y el workset que dice `LEEME.txt`. Las alertas abiertas no
+vuelven (`alertas.sql` es solo un registro). `state.json` las crea de nuevo, con otro id y RRD
+nuevo.
+
 ## Avisos: respuesta a alertas
 
 Un aviso de la rama «Respuesta a alertas» de la consola: un correo y/o una aplicación cuando un

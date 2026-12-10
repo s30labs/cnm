@@ -25,6 +25,7 @@ use CNMControl::Text qw(utf8_io raw_io json_text decode_bytes deep_copy);
 use CNMControl::Kind::Metric;
 use CNMControl::Kind::AlertResponse;
 use CNMControl::Kind::Monitor;
+use CNMControl::Kind::MetricDef;
 use CNMControl::Audit qw(audit_row audit_write audit_delete_rows);
 use CNMControl::Export;
 use CNMControl::Instances;
@@ -35,7 +36,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.35';
+my $VERSION     = '0.36';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -62,6 +63,7 @@ $fpth[$#fpth] list   views [--search TXT] | viewtypes | users | subtypes [--type
 $fpth[$#fpth] list   alert-responses [--search TXT] [--monitor TXT] [--device D] [--transport TXT]
                                                           avisos (respuesta a alertas) con su id
 $fpth[$#fpth] list   monitors [--search TXT] [--device D]       monitores con su identificador, causa y lo que usan
+$fpth[$#fpth] list   metric-defs [--type latency|xagent] [--search TXT]  metricas propias con su identificador y su uso
 $fpth[$#fpth] list   transports                                  transportes por nombre (nunca su destino)
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
 $fpth[$#fpth] export --device D [-o FICHERO]                    el estado del dispositivo D (nombre.dominio o IP), para -f
@@ -188,7 +190,12 @@ $fpth[$#fpth] -h  : Ayuda
   monitor y su id_alert_type; si en alguno no coinciden, error), y workset de sus
   dispositivos, como la consola. Su db.sql comprueba antes de escribir y sus alertas van en
   alertas.sql, solo como registro. Un estado que borra un monitor no puede usarlo en otro
-  recurso (metrica, monitor o aviso): son dos pasos. El plan dice todo lo que borra con el (BORRA cuenta los
+  recurso (metrica, monitor o aviso): son dos pasos. metric-def con "state": "unused", su
+  "type", su identificador ("subtype": w_... o custom_..., cnm-control list metric-defs) y su
+  "description", que tienen que coincidir: la retira de todos los equipos (sus metricas, con
+  sus RRD comprimidos en la copia, sus alertas y su historico, sus filas en avisos y vistas, y
+  las filas de su subtipo en las plantillas) y conserva la definicion, sus monitores y sus
+  avisos; sus metricas cuentan para el tope de metric. El plan dice todo lo que borra con el (BORRA cuenta los
   objetos). Solo desde un fichero con -f (nunca desde un perfil o un inventario), solo desde
   un plan guardado y con --allow-delete, y no mas de los topes de list limits por apply
   (--max-delete N los sustituye en ese apply). Antes de borrar deja una copia en
@@ -252,7 +259,7 @@ elsif ($cmd eq 'run-job') { exit cmd_run_job(shift @ARGS); }
 else  { usage("orden desconocida '$cmd'"); }
 
 #===================================================================================================
-sub usage { my $m=shift; print STDERR "$m\n\n$USAGE"; job_end(1,"ERROR: $m") if ($RUNJOB); exit 2; }
+sub usage { my $m=shift; print STDERR "$m\n(la ayuda: cnm-control -h)\n"; job_end(1,"ERROR: $m") if ($RUNJOB); exit 2; }
 sub fail  { my $m=shift; print STDERR "$m\n"; job_end(1,"ERROR: $m") if ($RUNJOB); exit 1; }
 # An input that cannot be read is reported like any other error of the plan (same header,
 # same RESUMEN line, same --json), and exits with 1
@@ -500,7 +507,8 @@ my ($do_apply,$job)=@_;
 	if (%$ndel && ! $do_apply) {
 		my ($lim,undef,$le) = load_limits();
 		my $in = join(' ', (map { "-f $_" } @{$o{f}||[]}), (defined $o{cid} ? ("--cid $o{cid}") : ()));
-		print "BORRADO: para aplicarlo, cnm-control plan $in --save y despues cnm-control apply $in --plan ID --allow-delete --confirm\n";
+		if ($extra && $extra->{saved_plan}) { print "BORRADO: para aplicarlo, cnm-control apply $in --plan $extra->{saved_plan}{id} --allow-delete --confirm\n"; }
+		else { print "BORRADO: para aplicarlo, cnm-control plan $in --save y despues cnm-control apply $in --plan ID --allow-delete --confirm\n"; }
 		print "AVISO  $_\n" foreach ($le ? ("topes: $le") : @{check_deletes($plan,$lim,undef)});
 	}
 	if (! $do_apply || ! @{$plan->{actions}}) { $LAST_MSG='OK: sin cambios'; return 0; }
@@ -540,6 +548,8 @@ my ($do_apply,$job)=@_;
 	my $t0 = time();
 	open(my $out_orig,'>&',\*STDOUT); open(my $err_orig,'>&',\*STDERR);
 	open(STDOUT,'>>',"$run/engine.log"); open(STDERR,'>>',"$run/engine.log"); raw_io();		# the engine, as before 0053
+	# Where the kinds that copy files when they delete (the RRD of metrics) put them
+	$ctx->{backup_dir} = $bk->{dir} if ($bk && ! $bk->{none});
 	my $e = eval { apply_plan($ctx,$plan) }; my $ex=$@;
 	open(STDOUT,'>&',$out_orig); open(STDERR,'>&',$err_orig); utf8_io();
 	$e = [ "excepcion: $ex" ] if ($ex);
@@ -862,9 +872,9 @@ sub list_profiles {
 
 sub cmd_list {
 my ($what)=@_;
-	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | monitors | transports | limits';
+	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | monitors | metric-defs | transports | limits';
 	usage("list: $ok") if (! defined $what);
-	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|monitors|transports|limits)$/);
+	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|monitors|metric-defs|transports|limits)$/);
 	usage("--monitor y --transport solo valen con list alert-responses")
 		if (($what ne 'alert-responses') && grep { defined $o{$_} } qw(monitor transport));
 	usage("--device solo vale con list alert-responses y list monitors")
@@ -878,6 +888,12 @@ my ($what)=@_;
 		my ($l,$e) = CNMControl::Kind::AlertResponse->listing($ctx, { map { $_=>$o{$_} } grep { defined $o{$_} } qw(search monitor device transport) });
 		fail($e) if ($e);
 		@head=('id','aviso','monitor','severidad','dispositivos','transportes','aplicaciones');
+		@rows = map { my $x=$_; [ map { $x->{$_} } @head ] } @$l;
+	}
+	elsif ($what eq 'metric-defs') {
+		usage("list metric-defs --type: latency o xagent") if (defined $o{type} && ($o{type} !~ /^(latency|xagent)$/));
+		my $l = CNMControl::Kind::MetricDef->listing($ctx, { map { $_=>$o{$_} } grep { defined $o{$_} } qw(search type) });
+		@head=('identificador','tipo','base','descripcion','metricas','equipos');
 		@rows = map { my $x=$_; [ map { $x->{$_} } @head ] } @$l;
 	}
 	elsif ($what eq 'monitors') {

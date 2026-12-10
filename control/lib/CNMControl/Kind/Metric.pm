@@ -82,7 +82,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.63';
+$VERSION='0.64';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -276,6 +276,8 @@ my ($c,$ctx,$rs)=@_;
 		$r->{_sub0} = $r->{subtype} if (! defined $r->{_sub0});
 		my ($s,$e) = CNMControl::Kind::MetricDef::resolve_subtype($ctx, $r->{_sub0});
 		if ($e) { $r->{_suberr}=$e; $r->{subtype}=$r->{_sub0}; } else { delete $r->{_suberr}; $r->{subtype}=$s; }
+		# A metric of one's own retired (unused) in this same state: two steps
+		if ((! $e) && (my $d = ($ctx->{mdef_deleted} || {})->{$s})) { $r->{_suberr} = "la metrica propia $d->{show} se retira (unused) en este mismo estado: ponerla en un equipo son dos pasos"; }
 	}
 	my %dev=(); $dev{lc $_->{device}} ||= _dev_ids($dbh,$_->{device},$ctx) foreach (@$rs);
 	my %ids = map { $_->[0]=>1 } grep { @$_ == 1 } values %dev;
