@@ -189,7 +189,8 @@ en `instances`, que dice qué instancias se quieren, no cuáles tiene otro equip
 - Una clave, un `iid` o una expresión sin ninguna instancia es un error; con
   `"missing": "warn"`, un aviso. Una clave que corresponde a varias instancias (dos
   interfaces con el mismo nombre) es siempre un error: se afina con `label_like` o `iid`.
-- **Solo añade**: activa las elegidas y no desactiva ninguna.
+- **Solo añade**: activa las elegidas y no desactiva ninguna. Con `"exact": true`, deja
+  activas solo las elegidas y **borra las métricas de las demás** (abajo, «Borrar métricas»).
 - Las instancias salen de la plantilla del equipo; si no tiene ese subtipo en la plantilla,
   el plan se las pregunta al equipo, sin escribir nada. Las de un equipo que se da de alta
   en el mismo estado se buscan en el `apply`, después del alta.
@@ -225,6 +226,45 @@ acciones como bloqueadas: `apply` no aplica ninguna mientras haya un error.
 
 Código de salida: 0 bien; 1 error en el plan, al aplicar o al comprobar; 2 uso
 incorrecto.
+
+## Borrar métricas de un equipo (`absent`, y `exact` en las instancias)
+
+`"state": "absent"` borra la métrica de un equipo. En un subtipo con instancias hace falta
+un selector, que dice cuáles se borran (`{"all": true}` para todas); `"instances": {...,
+"exact": true}` hace lo contrario: deja las que elige y borra las demás.
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "metric", "device": "srv-01.local", "subtype": "mib2_uptime", "state": "absent" },
+  { "kind": "metric", "device": "sw-01.local", "subtype": "traffic_mibii_if", "state": "absent",
+    "instances": { "key": ["Gi0/1", "Gi0/2"] } },
+  { "kind": "metric", "device": "sw-02.local", "subtype": "status_mibii_if",
+    "instances": { "label_like": "^(Te|TenGigabitEthernet|xe-)", "exact": true } } ] }
+```
+
+Borra como la consola (`custom_pro` `onm/inc/Store.php` `delete_metrics`), con lo mismo que
+`unused` (sus RRD copiados y comprimidos, sus alertas, su histórico, sus vistas y sus filas
+en los avisos), y deja su fila de plantilla inactiva (`status=1`): el motor no la vuelve a
+crear. En SNMP borra también `metric2snmp`, sus filas de trabajo y la alerta `mon_snmp` del
+equipo. Una métrica activa sin fila en la plantilla se trata como una instancia más, con el
+`iid` y la etiqueta de la métrica, y el plan lo dice. Una clave que ya no está, o una métrica
+que ya no existe, no es un cambio.
+
+- `exact` que no elige ninguna instancia es un error: las borraría todas. Para eso,
+  `absent` con `{"all": true}`.
+- Borrar una instancia y pedirla en otro recurso del mismo estado son dos pasos.
+- En el mismo `apply`, primero se borra y después se activan las elegidas.
+- Cada métrica cuenta para el tope de `metric` (50): un `exact` en un equipo de 250
+  interfaces necesita `--max-delete`.
+- `exact`, como `absent`, solo desde un fichero con `-f`, nunca desde un perfil o un
+  inventario.
+
+Restaurar: igual que `unused` (`db.sql` después de que `cnm-watch` quite las filas,
+`restaurar-rrd.sh` y el workset de `LEEME.txt`). `db.sql` vuelve a activar su fila de
+plantilla. **La community no se escribe en la copia**: `db.sql` la toma del equipo (con
+SNMPv3, la columna guarda el id del perfil y se copia tal cual); una métrica cuya fila de
+`metric2snmp` no es la de su equipo no se borra. `state.json` la crea de nuevo, con sus
+instancias por su clave.
 
 ## Monitores
 

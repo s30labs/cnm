@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.51';
+$VERSION='0.52';
 use strict;
 use JSON;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
@@ -86,6 +86,10 @@ my @err=();
 		if (delete $copy{_from_profile}) {
 			if (defined($copy{state}) && ! ref($copy{state}) && ($copy{state} eq 'absent')) {
 				push @err, "$where ($r->{kind}): borrar (\"state\": \"absent\") solo desde un fichero con -f, nunca desde un perfil o un inventario"; next;
+			}
+			# "instances": {..., "exact": true} deletes the instances it leaves out (G6 of 14-dic-2026)
+			if ((ref($copy{instances}) eq 'HASH') && exists $copy{instances}{exact}) {
+				push @err, "$where ($r->{kind}): \"instances\" con \"exact\" borra las demas: solo desde un fichero con -f, nunca desde un perfil o un inventario"; next;
 			}
 		}
 		my ($n,$e) = $kind->validate(\%copy);
@@ -186,7 +190,8 @@ sub delete_counts {
 my $plan=shift;
 	my %n=();
 	foreach my $x (grep { $_->{op} eq 'delete' } @{$plan->{actions}}) {
-		$n{$x->{kind}}++;
+		# One object, or the ones it says (metric: one action per device and subtype, its metrics)
+		$n{$x->{kind}} += defined $x->{count} ? $x->{count} : 1;
 		# What it takes with it, against the limit of that kind (E8: the metrics of a metric-def)
 		$n{$_} += $x->{cascade}{$_} foreach (keys %{$x->{cascade} || {}});
 	}

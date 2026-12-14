@@ -2,12 +2,14 @@
 # File: (CNMControl::MetricDelete.pm)
 # Description:
 #	Deleting metrics (PROY-CNM-cnm-control-Diseno §3.17, decisions E1 to E9 of 10-dic-2026),
-#	shared by the kinds that delete them (metric-def "unused" now; the instances of a metric and
-#	the devices later). As the console (custom_pro onm/inc/Store.php:971-1218, delete_metrics)
-#	and the retirement of the engine (crawler/bin/ProvisionLite/Retire.pm):
+#	shared by the kinds that delete them (metric-def "unused" and "absent"; metric "absent" and
+#	the instances that "exact" leaves out; the devices later). As the console (custom_pro
+#	onm/inc/Store.php:971-1218, delete_metrics) and the retirement of the engine
+#	(crawler/bin/ProvisionLite/Retire.pm):
 #
 #	- the metric is marked status=3, refresh=1 (E3): cnm-watch deletes its row later, and
-#	  deletes again its alerts (crawler/bin/Crawler/Store.pm:6633-6663);
+#	  deletes again its alerts, its history and its RRD (cnm-watch:497, Crawler/Store.pm:8213
+#	  delete_metric_by_id; the RRD at :8332-8333);
 #	- out of its views (cfg_views2metrics), and their counter computed again (E7: the console
 #	  computes it after deleting the rows and does not change it, REG-CNM-Deuda 4.160);
 #	- its open alerts, its history (alerts_store, E4) and alerts_read;
@@ -20,13 +22,19 @@
 #	  the renamed file deleted after the commit. If anything fails before the commit, the
 #	  transaction is undone and the RRD goes back to its name.
 #	The rows of the template are the business of the kind (metric-def "unused": all the rows
-#	of its subtype, E6).
-#	SNMP metrics (metric2snmp, with the community, and the alert mon_snmp of the device): not
-#	yet; an error.
+#	of its subtype, E6; metric "absent": its row with status=1, as the console).
+#	SNMP (decision G3 of 14-dic-2026): metric2snmp and cnm.work_snmp, and the alert mon_snmp of
+#	the device, as the console (Store.php, the part of metric2snmp) and the engine
+#	(Store.pm:8270-8285). metric2snmp keeps the community of the device (ProvisionLite.pm:2995)
+#	and it is never written in the copy: db.sql takes it again from devices (INSERT ... SELECT).
+#	With SNMPv3 the column keeps the id of the profile (profiles_snmpv3; ProvisionLite.pm:904-911),
+#	not a credential, and it is copied as it is (measured in wwcnmprd03, 14-dic-2026: 51 rows,
+#	all of them a profile). Any other row that is not the one of its device is an error before
+#	deleting anything.
 # Set Tab=3
 #####################################################################################################
 package CNMControl::MetricDelete;
-$VERSION='0.2';
+$VERSION='0.3';
 use strict;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use IO::Compress::Gzip qw(gzip $GzipError);
@@ -34,7 +42,7 @@ use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 use File::Path ();
 
 our $RRD_DIR = '/opt/data/rrd/elements/';		# as the console and Crawler::Store::delete_metric_by_id
-my %WORK = (latency=>'cnm.work_latency', xagent=>'cnm.work_xagent');
+my %WORK = (latency=>'cnm.work_latency', xagent=>'cnm.work_xagent', snmp=>'cnm.work_snmp');
 my %REL  = (latency=>'metric2latency', xagent=>'metric2agent');
 
 sub _in { my $n=shift; return join(',', ('?') x $n); }
@@ -64,6 +72,12 @@ my ($dbh,$ids,$dir)=@_;
 	$i{types} = [ sort(_uniq(map { $_->{type} } @$m)) ];
 	$i{views} = [ map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT DISTINCT id_cfg_view FROM cfg_views2metrics WHERE id_metric IN ($in) ORDER BY id_cfg_view", undef, @$ids) } ];
 	my ($w,@b) = _pairs($m);
+	# SNMP: the alert mon_snmp of their devices goes too (as the console and the engine)
+	$i{snmp_devices} = [ sort { $a <=> $b } _uniq(map { $_->{id_dev} } grep { $_->{type} eq 'snmp' } @$m) ];
+	$i{mon_snmp} = 0;
+	if (@{$i{snmp_devices}}) {
+		($i{mon_snmp}) = $dbh->selectrow_array("SELECT COUNT(*) FROM alerts WHERE mname='mon_snmp' AND id_device IN ("._in(scalar @{$i{snmp_devices}}).")", undef, @{$i{snmp_devices}});
+	}
 	if ($w) {
 		($i{alerts})  = $dbh->selectrow_array("SELECT COUNT(*) FROM alerts WHERE $w", undef, @b);
 		($i{history}) = $dbh->selectrow_array("SELECT COUNT(*) FROM alerts_store WHERE $w", undef, @b);
@@ -90,7 +104,8 @@ my $i=shift;
 		  ." con sus RRD (".$pl->($i->{rrd},'fichero','ficheros').", $mb; se copian comprimidos), "
 		  .$pl->($i->{alerts},'alerta abierta','alertas abiertas')." y ".$pl->($i->{history},'alerta','alertas')." del historico, "
 		  ."sus filas en ".$pl->(scalar @{$i->{avisos}},'aviso','avisos').(@{$i->{avisos}} ? " (".join(', ', @{$i->{avisos}})."; ".$pl->($i->{n2d},'fila','filas').")" : '')
-		  ." y en ".$pl->(scalar @{$i->{views}},'vista','vistas');
+		  ." y en ".$pl->(scalar @{$i->{views}},'vista','vistas')
+		  .(@{$i->{snmp_devices} || []} ? '; y la alerta mon_snmp de su equipo ('.($i->{mon_snmp} ? 'hay '.$pl->($i->{mon_snmp},'abierta','abiertas') : 'no hay ninguna abierta').')' : '');
 }
 
 #----------------------------------------------------------------------------
@@ -118,6 +133,12 @@ my ($dbh,$i,$dir,$gone)=@_;		# $gone: the avisos that the same action deletes (t
 	$wn .= ' AND id_cfg_notification NOT IN ('.join(',', map { int } @gn).')' if (@gn);
 	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'cfg_notification2device', $wn, @b) };
 	push @al, @{ CNMControl::Core::sql_rows($dbh, 'alerts', $w, @b) };
+	if (@{$i->{snmp_devices} || []}) {
+		my ($s,$g,$e) = _snmp_rows($dbh, [ grep { $_->{type} eq 'snmp' } @{$i->{metrics}} ]);
+		return { error=>$e } if ($e);
+		push @sql, @$s; push @g, @$g;
+		push @al, @{ CNMControl::Core::sql_rows($dbh, 'alerts', "mname='mon_snmp' AND id_device IN (".join(',', map { int } @{$i->{snmp_devices}}).")") };
+	}
 	if (@{$i->{views}}) {
 		my $vl = join(',', map { int } @{$i->{views}});
 		push @sql, "UPDATE cfg_views v SET nmetrics=(SELECT count(DISTINCT a.id_metric) FROM cfg_views2metrics a,devices b WHERE a.id_device=b.id_dev AND a.id_cfg_view=v.id_cfg_view) WHERE v.id_cfg_view IN ($vl);";
@@ -151,6 +172,42 @@ my ($dbh,$i,$dir,$gone)=@_;		# $gone: the avisos that the same action deletes (t
 	my @lee = ('Metricas: despues de mysql onm < db.sql, sus RRD: sh restaurar-rrd.sh (desde cualquier sitio; con su dueno y sus permisos; no pisa ninguno que ya exista; rc=1 si alguno no se ha puesto)',
 				  'Metricas: alertas.sql son sus alertas abiertas, solo como registro: NO se aplica.');
 	return { sql=>\@sql, alerts=>\@al, guards=>\@g, manifest=>\@man, leeme=>\@lee, rrd_restore=>\@rs };
+}
+
+#----------------------------------------------------------------------------
+# _snmp_rows($dbh, \@metrics) -> (\@sql, \@guards, $error): metric2snmp of SNMP metrics, to put
+# back without writing the community (G3): with v1 or v2 it is the one of its device and db.sql
+# takes it from devices; with v3 it is the id of a profile and it is copied. A row that is
+# neither, an error: nothing is deleted
+#----------------------------------------------------------------------------
+sub _snmp_rows {
+my ($dbh,$m)=@_;
+	my (@s,@g,%dev);
+	return (\@s,\@g,undef) if (! @$m);
+	my %by = map { $_->{id_metric} => $_ } @$m;
+	my $rows = $dbh->selectall_arrayref("SELECT s.*, d.community AS cnmctl_dcom, d.version AS cnmctl_dver FROM metric2snmp s JOIN metrics m ON m.id_metric=s.id_metric"
+													." LEFT JOIN devices d ON d.id_dev=m.id_dev WHERE s.id_metric IN ("._in(scalar @$m).") ORDER BY s.id_metric", { Slice=>{} }, map { $_->{id_metric} } @$m);
+	foreach my $r (@$rows) {
+		my ($dc,$dv) = (delete $r->{cnmctl_dcom}, delete $r->{cnmctl_dver});
+		my $x = $by{$r->{id_metric}};
+		my @c = sort keys %$r;
+		my $v = sub { my $k=shift; return defined $r->{$k} ? $dbh->quote($r->{$k}) : 'NULL'; };
+		if ((defined $r->{version}) && ($r->{version} eq '3')) {
+			return (undef,undef,"metric2snmp de $x->{name} (id_metric $x->{id_metric}): con SNMPv3 la community tiene que ser el id de un perfil, y no es un numero: no se borra nada")
+				if ((! defined $r->{community}) || ($r->{community} !~ /^\d+$/));
+			push @s, "INSERT INTO metric2snmp (".join(',', map { "`$_`" } @c).") VALUES (".join(',', map { $v->($_) } @c).");";
+			next;
+		}
+		if ((! defined $dc) || (! defined $r->{community}) || ($r->{community} ne $dc) || ((($r->{version} // '') ne ($dv // '')))) {
+			return (undef,undef,"metric2snmp de $x->{name} (id_metric $x->{id_metric}) no tiene la community o la version de su equipo: no se copia la community y no se puede restaurar: no se borra nada");
+		}
+		push @s, "INSERT INTO metric2snmp (".join(',', map { "`$_`" } @c).") SELECT ".join(',', map { $_ eq 'community' ? 'd.community' : $v->($_) } @c)
+				  ." FROM devices d WHERE d.id_dev=".int($x->{id_dev}).";";
+		$dev{$x->{id_dev}}=1;
+	}
+	my @d = sort { $a <=> $b } keys %dev;
+	push @g, { sql=>"SELECT COUNT(*) FROM devices WHERE id_dev IN (".join(',', @d).")", want=>scalar(@d), msg=>"alguno de sus equipos ya no existe (la community se toma de el)" } if (@d);
+	return (\@s,\@g,undef);
 }
 
 #----------------------------------------------------------------------------
@@ -221,6 +278,8 @@ my ($ctx,$i)=@_;
 	$dbh->do("DELETE FROM cfg_views2metrics WHERE id_metric IN ($in)", undef, @ids);
 	$dbh->do("DELETE FROM alerts_read WHERE id_metric IN ($in)", undef, @ids);
 	$dbh->do("DELETE FROM $_ WHERE id_metric IN ($in)", undef, @ids) foreach (sort values %REL);
+	$dbh->do("DELETE FROM metric2snmp WHERE id_metric IN ($in)", undef, @ids) if (@{$i->{snmp_devices} || []});
+	foreach my $d (@{$i->{snmp_devices} || []}) { $dbh->do("DELETE FROM alerts WHERE id_device=? AND mname='mon_snmp'", undef, $d); }
 	my ($w,@b) = _pairs($i->{metrics});
 	$dbh->do("DELETE FROM alerts WHERE $w", undef, @b);
 	$dbh->do("DELETE FROM alerts_store WHERE $w", undef, @b);

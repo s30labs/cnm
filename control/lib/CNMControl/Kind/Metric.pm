@@ -77,20 +77,29 @@
 #	c_label and views: the queries of the web console, with placeholders
 #	(custom_pro onm/sql/mod_Configure.sql 'modify_metric_custom_fields', 'vista_asociar_metrica',
 #	 'cnm_view_get_num_metrics' / 'cnm_view_update_nmetrics').
-#	validate, key and diff are pure; catalog, read and apply use $ctx->{dbh} and $ctx->{provision}.
+#	Deleting (B6, decisions G1 to G9 of 14-dic-2026; PROY-CNM-cnm-control-Diseno §3.17):
+#	  "state": "absent"                                the metric of the device; with instances,
+#	                                                   the ones its selector picks ({"all": true})
+#	  "instances": {..., "exact": true}                only the ones it picks stay; the metrics of
+#	                                                   the others are deleted
+#	As the console (CNMControl::MetricDelete) and the template row with status=1. The active
+#	metrics with no template row are instances too (G5). Deleting first in apply (G8).
+#	validate and key are pure; catalog, read, diff (the counts of a delete) and apply use
+#	$ctx->{dbh} and $ctx->{provision}.
 #	Design: cnm-docs, PROY-CNM-cnm-control-Diseno §3.2, §4 and §5.
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.65';
+$VERSION='0.66';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
 use CNMControl::Engine;
 use CNMControl::Instances;
+use CNMControl::MetricDelete ();
 use Digest::MD5 qw(md5_hex);
 
-my %KEYS  = map { $_=>1 } qw(kind device subtype instances c_label views watch _label_default);
+my %KEYS  = map { $_=>1 } qw(kind device subtype instances c_label views watch state _label_default);
 my $IP_RE = qr/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
 sub order { return 30; }
@@ -99,8 +108,11 @@ sub order { return 30; }
 # { derived=>1, text=>... }; CNMControl::Core shows it grouped under its cause.
 sub _maybe_derived { my ($is,$text)=@_; return $is ? { derived=>1, text=>$text } : $text; }
 
+# A JSON true (JSON::PP::Boolean, or 1 written by hand in a test)
+sub _true { my $v=shift; return 0 if (! defined $v); return ($v ? 1 : 0) if (ref($v) && (ref($v) =~ /Boolean/)); return (! ref($v) && ($v eq '1')) ? 1 : 0; }
+
 sub _instances_text { my $i=shift; return ref($i) ? JSON->new->canonical(1)->encode($i) : $i; }
-sub key { my ($c,$r)=@_; return lc($r->{device})."|$r->{subtype}|"._instances_text($r->{instances}); }
+sub key { my ($c,$r)=@_; return lc($r->{device})."|$r->{subtype}|"._instances_text($r->{instances}).($r->{absent} ? '|absent' : ''); }
 
 sub validate {
 my ($c,$r)=@_;
@@ -110,14 +122,33 @@ my ($c,$r)=@_;
 		if (($r->{device} !~ $IP_RE) && ($r->{device} !~ /^[A-Za-z0-9][\w\-]*\.[A-Za-z0-9][\w.\-]*$/));
 	return (undef,"subtipo no valido '$r->{subtype}'") if (ref($r->{subtype}) || (length($r->{subtype}) > 255) || ($r->{subtype} =~ /[\x00-\x1f]/) || ($r->{subtype} =~ /^\s|\s$/));
 	my %n = ( kind=>'metric', device=>$r->{device}, subtype=>$r->{subtype} );
+	# "state": "absent" (B6, G1 of 14-dic-2026): the metric is deleted; with instances, the ones
+	# its selector picks
+	my $absent = 0;
+	if (exists $r->{state}) {
+		return (undef,'state: "absent" o "present"') if (ref($r->{state}) || (! defined $r->{state}) || ($r->{state} !~ /^(absent|present)$/));
+		$absent = ($r->{state} eq 'absent') ? 1 : 0;
+	}
 	my $i = defined $r->{instances} ? $r->{instances} : 'ALL';
 	if (ref($i) eq 'HASH') {
-		my ($sel,$e) = CNMControl::Instances::parse_selector($i);
+		# "exact": true (B6, G1): only the instances it picks stay; the metrics of the others are deleted
+		my %h = %$i; my $ex = delete $h{exact};
+		my ($sel,$e) = CNMControl::Instances::parse_selector(\%h);
 		return (undef,$e) if ($e);
+		if (defined $ex) {
+			return (undef,'instances.exact: true, o no ponerlo') if (! _true($ex));
+			return (undef,'instances.exact no vale con "state": "absent": absent borra las que elige; exact deja las que elige') if ($absent);
+			$sel->{exact}=1;
+		}
 		$i=$sel;
 	}
 	elsif (ref($i) || $i ne 'ALL') { return (undef,'instances: "ALL", {"all": true}, {"key": [...]}, {"label_like": "..."} o {"iid": [...]}'); }
 	$n{instances}=$i;
+	if ($absent) {
+		foreach my $k (qw(c_label views watch)) { return (undef,"con \"state\": \"absent\" no vale \"$k\"") if (exists $r->{$k}); }
+		$n{absent}=1;
+		return (\%n, undef);
+	}
 	return (undef,'{instance} en el titulo de una metrica sin instancias') if ((! ref $i) && defined $r->{c_label} && ($r->{c_label} =~ /\{instance\}/));
 	if (exists $r->{c_label}) {
 		return (undef,'c_label tiene que ser texto o null') if (ref($r->{c_label}));
@@ -292,18 +323,35 @@ my ($c,$ctx,$rs)=@_;
 	if (@irs) {
 		my %d = map { $dev{lc $_->{device}}[0] => 1 } @irs; my @i = sort keys %d;
 		my %s = map { $_->{subtype} => 1 } @irs; my @s = sort keys %s;
-		my $q = "SELECT t.id_dev,t.subtype,i.iid,i.label,i.status,i.watch,i.mname FROM prov_template_metrics t JOIN prov_template_metrics2iid i ON i.id_template_metric=t.id_template_metric"
+		my $q = "SELECT t.id_dev,t.subtype,i.iid,i.label,i.status,i.watch,i.mname,i.id_tm2iid FROM prov_template_metrics t JOIN prov_template_metrics2iid i ON i.id_template_metric=t.id_template_metric"
 				." WHERE t.id_dev IN (".join(',',('?') x @i).") AND t.subtype IN (".join(',',('?') x @s).")";
 		foreach my $x (@{ $dbh->selectall_arrayref($q, { Slice=>{} }, @i, @s) }) {
 			my $k = "$x->{id_dev}|$x->{subtype}";
 			$inst{$k} ||= { source=>'plantilla', list=>[] };
-			push @{$inst{$k}{list}}, { iid=>$x->{iid}, label=>$x->{label}, status=>"$x->{status}", watch=>$x->{watch}, mname=>$x->{mname} };
+			push @{$inst{$k}{list}}, { iid=>$x->{iid}, label=>$x->{label}, status=>"$x->{status}", watch=>$x->{watch}, mname=>$x->{mname}, tid=>$x->{id_tm2iid} };
+		}
+		# Deleting ("absent", or "exact" that leaves some out): also the active metrics that have
+		# no row in the template (G5 of 14-dic-2026; 251 SNMP metrics in wwcnmprd03), as instances
+		# with the iid and the label of the metric
+		my @drs = grep { $_->{absent} || (ref($_->{instances}) && $_->{instances}{exact}) } @irs;
+		if (@drs) {
+			my %dd = map { $dev{lc $_->{device}}[0] => 1 } @drs; my @di = sort keys %dd;
+			my %ds = map { $_->{subtype} => 1 } @drs; my @ds = sort keys %ds;
+			my $mq = "SELECT id_dev,subtype,iid,label,name,status,watch FROM metrics WHERE id_dev IN (".join(',',('?') x @di).") AND subtype IN (".join(',',('?') x @ds).")"
+					 ." AND type='snmp' AND status<>3 AND iid NOT IN ('ALL','TABLE')";
+			foreach my $x (@{ $dbh->selectall_arrayref($mq, { Slice=>{} }, @di, @ds) }) {
+				my $k = "$x->{id_dev}|$x->{subtype}";
+				$inst{$k} ||= { source=>'metricas', list=>[] };
+				next if (grep { $_->{mname} eq $x->{name} } @{$inst{$k}{list}});
+				push @{$inst{$k}{list}}, { iid=>$x->{iid}, label=>$x->{label}, status=>"$x->{status}", watch=>$x->{watch}, mname=>$x->{name}, no_tpl=>1 };
+			}
 		}
 		my $discover = $ctx->{discover} || \&CNMControl::Engine::discover;
 		foreach my $r (@irs) {
 			my $id = $dev{lc $r->{device}}[0];
 			my $k = "$id|$r->{subtype}";
 			next if ($inst{$k});
+			next if ($r->{absent});			# to delete, what is in CNM; never asked to the device
 			next if ((! defined $ver{$id}) || ($ver{$id} eq '') || ($ver{$id} eq '0'));
 			my ($h,$e) = $discover->($ctx, $id, $r->{subtype});
 			$inst{$k} = $h ? { source=>'equipo', list=>[ map { +{ iid=>$_, label=>$h->{$_}, mname=>"$r->{subtype}-$_" } } keys %$h ] }
@@ -345,6 +393,13 @@ my ($c,$ctx,$rs)=@_;
 	if (%ws) { my @s=sort keys %ws;
 		push @{$bycause{lc $_->[1]}{CNMControl::Kind::Monitor::ncause($_->[2])}}, [ $_->[0], $_->[2] ]
 			foreach (@{ $dbh->selectall_arrayref("SELECT monitor,mname,cause FROM alert_type WHERE mname IN (".join(',',('?') x @s).")", undef, @s) }); }
+	# The template row of a metric without instances that "absent" deletes (status=1, as the console)
+	my %trow=();
+	foreach my $r (grep { $_->{absent} && ! ($cat->{$_->{subtype}} && $cat->{$_->{subtype}}{instances}) && (@{$dev{lc $_->{device}}} == 1) } @$rs) {
+		my $id = $dev{lc $r->{device}}[0];
+		$trow{"$id|$r->{subtype}"} = $dbh->selectall_arrayref("SELECT i.id_tm2iid,i.status FROM prov_template_metrics t JOIN prov_template_metrics2iid i ON i.id_template_metric=t.id_template_metric"
+																			." WHERE t.id_dev=? AND i.mname=? ORDER BY i.id_tm2iid", { Slice=>{} }, $id, $r->{subtype});
+	}
 	my %cur=();
 	foreach my $r (@$rs) {
 		my $ids = $dev{lc $r->{device}};
@@ -354,7 +409,8 @@ my ($c,$ctx,$rs)=@_;
 									 assistant=>((@$ids == 1) ? ($assist->{$ids->[0]} || {}) : undef),
 									 version=>((@$ids == 1) ? $ver{$ids->[0]} : undef), monitors=>\%mon, bycause=>($bycause{lc $r->{subtype}} || {}),
 									 computed=>((@$ids == 1) ? ($done->{$ids->[0]} ? 1 : 0) : undef),
-									 cred_types=>((@$ids == 1) ? ($creds->{$ids->[0]} || {}) : undef) };
+									 cred_types=>((@$ids == 1) ? ($creds->{$ids->[0]} || {}) : undef),
+									 trow=>((@$ids == 1) ? ($trow{"$ids->[0]|$r->{subtype}"} || []) : []) };
 		if ($cat->{$r->{subtype}} && $cat->{$r->{subtype}}{instances} && (@$ids == 1)) {
 			my $x = $inst{"$ids->[0]|$r->{subtype}"};
 			my $cu = $cur{$c->key($r)};
@@ -376,6 +432,7 @@ my (@acc,@err,@warn);
 	my $cat = $cur->{cat};
 	my $new = ($ctx->{pending}{lc $r->{device}}) ? 1 : 0;
 	if ($r->{_suberr}) { return ([], [ $r->{_suberr} ], []); }
+	return _diff_absent($r,$cur,$ctx,$ref) if ($r->{absent});
 	if (! $cat) { push @err, "subtipo '$r->{subtype}' no existe en el repositorio (cnm-control list subtypes)"; }
 	elsif ($cat->{type} eq 'xagent') {
 		# Only the ones that can be associated to a device (iptab=1), and without instances (cfg=1), §3.12 (X5)
@@ -468,6 +525,12 @@ my (@acc,@err,@warn);
 	my $mp = { subtype=>$r->{subtype}, watch=>$r->{watch} };
 	push @{$ctx->{met_plan}{$mk}}, $mp;
 	if ($inst) { my @x = _diff_instances($r,$cur,$ctx,$ref,$new,\@warn); _met_change($mp,$x[0]); return @x; }
+	# The same metric deleted by another resource of the state: two steps
+	if (@{$cur->{dev_ids}} == 1) {
+		my $tag = "$cur->{dev_ids}[0]|$r->{subtype}|ALL";
+		return ([], [ "la metrica la borra otro recurso de este estado ($ctx->{deleted_iid}{$tag}): borrarla y cambiarla son dos pasos" ], \@warn) if ($ctx->{deleted_iid}{$tag});
+		$ctx->{claimed_iid}{$tag} ||= $r->{_origin} || $ref;
+	}
 
 	if (! $m) {
 		my $pend = ($new && $snmp) ? 1 : 0;
@@ -537,6 +600,88 @@ my ($r,$cur,$in,$ref,$mname,$warn)=@_;
 sub _met_change { my ($mp,$acc)=@_; $mp->{change}=1 if (grep { $_->{op} =~ /^(provision|instance|watch)$/ } @{$acc || []}); }
 
 #----------------------------------------------------------------------------
+# "state": "absent" (B6, decisions G1 to G9 of 14-dic-2026): the metric of the device, or the
+# instances its selector picks, deleted as the console does (CNMControl::MetricDelete: status=3,
+# its RRD copied, alerts, history, views, avisos; SNMP: metric2snmp, cnm.work_snmp and the alert
+# mon_snmp) and its template row with status=1 (onm/inc/Store.php delete_metrics). Something
+# that is no longer there is no change (a key of the selector that is no longer there, either)
+#----------------------------------------------------------------------------
+sub _diff_absent {
+my ($r,$cur,$ctx,$ref)=@_;
+	my $cat = $cur->{cat};
+	return ([], [ "subtipo '$r->{subtype}' no existe en el repositorio (cnm-control list subtypes)" ], []) if (! $cat);
+	return ([], [ "metricas de tipo $cat->{type}: no se saben borrar" ], []) if (! CNMControl::MetricDelete::supported($cat->{type}));
+	my $inst = $cat->{instances} ? 1 : 0;
+	return ([], [ "$r->{subtype} tiene instancias: hace falta \"instances\": {\"all\": true} para borrarlas todas, o el selector de las que se borran" ], []) if ($inst && ! ref($r->{instances}));
+	return ([], [ '"instances" solo vale para metricas SNMP con instancias (cfg=2)' ], []) if ((! $inst) && ref($r->{instances}));
+	return ([], [ "el dispositivo '$r->{device}' se crea en este estado: borrar una metrica suya son dos pasos" ], []) if ($ctx->{pending}{lc $r->{device}});
+	if (my $to = ($ctx->{gone} || {})->{lc $r->{device}}) {
+		return ([], [ "el dispositivo '$r->{device}' pasa a ser '$to' en este estado: la metrica tiene que usar el nombre o la IP nuevos" ], []);
+	}
+	my $n = scalar @{$cur->{dev_ids}};
+	return ([], [ "hay $n dispositivos que responden a '$r->{device}'" ], []) if ($n > 1);
+	return ([], [], []) if ($n == 0);		# no device, no metric: already deleted
+	my (@pick,@warn);
+	if ($inst) {
+		my @list = @{$cur->{inst} || []};
+		return ([], [], []) if (! @list);
+		my ($rules,$re) = CNMControl::Instances::rules();
+		return ([], [ "reglas de identidad de instancias: $re" ], []) if ($re);
+		# A key that is no longer there: already deleted, or never was (a warning)
+		my %sel = %{$r->{instances}}; $sel{missing}='warn' if (! $sel{all});
+		my ($ch,$e,$w) = CNMControl::Instances::select(\@list, \%sel, $r->{subtype}, $cat->{descr}, $rules);
+		return ([], $e, []) if (@$e);
+		push @warn, grep { ! /no tiene regla de identidad/ } @$w;
+		@pick = @$ch;
+	}
+	else {
+		my $m = $cur->{metric};
+		@pick = ({ iid=>'ALL', mname=>$r->{subtype}, metric=>$m, trow=>$cur->{trow} });
+	}
+	my ($acc,$err) = _delete_action($r,$cur,$ctx,"$ref (".($inst ? 'instancias: '.CNMControl::Instances::selector_text($r->{instances}) : 'absent').")",\@pick);
+	return ($acc,$err,\@warn);
+}
+
+# _delete_action($r,$cur,$ctx,$what,\@instances) -> (\@actions, \@errors): one action "delete" for
+# the metrics of those instances that exist (not with status=3) and their template rows that are
+# active. Each instance is claimed: another resource of the state that asks for it is an error
+sub _delete_action {
+my ($r,$cur,$ctx,$what,$list)=@_;
+	my $id = $cur->{dev_ids}[0];
+	my (@err,@ids,@tpl,@ins);
+	foreach my $i (@$list) {
+		my $tag = "$id|$r->{subtype}|$i->{iid}";
+		my $show = ($i->{iid} eq 'ALL') ? 'la metrica' : "la instancia iid $i->{iid}".(defined $i->{key} ? " ('$i->{key}')" : '');
+		if (my $o = $ctx->{claimed_iid}{$tag}) { push @err, "$show la pide otro recurso de este estado ($o) y este la borra: son dos pasos"; next; }
+		if (my $o = $ctx->{deleted_iid}{$tag}) { push @err, "$show ya la borra otro recurso de este estado ($o)"; next; }
+		$ctx->{deleted_iid}{$tag} = $r->{_origin} || $what;
+		my $m = $i->{metric};
+		my $has = ($m && (($m->{status} // '') ne '3')) ? 1 : 0;
+		my @t = ($i->{iid} eq 'ALL') ? (map { $_->{id_tm2iid} } grep { "$_->{status}" eq '0' } @{$i->{trow} || []})
+												 : ((defined $i->{tid} && defined $i->{status} && ($i->{status} eq '0') && ! $i->{no_tpl}) ? ($i->{tid}) : ());
+		next if ((! $has) && (! @t));
+		push @ids, $m->{id_metric} if ($has);
+		push @tpl, @t;
+		push @ins, { iid=>$i->{iid}, mname=>$i->{mname}, (defined $i->{key} ? (key=>$i->{key}) : ()), ($has ? (id_metric=>$m->{id_metric}+0) : ()),
+						 ($i->{no_tpl} ? (no_tpl=>1) : ()) };
+	}
+	return ([], \@err) if (@err || ((! @ids) && (! @tpl)));
+	@ids = sort { $a <=> $b } @ids; @tpl = sort { $a <=> $b } @tpl;
+	@ins = sort { ($a->{iid} =~ /^\d+$/ && $b->{iid} =~ /^\d+$/) ? ($a->{iid} <=> $b->{iid}) : ($a->{iid} cmp $b->{iid}) } @ins;
+	my $i = CNMControl::MetricDelete::collect($ctx->{dbh}, \@ids, $ctx->{rrd_dir});
+	my $pl = sub { my ($n,$s,$p)=@_; return "$n ".($n == 1 ? $s : $p); };
+	my @named = map { (defined $_->{key} ? "'$_->{key}'" : "iid $_->{iid}").($_->{no_tpl} ? ' (sin fila en la plantilla)' : '') } grep { $_->{iid} ne 'ALL' } @ins;
+	my $text = "$what: se borra".(@named ? ' '.$pl->(scalar @named,'instancia','instancias').' ('.join(', ', @named[0 .. ($#named < 9 ? $#named : 9)]).(@named > 10 ? ', ...' : '').')' : '')
+				 .': '.(@ids ? 'se borran '.CNMControl::MetricDelete::text($i) : 'sin metrica')
+				 .(@tpl ? '; y se desactiva'.(@tpl == 1 ? '' : 'n').' '.$pl->(scalar @tpl,'fila','filas').' de la plantilla del equipo' : '');
+	return ([ { kind=>'metric', op=>'delete', verb=>'borra', ref=>$r->{device}, aref=>"$r->{device} $r->{subtype}", subtype=>$r->{subtype},
+				  type=>$cur->{cat}{type}, id_dev=>$id, ids=>\@ids, tpl=>\@tpl, insts=>\@ins, inst=>($cur->{cat}{instances} ? 1 : 0), count=>scalar(@ids),
+				  counts=>{ metrics=>scalar(@ids), rrd=>$i->{rrd}, rrd_bytes=>$i->{bytes}, alerts=>$i->{alerts}, history=>$i->{history},
+							  avisos=>scalar(@{$i->{avisos}||[]}), aviso_rows=>$i->{n2d}, views=>scalar(@{$i->{views}||[]}), template_rows=>scalar(@tpl), mon_snmp=>$i->{mon_snmp} },
+				  text=>$text } ], []);
+}
+
+#----------------------------------------------------------------------------
 # _diff_instances: the instances that the selector picks on the device, and what each needs
 #  an instance without its metric (inactive, new in the template or active without metric):
 #     op "instance" (template row with status 0, then provisioning)
@@ -565,12 +710,15 @@ my (@acc,@err);
 	return ([], $e, $warn) if (@$e);
 	my $le = _label_error($r, $ch);
 	return ([], [ $le ], $warn) if ($le);
+	# "exact" that picks none would delete them all (G4 of 14-dic-2026)
+	return ([], [ "\"exact\" no elige ninguna instancia: las borraria todas (para eso, \"state\": \"absent\" con {\"all\": true})" ], $warn) if ($sel->{exact} && ! @$ch);
 	my $id = $cur->{dev_ids}[0];
 	my $src = ($cur->{inst_source} eq 'equipo') ? ', leida del dispositivo' : '';
 	foreach my $i (@$ch) {
 		# The same instance asked by two resources of the state
 		my $tag = "$id|$r->{subtype}|$i->{iid}";
 		if (my $o = $ctx->{claimed_iid}{$tag}) { push @err, "la instancia iid $i->{iid} ('$i->{key}') ya la pide otro recurso ($o)"; next; }
+		if (my $o = $ctx->{deleted_iid}{$tag}) { push @err, "la instancia iid $i->{iid} ('$i->{key}') la borra otro recurso de este estado ($o): son dos pasos"; next; }
 		$ctx->{claimed_iid}{$tag} = $r->{_origin} || $stext;
 		my $iref = "$ref '$i->{key}' (iid $i->{iid})";
 		my $m = $i->{metric};
@@ -607,6 +755,14 @@ my (@acc,@err);
 							 text=>"$iref -> vista \"$v\"".($vi ? '' : ' (nueva)') };
 		}
 		push @acc, _views_out($r,$cur,($m && $active) ? $i->{in_views} : {},$iref,$i->{mname},$warn) if ($r->{_views_exact});
+	}
+	# "exact": the metrics of the instances it leaves out are deleted, and their template rows
+	# deactivated (B6, G1 and G2 of 14-dic-2026)
+	if ($sel->{exact}) {
+		my %in = map { $_->{iid} => 1 } @$ch;
+		my @drop = grep { ! $in{$_->{iid}} } @{$cur->{inst}};
+		my ($dx,$de) = _delete_action($r,$cur,$ctx,"$ref (\"exact\": deja $stext)",\@drop);
+		push @err, @$de; push @acc, @$dx;
 	}
 	if ((grep { $_->{op} eq 'instance' } @acc) && ! $ctx->{warned_init0}{$id}++) {
 		push @$warn, 'las instancias se activan como en la consola: el motor revisa toda la plantilla del dispositivo (modo 0) y borra sus metricas en azul';
@@ -680,6 +836,21 @@ my @err=();
 	}
 	return \@err if (@err);
 	$_->{id_dev} = $id_dev{lc $_->{ref}} foreach (@$acc);
+
+	# 00) Deleting first (G8 of 14-dic-2026), one transaction per action; then the workset of
+	#     their devices. If one fails, nothing else of this kind is applied
+	my @del = grep { $_->{op} eq 'delete' } @$acc;
+	if (@del) {
+		my %wd=();
+		foreach my $x (@del) { my $e = _apply_delete($ctx,$x); push @err, @$e; $wd{$x->{id_dev}}=1 if (! @$e); }
+		if (%wd) {
+			my ($we,$wcmd) = CNMControl::Engine::workset($ctx, [ sort { $a <=> $b } keys %wd ]);
+			push @err, "metricas borradas, pero sus equipos no han leido la configuracion ($we). Ejecutar: $wcmd" if ($we);
+		}
+		return \@err if (@err);
+		$acc = [ grep { $_->{op} ne 'delete' } @$acc ];
+		return [] if (! @$acc);
+	}
 
 	# 0) Second phase of the new devices: their assistant was built when they were created
 	my @late=();		# errors that do not stop the rest
@@ -873,6 +1044,76 @@ my @err=();
 # missing (store_prov_template_metrics, custom_pro onm/inc/Store.php:1824; id_dest = id_dev,
 # the only value in use: measured in cnm-11-8-test, 30-nov-2026)
 #----------------------------------------------------------------------------
+#----------------------------------------------------------------------------
+# The copy of a delete (B8): the rows with their ids (CNMControl::MetricDelete::backup), the
+# template rows back to status 0, and state.json with the metric (and its instances by their
+# key, or by their iid when a key is missing or repeated) to create it again (G9)
+#----------------------------------------------------------------------------
+sub backup {
+my ($c,$ctx,$x)=@_;
+	my $dbh=$ctx->{dbh};
+	my $i = CNMControl::MetricDelete::collect($dbh, $x->{ids}, $ctx->{rrd_dir});
+	my $b = CNMControl::MetricDelete::backup($dbh, $i, $ctx->{rrd_dir});
+	return (undef, "$x->{aref}: $b->{error}") if ($b->{error});
+	my (@sql,@g);
+	push @sql, @{$b->{sql}};
+	if (@{$x->{tpl}}) {
+		my $tl = join(',', map { int } @{$x->{tpl}});
+		push @sql, "UPDATE prov_template_metrics2iid SET status=0 WHERE id_tm2iid IN ($tl);";
+		push @g, { sql=>"SELECT COUNT(*) FROM prov_template_metrics2iid WHERE id_tm2iid IN ($tl) AND status=1", want=>scalar(@{$x->{tpl}}),
+					  msg=>"alguna de sus filas de plantilla ya no existe o ya esta activa" };
+	}
+	push @g, @{$b->{guards}};
+	# To create it again: the instances that had a metric
+	my @gone = grep { defined $_->{id_metric} } @{$x->{insts}};
+	my @res=();
+	if (@gone) {
+		my %w = map { (defined $_->{watch} && $_->{watch} ne '' && $_->{watch} ne '0') ? ($_->{watch}=>1) : ('-'=>1) } @{$b->{manifest}};
+		my $watch = ((keys %w) == 1) && ! $w{'-'} ? (keys %w)[0] : undef;
+		my %res = (kind=>'metric', device=>$x->{ref}, subtype=>$x->{subtype}, (defined $watch ? (watch=>$watch) : ()));
+		if ($x->{inst}) {
+			my %k=(); $k{$_->{key}}++ foreach (grep { defined $_->{key} } @gone);
+			my $bykey = (! grep { (! defined $_->{key}) || ($k{$_->{key}} > 1) } @gone) ? 1 : 0;
+			$res{instances} = $bykey ? { key=>[ map { $_->{key} } @gone ] } : { iid=>[ map { $_->{iid} } @gone ] };
+		}
+		push @res, \%res;
+	}
+	my @lee = (@{$b->{leeme}}, "Metricas: despues, workset de sus equipos: /opt/crawler/bin/workset -c $ctx->{cid} -i $x->{id_dev}");
+	push @lee, 'Metricas: db.sql vuelve a activar sus filas de plantilla.' if (@{$x->{tpl}});
+	push @lee, 'Metricas SNMP: db.sql toma la community de su equipo (no esta en la copia); con SNMPv3, el id de su perfil.' if (grep { $_->{type} eq 'snmp' } @{$i->{metrics}});
+	push @lee, 'Metricas: state.json las crea de nuevo (otro id, RRD nuevo, sin historico); para conservarlo, db.sql y los RRD.' if (@res);
+	return ({ manifest=>{ kind=>'metric', device=>$x->{ref}, subtype=>$x->{subtype}, id_dev=>$x->{id_dev}+0, counts=>$x->{counts}, template_rows=>$x->{tpl},
+								instances=>$x->{insts}, metrics=>$b->{manifest} },
+				 resources=>\@res, sql=>\@sql, guards=>\@g, extra=>{ 'alertas.sql'=>[ "-- metric $x->{aref}", @{$b->{alerts}} ] },
+				 rrd_restore=>$b->{rrd_restore}, leeme=>\@lee, bytes_extra=>$i->{bytes} }, undef);
+}
+
+# One delete, in one transaction: the metrics and the template rows must be the ones of the plan
+sub _apply_delete {
+my ($ctx,$x)=@_;
+	my $dbh=$ctx->{dbh}; my $mv=[];
+	my @t = localtime(); my $stamp = sprintf('%04d%02d%02d-%02d%02d%02d',$t[5]+1900,$t[4]+1,@t[3,2,1,0]);
+	eval {
+		$dbh->begin_work();
+		if (@{$x->{ids}}) {
+			my @now = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_metric FROM metrics WHERE id_metric IN (".join(',',('?') x @{$x->{ids}}).") AND id_dev=? AND status<>3 ORDER BY id_metric FOR UPDATE", undef, @{$x->{ids}}, $x->{id_dev}) };
+			die "$x->{aref}: sus metricas han cambiado despues del plan: volver a calcular el plan\n" if (join(',', @now) ne join(',', @{$x->{ids}}));
+		}
+		if (@{$x->{tpl}}) {
+			my @now = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_tm2iid FROM prov_template_metrics2iid WHERE id_tm2iid IN (".join(',',('?') x @{$x->{tpl}}).") AND status=0 ORDER BY id_tm2iid FOR UPDATE", undef, @{$x->{tpl}}) };
+			die "$x->{aref}: sus filas de plantilla han cambiado despues del plan: volver a calcular el plan\n" if (join(',', @now) ne join(',', @{$x->{tpl}}));
+		}
+		my $i = CNMControl::MetricDelete::collect($dbh, $x->{ids}, $ctx->{rrd_dir});
+		my $e; ($mv,$e) = CNMControl::MetricDelete::rrd_away($i, $ctx->{backup_dir}, $stamp);
+		if ($e) { $mv = []; die "$x->{aref}: RRD: $e (no se ha borrado nada)\n"; }
+		CNMControl::MetricDelete::delete_rows($ctx, $i);
+		$dbh->do("UPDATE prov_template_metrics2iid SET status=1 WHERE id_tm2iid IN (".join(',',('?') x @{$x->{tpl}}).")", undef, @{$x->{tpl}}) if (@{$x->{tpl}});
+		$dbh->commit();
+	};
+	if ($@) { my $e=$@; chomp $e; eval { $dbh->rollback(); }; CNMControl::MetricDelete::rrd_back($mv); return [ "borrar (deshecho): $e" ]; }
+	return [ map { "$x->{aref}: $_" } @{ CNMControl::MetricDelete::rrd_done($mv) } ];
+}
+
 sub _template_id {
 my ($dbh,$d,$x)=@_;
 	my $q = "SELECT id_template_metric FROM prov_template_metrics WHERE id_dev=? AND subtype=? AND id_dest=?";

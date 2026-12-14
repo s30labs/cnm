@@ -20,7 +20,7 @@ use Exporter;
 use vars qw(@ISA @EXPORT_OK $VERSION);
 @ISA = qw(Exporter);
 @EXPORT_OK = qw(audit_row audit_write audit_delete_rows);
-$VERSION='0.12';
+$VERSION='0.13';
 
 # The same value as ATYPE_CNM_CONTROL in crawler/bin/ATypes.pm (checked by t/CTL_audit.t
 # where ATypes.pm is available)
@@ -76,7 +76,7 @@ my (%a)=@_;
 	my @r=(); my $n=0;
 	foreach my $x (grep { $_->{op} eq 'delete' } @{$a{plan}{actions}}) {
 		$n++;
-		my $descr = "cnm-control ".($x->{verb} || 'borra')." $x->{kind} $x->{ref}";
+		my $descr = "cnm-control ".($x->{verb} || 'borra')." $x->{kind} ".(defined $x->{aref} ? $x->{aref} : $x->{ref});
 		my $rcstr = ($a{ok} ? 'OK' : 'ERROR').": $x->{text}; $bk ($a{run})";
 		push @r, {
 			name       => "cnm-control-$id-b$n",
