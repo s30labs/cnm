@@ -316,7 +316,7 @@ my $LIM = { max_delete=>{ metric=>50 }, backup=>{ max_mb=>2048, min_free_pct=>20
 	is(scalar(@{$p->{actions}}), 1, '... una accion');
 	my $x = $p->{actions}[0];
 	is(join('|', $x->{op}, join(',',@{$x->{ids}}), join(',',@{$x->{tpl}}), $x->{count}), 'delete|201,204|801|2', '... borra 201 y 204 (la de sin plantilla, G5), desactiva la fila 801, y cuenta 2');
-	like($x->{text}, qr/^srv-01\.local traffic_mibii_if \(instancias: clave 'eth0', 'eth3'\): se borra 2 instancias \('eth0', 'eth3' \(sin fila en la plantilla\)\): se borran 2 metricas de 1 equipo con sus RRD \(2 ficheros, /, '... el plan nombra las instancias y la que no tiene fila en la plantilla');
+	like($x->{text}, qr/^srv-01\.local traffic_mibii_if \(instancias: clave 'eth0', 'eth3'\): se borran 2 instancias \('eth0', 'eth3' \(sin fila en la plantilla\)\): se borran 2 metricas de 1 equipo con sus RRD \(2 ficheros, /, '... el plan nombra las instancias y la que no tiene fila en la plantilla');
 	like($x->{text}, qr/1 alerta abierta y 1 alerta del historico, sus filas en 1 aviso \(50; 1 fila\) y en 1 vista; y la alerta mon_snmp de su equipo \(hay 1 abierta\); y se desactiva 1 fila de la plantilla del equipo$/, '... con lo que arrastra, la alerta mon_snmp y la plantilla');
 	is_deeply(CNMControl::Core::delete_counts($p), { metric=>2 }, 'cuenta 2 metricas para el tope (G7)');
 	like(join(' ',@{CNMControl::Core::check_deletes($p,{ max_delete=>{ metric=>1 } },undef)}), qr/borra 2 metric y el tope/, '... por encima del tope: error');
@@ -368,7 +368,7 @@ my $LIM = { max_delete=>{ metric=>50 }, backup=>{ max_mb=>2048, min_free_pct=>20
 	is(errs($p), '', 'exact: sin errores');
 	my ($x) = grep { $_->{op} eq 'delete' } @{$p->{actions}};
 	is(join(',',@{$x->{ids}}).'|'.join(',',@{$x->{tpl}}), '202,204|802,805', 'exact deja eth0: borra eth1 y eth3 (sin plantilla), desactiva eth1 y la fila activa de eth4; eth2 ya inactiva, nada');
-	like($x->{text}, qr/^srv-01\.local traffic_mibii_if \("exact": deja clave 'eth0'\): se borra 3 instancias \('eth1', 'eth3' \(sin fila en la plantilla\), 'eth4'\)/, '... el plan lo dice');
+	like($x->{text}, qr/^srv-01\.local traffic_mibii_if \("exact": deja clave 'eth0'\): se borran 3 instancias \('eth1', 'eth3' \(sin fila en la plantilla\), 'eth4'\)/, '... el plan lo dice');
 	($p) = xplan($t, [ ex(key=>['nada'], missing=>'warn') ]);
 	like(errs($p), qr/"exact" no elige ninguna instancia: las borraria todas/, 'exact que no elige ninguna: error (G4)');
 	($p) = xplan($t, [ ex(all=>JSON::true) ]);

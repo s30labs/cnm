@@ -56,16 +56,26 @@
 #
 #	Names are compared by the database (utf8_spanish_ci: no case, no accents), one query per
 #	name, so "tiendas" finds "Tiendas".
+#	Delete (phase 2, decisions V1 to V4 of 14-dic-2026; PROY-CNM-cnm-control-Diseno §3.17):
+#	  { "kind": "view", "name": "Sede Vieja", "state": "absent" }
+#	By its name (unique in its cid; the id is not shown in the console). As 'delete_views' of the
+#	console (custom_pro onm/inc/Store.php:1227-1250): cfg_views, cfg_views2metrics,
+#	cfg_views2views (both ways), cfg_user2view; and what the console leaves (M11, wwcnmprd03):
+#	cfg_views2remote_alerts, cfg_views2items and the two search store caches. Its metrics and
+#	users stay; its subviews stay, without that parent, as the console does, and the plan says
+#	which (V3); its parent's nsubviews is counted again. A view with rules (cfg_viewsruleset,
+#	view_alerts) is an error: not known how to delete. Copy in db.sql (CNMControl::Core::backup_deletes).
+#	A view that does not exist is no change. Using it in the same state is two steps.
 #	validate, key, merge and diff are pure; find and read use $ctx->{dbh}.
 #	Design: cnm-docs, PROY-CNM-cnm-control-Diseno §3.2 and §9.
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::View;
-$VERSION='0.42';
+$VERSION='0.43';
 use strict;
 use JSON;
 
-my %KEYS   = map { $_=>1 } qw(kind name create like fields parent users from);
+my %KEYS   = map { $_=>1 } qw(kind name create like fields parent users from state);
 my %FIELDS = map { $_=>1 } qw(type itil_type global);
 
 sub order { return 10; }
@@ -82,6 +92,13 @@ my ($c,$r)=@_;
 	return (undef,'falta "name"') if ((! defined $r->{name}) || ref($r->{name}) || ($r->{name} !~ /\S/));
 	return (undef,'"name" de mas de 255 caracteres') if (length($r->{name}) > 255);
 	my %n = (kind=>'view', name=>$r->{name});
+	if (exists $r->{state}) {
+		return (undef,'state: "absent" o "present"') if (ref($r->{state}) || (! defined $r->{state}) || ($r->{state} !~ /^(absent|present)$/));
+		if ($r->{state} eq 'absent') {
+			foreach my $k (sort keys %$r) { return (undef,"con \"state\": \"absent\" no vale \"$k\" (solo el nombre)") if ($k !~ /^(kind|name|state|_origin)$/); }
+			return ({ kind=>'view', name=>$r->{name}, absent=>1 }, undef);
+		}
+	}
 	if (exists $r->{create}) {
 		my $v = $r->{create};
 		my $ok = (ref($v) && JSON::is_bool($v)) ? ($v ? 1 : 0) : ((defined $v && ! ref($v) && $v =~ /^[01]$/) ? $v : undef);
@@ -146,6 +163,8 @@ my ($c,$r)=@_;
 #----------------------------------------------------------------------------
 sub merge {
 my ($c,$a,$b)=@_;
+	return ({ %$a }, undef) if ($a->{absent} && $b->{absent});
+	return (undef,"la vista se borra (\"state\": \"absent\") y se usa en el mismo estado: son dos pasos") if ($a->{absent} || $b->{absent});
 	my $bare = sub { my $x=shift; return ! grep { $_ ne 'kind' && $_ ne 'name' && $_ ne '_origin' } keys %$x; };
 	return ({ %$b, name=>$a->{name} }, undef) if ($bare->($a));
 	return ({ %$a }, undef) if ($bare->($b));
@@ -248,10 +267,28 @@ my ($c,$ctx,$rs)=@_;
 	# Views this state creates: a parent may come after its child in the input
 	my %will = map { lc($_->{name}) => 1 } grep { $_->{create} && ! $views->{$_->{name}} } @$rs;
 
+	# Views this state deletes (V1 to V4): what hangs from them, for the plan
+	my %deleting = map { lc($_->{name}) => 1 } grep { $_->{absent} } @$rs;
+	# The ids of the views deleted together: their links with each other do not count
+	my %delid = map { $views->{$_->{name}}{id} => 1 } grep { $_->{absent} && $views->{$_->{name}} } @$rs;
+	my @set = sort { $a <=> $b } keys %delid;
+	my %del=();
+	foreach my $r (grep { $_->{absent} && $views->{$_->{name}} } @$rs) {
+		my $v = $views->{$r->{name}}; my $id = $v->{id};
+		my %n;
+		foreach my $t (qw(cfg_views2metrics cfg_user2view cfg_views2remote_alerts cfg_views2items cfg_viewsruleset view_alerts)) {
+			($n{$t}) = $dbh->selectrow_array("SELECT COUNT(*) FROM $t WHERE id_cfg_view=?", undef, $id);
+		}
+		$del{lc $r->{name}} = { counts=>\%n, set=>\@set,
+			children=>[ map { { id=>$_, name=>(defined $vname{$_} ? $vname{$_} : "id $_") } } sort { $a <=> $b } grep { ! $delid{$_} } @{$children{$id}||[]} ],
+			parents=>[ map { { id=>$_, name=>(defined $vname{$_} ? $vname{$_} : "id $_") } } sort { $a <=> $b } grep { ! $delid{$_} } @{$parents_of{$id}||[]} ] };
+	}
+
 	my %cur=();
 	foreach my $r (@$rs) {
 		my $v = $views->{$r->{name}};
 		$cur{lc $r->{name}} = { view=>$v, views=>$views, users=>\%user, types=>$types, cid_ip=>$check, rename=>$ren{lc $r->{name}},
+									deleting=>\%deleting, del=>$del{lc $r->{name}},
 									renamed_from=>{ map { lc($_->{from}{name}) => $_->{from} } grep { $_->{from} } values %ren },
 									renamed_new=>{ map { lc($_) => 1 } grep { $ren{$_}{from} } keys %ren },
 									parents_now=>($v ? [ map { { id=>$_, name=>(defined $vname{$_} ? $vname{$_} : "id $_") } } sort { $a <=> $b } @{$parents_of{$v->{id}}||[]} ] : []),
@@ -320,6 +357,12 @@ my (@acc,@err,@warn);
 	my $name = $r->{name};
 	my $views = $cur->{views} || {};
 	my $ren = $cur->{rename};
+	return _diff_absent($r,$cur,$ctx) if ($r->{absent});
+	# A parent this state deletes: two steps
+	if (defined $r->{parent} && ($cur->{deleting} || {})->{lc $r->{parent}}) {
+		$ctx->{failed_view}{lc $name}=1 if (! $v);
+		return ([], [ "la vista padre '$r->{parent}' se borra en este estado: son dos pasos" ], []);
+	}
 	if ($r->{from}) {
 		if ($ren && $ren->{error}) { $ctx->{failed_view}{lc $name}=1; return ([], [ $ren->{error} ], []); }
 		if (! $v) { $ctx->{failed_view}{lc $name}=1; return ([], [ "no existe ni '$r->{from}' ni '$name' en cid=$ctx->{cid} (cnm-control list views)" ], []); }
@@ -431,6 +474,103 @@ my (@acc,@err,@warn);
 
 sub _derived { my ($is,$text)=@_; return $is ? { derived=>1, text=>$text } : $text; }
 
+# "state": "absent" (V1 to V4 of 14-dic-2026)
+sub _diff_absent {
+my ($r,$cur,$ctx)=@_;
+	my $v = $cur->{view};
+	my $name = $r->{name};
+	return ([], [], []) if (! $v);				# no view: already deleted
+	my $d = $cur->{del};
+	my $n = $d->{counts};
+	return ([], [ "\"$v->{name}\" tiene reglas (".($n->{cfg_viewsruleset} || 0)." en cfg_viewsruleset, ".($n->{view_alerts} || 0)." en view_alerts): borrar una vista con reglas, no se sabe" ], [])
+		if ($n->{cfg_viewsruleset} || $n->{view_alerts});
+	$ctx->{deleted_view}{lc $name} = $v->{name};
+	my @warn;
+	my @ch = @{$d->{children}};
+	push @warn, "\"$v->{name}\": sus subvistas se quedan sin este padre, como en la consola: ".join(', ', map { "\"$_->{name}\"" } @ch) if (@ch);
+	my $pl = sub { my ($k,$s,$p)=@_; return "$k ".($k == 1 ? $s : $p); };
+	my $text = "\"$v->{name}\": se borra, con sus filas de ".$pl->($n->{cfg_views2metrics},'metrica','metricas').", ".$pl->($n->{cfg_user2view},'usuario','usuarios')
+				 .", ".$pl->($n->{cfg_views2remote_alerts},'alerta remota','alertas remotas')." y ".$pl->($n->{cfg_views2items},'elemento de su panel','elementos de su panel')
+				 ." (las metricas y los usuarios se quedan)"
+				 .(@{$d->{parents}} ? "; sale de ".join(', ', map { "\"$_->{name}\"" } @{$d->{parents}}) : '')
+				 .(@ch ? "; ".$pl->(scalar @ch,'subvista','subvistas')." sin este padre" : '');
+	return ([ { kind=>'view', op=>'delete', verb=>'borra', ref=>$name, aref=>"\"$v->{name}\"", name=>$v->{name}, id=>$v->{id}, cid=>$v->{cid}, cid_ip=>$v->{cid_ip},
+				  children=>[ map { $_->{id} } @ch ], parents=>[ map { $_->{id} } @{$d->{parents}} ], set=>$d->{set}, counts=>$n, text=>$text } ], [], \@warn);
+}
+
+#----------------------------------------------------------------------------
+# backup($ctx, $action) -> ({ manifest, resources, sql, guards, leeme }, $error): the copy of
+# a view that is deleted: its rows with their id; db.sql checks before writing that its id and
+# its name are free and that what it links (parents, subviews, users, metrics) still exists
+#----------------------------------------------------------------------------
+sub backup {
+my ($c,$ctx,$x)=@_;
+	my $dbh=$ctx->{dbh}; my $id = int($x->{id});
+	my (@sql,@g);
+	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'cfg_views', 'id_cfg_view=?', $id) };
+	# Its links; one between two views deleted together, once (by the one with the lower id)
+	my $low = join(',', (grep { $_ < $id } map { int } @{$x->{set} || []}), 0);
+	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'cfg_views2views', "(id_cfg_view=? AND id_cfg_subview NOT IN ($low)) OR (id_cfg_subview=? AND id_cfg_view NOT IN ($low))", $id, $id) };
+	push @sql, @{ CNMControl::Core::sql_rows($dbh, $_, 'id_cfg_view=?', $id) } foreach (qw(cfg_user2view cfg_views2metrics cfg_views2remote_alerts cfg_views2items));
+	foreach my $p (@{$x->{parents}}) {
+		push @sql, "UPDATE cfg_views SET nsubviews=(SELECT COUNT(DISTINCT a.id_cfg_subview) FROM cfg_views2views a WHERE a.id_cfg_view=".int($p).") WHERE id_cfg_view=".int($p).";";
+	}
+	push @g, { sql=>"SELECT COUNT(*) FROM cfg_views WHERE id_cfg_view=$id", want=>0, msg=>"el id de la vista $id ya lo tiene otra" };
+	push @g, { sql=>"SELECT COUNT(*) FROM cfg_views WHERE cid=".$dbh->quote($x->{cid})." AND name=".$dbh->quote($x->{name}), want=>0, msg=>"ya hay otra vista con su nombre" };
+	my @linked = (@{$x->{parents}}, @{$x->{children}});
+	push @g, { sql=>"SELECT COUNT(*) FROM cfg_views WHERE id_cfg_view IN (".join(',', map { int } @linked).")", want=>scalar(@linked), msg=>"alguna de sus vistas padre o subvistas ya no existe" } if (@linked);
+	my @u = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT DISTINCT id_user FROM cfg_user2view WHERE id_cfg_view=? ORDER BY 1", undef, $id) };
+	push @g, { sql=>"SELECT COUNT(*) FROM cfg_users WHERE id_user IN (".join(',', map { int } @u).")", want=>scalar(@u), msg=>"alguno de sus usuarios ya no existe" } if (@u);
+	my @m = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT DISTINCT id_metric FROM cfg_views2metrics WHERE id_cfg_view=? ORDER BY 1", undef, $id) };
+	push @g, { sql=>"SELECT COUNT(*) FROM metrics WHERE id_metric IN (".join(',', map { int } @m).")", want=>scalar(@m), msg=>"alguna de sus metricas ya no existe" } if (@m);
+	# To create it again (state.json): the view, its first parent and its users; not its metrics
+	my $f = $dbh->selectrow_hashref("SELECT type,itil_type,global,ruled,live_metric,sla FROM cfg_views WHERE id_cfg_view=?", undef, $id) || {};
+	my @res=();
+	my @lee=("Vistas: sus metricas, usuarios y subvistas siguen; db.sql la devuelve con su id, sus enlaces y sus metricas.");
+	if ($f->{ruled} || $f->{live_metric} || $f->{sla}) { push @lee, "Vistas: \"$x->{name}\" es viva, con reglas o con SLA: state.json no la crea; se restaura con db.sql."; }
+	else {
+		my ($pn) = @{$x->{parents}} ? $dbh->selectrow_array("SELECT name FROM cfg_views WHERE id_cfg_view=?", undef, $x->{parents}[0]) : ();
+		my @ul = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT login_name FROM cfg_user2view WHERE id_cfg_view=? ORDER BY login_name", undef, $id) };
+		push @res, { kind=>'view', name=>$x->{name}, create=>JSON::true, fields=>{ type=>$f->{type}, itil_type=>$f->{itil_type}+0, global=>$f->{global}+0 },
+						 (defined $pn ? (parent=>$pn) : ()), (@ul ? (users=>\@ul) : ()) };
+		push @lee, "Vistas: state.json crea \"$x->{name}\" de nuevo (otro id), con su padre y sus usuarios, sin sus metricas ni sus subvistas.";
+	}
+	return ({ manifest=>{ kind=>'view', name=>$x->{name}, id=>$id, counts=>$x->{counts}, parents=>$x->{parents}, children=>$x->{children} },
+				 resources=>\@res, sql=>\@sql, guards=>\@g, leeme=>\@lee }, undef);
+}
+
+# One delete, in one transaction: the view, its parents and its subviews as in the plan
+sub _apply_delete {
+my ($ctx,$x)=@_;
+	my $dbh=$ctx->{dbh};
+	eval {
+		$dbh->begin_work();
+		my $now = $dbh->selectrow_hashref("SELECT name FROM cfg_views WHERE id_cfg_view=? AND cid=? AND cid_ip=? FOR UPDATE", undef, $x->{id}, $x->{cid}, $x->{cid_ip});
+		die "la vista \"$x->{name}\" ya no existe\n" if (! $now);
+		die "la vista $x->{id} se llama \"$now->{name}\"; ha cambiado desde el plan\n" if ($now->{name} ne $x->{name});
+		my @ch = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_cfg_subview FROM cfg_views2views WHERE id_cfg_view=? AND cid_view=? AND cid_subview=? ORDER BY 1 FOR UPDATE", undef, $x->{id}, $ctx->{cid}, $ctx->{cid}) };
+		my @pa = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_cfg_view FROM cfg_views2views WHERE id_cfg_subview=? AND cid_view=? AND cid_subview=? ORDER BY 1 FOR UPDATE", undef, $x->{id}, $ctx->{cid}, $ctx->{cid}) };
+		my %set = map { $_ => 1 } @{$x->{set} || []};
+		@ch = grep { ! $set{$_} } @ch; @pa = grep { ! $set{$_} } @pa;
+		die "\"$x->{name}\": sus subvistas o su padre han cambiado desde el plan: volver a calcular el plan\n"
+			if ((join(',',@ch) ne join(',', @{$x->{children}})) || (join(',',@pa) ne join(',', @{$x->{parents}})));
+		# 'delete_views' (onm/inc/Store.php:1243-1250), and what the console leaves
+		$dbh->do("DELETE FROM cfg_views WHERE id_cfg_view=? AND cid=? AND cid_ip=?", undef, $x->{id}, $x->{cid}, $x->{cid_ip});
+		$dbh->do("DELETE FROM cfg_views2metrics WHERE id_cfg_view=?", undef, $x->{id});
+		$dbh->do("DELETE FROM cfg_views2views WHERE (id_cfg_view=?) OR (id_cfg_subview=?)", undef, $x->{id}, $x->{id});
+		$dbh->do("DELETE FROM cfg_user2view WHERE id_cfg_view=? AND cid=? AND cid_ip=?", undef, $x->{id}, $x->{cid}, $x->{cid_ip});
+		$dbh->do("DELETE FROM $_ WHERE id_cfg_view=?", undef, $x->{id}) foreach (qw(cfg_views2remote_alerts cfg_views2items search_store2cfg_views2metrics search_store2cfg_views2remote_alerts));
+		# Its parent: 'cnm_view_get_num_subviews' and 'cnm_view_update_nsubviews' (mod_Configure.sql:2452-2453)
+		foreach my $p (@pa) {
+			my ($n) = $dbh->selectrow_array("SELECT count(DISTINCT a.id_cfg_subview) FROM cfg_views2views a WHERE a.id_cfg_view=?", undef, $p);
+			$dbh->do("UPDATE cfg_views SET nsubviews=? WHERE id_cfg_view=?", undef, $n, $p);
+		}
+		$dbh->commit();
+	};
+	if ($@) { my $e=$@; chomp $e; eval { $dbh->rollback(); }; return [ "borrar la vista (deshecho): $e" ]; }
+	return [];
+}
+
 #----------------------------------------------------------------------------
 # apply($ctx, \@actions) -> \@errors
 # One transaction: creates, then links (the parent may be new), then users, then nsubviews.
@@ -438,6 +578,14 @@ sub _derived { my ($is,$text)=@_; return $is ? { derived=>1, text=>$text } : $te
 sub apply {
 my ($c,$ctx,$acc)=@_;
 	my $dbh=$ctx->{dbh};
+	# Deleting first, one transaction each; if one fails, nothing else of this kind
+	my @del = grep { $_->{op} eq 'delete' } @$acc;
+	if (@del) {
+		my @e = map { @{ _apply_delete($ctx,$_) } } @del;
+		return \@e if (@e);
+		$acc = [ grep { $_->{op} ne 'delete' } @$acc ];
+		return [] if (! @$acc);
+	}
 	my %parents_touched=();
 	eval {
 		$dbh->begin_work();

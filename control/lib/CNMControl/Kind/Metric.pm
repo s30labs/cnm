@@ -90,7 +90,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Metric;
-$VERSION='0.66';
+$VERSION='0.67';
 use strict;
 use JSON;
 use CNMControl::Kind::View;
@@ -478,6 +478,7 @@ my (@acc,@err,@warn);
 		if ($r->{_views_exact} && ($ctx->{renamed_view_new} || {})->{lc $v} && ! $cur->{views}{$v}) {
 			push @err, "\"views\": {\"exact\": [...]} con la vista '$v', que se renombra en este estado: en dos pasos (primero el nombre)"; next;
 		}
+		if (my $dv = ($ctx->{deleted_view} || {})->{lc $v}) { push @err, "la vista '$dv' se borra en este estado: son dos pasos"; next; }
 		next if ((! $cur->{views}{$v}) && $ctx->{pending_view}{lc $v});		# created by this state, before the metrics
 		if (! $cur->{views}{$v}) { push @err, _maybe_derived($ctx->{failed_view}{lc $v}, "la vista '$v' no existe ni se crea en este estado (cnm-control list views)"); }
 		elsif ($cur->{views}{$v}{live_metric}) { push @err, _maybe_derived($ctx->{failed_view}{lc $v}, "la vista '$v' es viva: su recalculo borraria la asociacion"); }
@@ -577,19 +578,20 @@ my (@acc,@err,@warn);
 		push @acc, { kind=>'metric', op=>'view+', ref=>$r->{device}, subtype=>$r->{subtype},
 						 view=>$v, view_id=>$vi->{id}, cid=>$vi->{cid}, cid_ip=>$vi->{cid_ip}, text=>"$ref -> vista \"$v\"" };
 	}
-	push @acc, _views_out($r,$cur,$m ? $cur->{in_views} : {},$ref,undef,\@warn) if ($r->{_views_exact});
+	push @acc, _views_out($r,$cur,$m ? $cur->{in_views} : {},$ref,undef,\@warn,$ctx) if ($r->{_views_exact});
 	_met_change($mp,\@acc);
 	return (\@acc,\@err,\@warn);
 }
 
 # "views": {"exact": [...]}: the static views the metric is in and the state does not name
 sub _views_out {
-my ($r,$cur,$in,$ref,$mname,$warn)=@_;
+my ($r,$cur,$in,$ref,$mname,$warn,$ctx)=@_;
 	my %want = map { $cur->{views}{$_}{id} => 1 } grep { $cur->{views}{$_} } @{$r->{views}||[]};
 	my @out=();
 	foreach my $vid (sort { $a <=> $b } keys %{$in || {}}) {
 		next if ($want{$vid});
 		my $vi = ($cur->{vinfo} || {})->{$vid} or next;
+		next if ($ctx && ($ctx->{deleted_view} || {})->{lc $vi->{name}});		# the view goes, with its rows
 		if ($vi->{live_metric}) { push @$warn, "$ref: esta en la vista viva \"$vi->{name}\": no se quita (la decide su recalculo)"; next; }
 		push @out, { kind=>'metric', op=>'view-', ref=>$r->{device}, subtype=>$r->{subtype}, (defined $mname ? (mname=>$mname) : ()),
 						 view=>$vi->{name}, view_id=>$vid, cid=>$vi->{cid}, cid_ip=>$vi->{cid_ip}, text=>"$ref sale de la vista \"$vi->{name}\"" };
@@ -671,7 +673,7 @@ my ($r,$cur,$ctx,$what,$list)=@_;
 	my $i = CNMControl::MetricDelete::collect($ctx->{dbh}, \@ids, $ctx->{rrd_dir});
 	my $pl = sub { my ($n,$s,$p)=@_; return "$n ".($n == 1 ? $s : $p); };
 	my @named = map { (defined $_->{key} ? "'$_->{key}'" : "iid $_->{iid}").($_->{no_tpl} ? ' (sin fila en la plantilla)' : '') } grep { $_->{iid} ne 'ALL' } @ins;
-	my $text = "$what: se borra".(@named ? ' '.$pl->(scalar @named,'instancia','instancias').' ('.join(', ', @named[0 .. ($#named < 9 ? $#named : 9)]).(@named > 10 ? ', ...' : '').')' : '')
+	my $text = "$what: se borra".(@named > 1 ? 'n' : '').(@named ? ' '.$pl->(scalar @named,'instancia','instancias').' ('.join(', ', @named[0 .. ($#named < 9 ? $#named : 9)]).(@named > 10 ? ', ...' : '').')' : '')
 				 .': '.(@ids ? 'se borran '.CNMControl::MetricDelete::text($i) : 'sin metrica')
 				 .(@tpl ? '; y se desactiva'.(@tpl == 1 ? '' : 'n').' '.$pl->(scalar @tpl,'fila','filas').' de la plantilla del equipo' : '');
 	return ([ { kind=>'metric', op=>'delete', verb=>'borra', ref=>$r->{device}, aref=>"$r->{device} $r->{subtype}", subtype=>$r->{subtype},
@@ -754,7 +756,7 @@ my (@acc,@err);
 							 ($vi ? (view_id=>$vi->{id}, cid=>$vi->{cid}, cid_ip=>$vi->{cid_ip}) : ()),
 							 text=>"$iref -> vista \"$v\"".($vi ? '' : ' (nueva)') };
 		}
-		push @acc, _views_out($r,$cur,($m && $active) ? $i->{in_views} : {},$iref,$i->{mname},$warn) if ($r->{_views_exact});
+		push @acc, _views_out($r,$cur,($m && $active) ? $i->{in_views} : {},$iref,$i->{mname},$warn,$ctx) if ($r->{_views_exact});
 	}
 	# "exact": the metrics of the instances it leaves out are deleted, and their template rows
 	# deactivated (B6, G1 and G2 of 14-dic-2026)

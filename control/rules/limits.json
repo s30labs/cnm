@@ -5,7 +5,8 @@
     "monitor": 10,
     "metric-def": 2,
     "metric": 50,
-    "device": 1
+    "device": 1,
+    "view": 5
   },
   "backup": {
     "max_mb": 2048,

@@ -36,7 +36,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.38';
+my $VERSION     = '0.39';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -199,7 +199,11 @@ $fpth[$#fpth] -h  : Ayuda
   ademas borra la definicion, sus parametros, su documentacion, sus monitores y sus avisos
   (los suyos y los de sus monitores); cuentan para los topes de metric, monitor y
   alert-response. Una del producto (custom=0), nunca. Los RRD se restauran con el
-  restaurar-rrd.sh de la copia (mismo dueno y permisos). metric con "state": "absent", su
+  restaurar-rrd.sh de la copia (mismo dueno y permisos). view con "state": "absent" y su
+  "name": la borra como la consola (sus filas de metricas, usuarios, alertas remotas y panel;
+  las metricas y los usuarios se quedan), sus subvistas se quedan sin ese padre (el plan lo
+  avisa) y se vuelven a contar las subvistas de su padre; una vista con reglas, error; tope
+  view 5. metric con "state": "absent", su
   "device" y su "subtype": borra la metrica, como la consola (su fila de plantilla, inactiva);
   con instancias, las que elige su selector ({"all": true} para todas). "instances": {...,
   "exact": true} deja solo las que elige y borra las demas (un exact que no elige ninguna es

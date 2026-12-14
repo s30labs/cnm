@@ -227,6 +227,25 @@ acciones como bloqueadas: `apply` no aplica ninguna mientras haya un error.
 Código de salida: 0 bien; 1 error en el plan, al aplicar o al comprobar; 2 uso
 incorrecto.
 
+## Borrar una vista (`absent`)
+
+```json
+{ "version": 1, "resources": [ { "kind": "view", "name": "Sede Vieja", "state": "absent" } ] }
+```
+
+Por su nombre (único en su `cid`; `list views` lo da). Borra como la consola
+(`custom_pro` `onm/inc/Store.php` `delete_views`): la vista, sus filas de métricas, sus
+enlaces con su padre y con sus subvistas y sus usuarios; y lo que la consola deja: sus
+alertas remotas, los elementos de su panel y las cachés de búsqueda. **Las métricas y los
+usuarios se quedan.** Sus **subvistas se quedan sin ese padre**, como en la consola, y el
+plan lo avisa nombrándolas; las subvistas de su padre se vuelven a contar. Una vista con
+reglas es un error. Una que no existe no es un cambio. Borrarla y usarla en el mismo estado
+(como padre, o en `views` de una métrica) son dos pasos. Tope: 5 vistas por `apply`.
+
+Restaurar: `mysql onm < db.sql` (comprueba antes que su id y su nombre están libres y que
+siguen su padre, sus subvistas, sus usuarios y sus métricas). `state.json` la crea de nuevo,
+con otro id, su padre y sus usuarios; sin sus métricas ni sus subvistas.
+
 ## Borrar métricas de un equipo (`absent`, y `exact` en las instancias)
 
 `"state": "absent"` borra la métrica de un equipo. En un subtipo con instancias hace falta
