@@ -7,7 +7,9 @@
 # history, alerts_read, metric2agent/latency, the work tables, the rows in the avisos; the RRD
 # renamed, compressed in the copy, read again and removed; the rows of the subtype in the
 # templates. The definition, its monitors and its avisos stay. The copy puts it all back
-# (db.sql here applied to a copy of the tables; the RRD with the loop of LEEME.txt, in bash).
+# (db.sql here applied to a copy of the tables; the RRD with restaurar-rrd.sh, in sh).
+# "absent" (20261209-cnmcontrol-0002, F1 to F4 of 11-dic-2026): also the definition, its
+# documentation, its monitors and its avisos.
 #
 #   cd /opt/cnm/control && perl t/CTL_metricdef_unused.t
 #------------------------------------------------------------------------------
@@ -27,18 +29,23 @@ use CNMControl::MetricDelete;
 package FakeMU;
 my %PK = (metrics=>'id_metric', cfg_views2metrics=>'id_v2m', alerts=>'id_alert', alerts_store=>'id_alert', alerts_read=>'id_ar',
 			 metric2agent=>'id_metric', metric2latency=>'id_metric', cfg_notification2device=>'id_n2d', prov_template_metrics=>'id_template_metric',
-			 prov_template_metrics2iid=>'id_tm2iid', 'cnm.work_xagent'=>'id_w', 'cnm.work_latency'=>'id_w', cfg_views=>'id_cfg_view');
+			 prov_template_metrics2iid=>'id_tm2iid', 'cnm.work_xagent'=>'id_w', 'cnm.work_latency'=>'id_w', cfg_views=>'id_cfg_view',
+			 cfg_notifications=>'id_cfg_notification', cfg_notification2transport=>'id_n2t', notifications=>'id_notification', alert_type=>'monitor', tips=>'id_tip',
+			 cfg_monitor_param=>'id_cfg_monitor_param', cfg_monitor_agent=>'subtype', cfg_monitor=>'monitor');
 sub new { my $c=shift; return bless { t=>shift, log=>[] }, $c; }
 sub quote { my ($s,$v)=@_; $v =~ s/'/''/g; return "'$v'"; }
 sub _r { my ($t,$tb)=@_; return $t->{$tb} ||= []; }
 # The conditions the code writes, on a row
 sub _match {
 my ($row,$w,$b)=@_;		# $b: arrayref of binds, consumed
+	if ($w =~ /^(.*) AND id_cfg_notification NOT IN \(([\d,]+)\)$/) { my ($w0,$l)=($1,$2); my %x=map{$_=>1} split(/,/,$l); return 0 if ($x{$row->{id_cfg_notification} // ''}); $w = $w0; }
 	$w =~ s/^\((.*)\)$/$1/ if ($w =~ /^\(\(/);
 	if ($w =~ /^\(id_device=\? AND mname=\?\)( OR \(id_device=\? AND mname=\?\))*$/) {
 		my @p = @$b; while (@p) { my ($d,$m)=splice(@p,0,2); return 1 if (($row->{id_device} // '') eq $d && ($row->{mname} // '') eq $m); } return 0;
 	}
 	return ($row->{$1} // '') eq $b->[0] if ($w =~ /^(\w+)=\?$/);
+	return (($row->{$1} // '') eq $b->[0]) && (($row->{$2} // '') eq $3) if ($w =~ /^(\w+)=\? AND (\w+)='([^']*)'$/);
+	return (($row->{$1} // '') eq $b->[0]) && (($row->{$2} // '') eq $3) if ($w =~ /^(\w+)=\? AND (\w+)=(\d+)$/);
 	if ($w =~ /^(\w+) IN \(([\d,]+)\)$/) { my ($c,$l)=($1,$2); my %i=map{$_=>1} split(/,/,$l); return $i{$row->{$c} // ''} ? 1 : 0; }
 	if ($w =~ /^(\w+) IN \(([?,]+)\)$/) { my %i=map{$_=>1} @$b; return $i{$row->{$1} // ''} ? 1 : 0; }
 	if ($w eq "subtype='custom_aaaa'" || $w =~ /^subtype='([^']*)'$/) { (my $v = $w) =~ s/^subtype='|'$//g; return $row->{subtype} eq $v; }
@@ -72,11 +79,30 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /^SELECT type,IF\(type='latency',name,subtype\) AS d,COUNT\(\*\),COUNT\(DISTINCT id_dev\) FROM metrics WHERE type IN \('latency','xagent'\) AND status<>3 GROUP BY type,d$/) {
 		my (%n,%d); foreach (grep { $_->{status} != 3 } @{$t->{metrics}}) { my $k = "$_->{type}|".($_->{type} eq 'latency' ? $_->{name} : $_->{subtype}); $n{$k}++; $d{$k}{$_->{id_dev}}=1; }
 		@r = map { [ split(/\|/,$_), $n{$_}, scalar keys %{$d{$_}} ] } sort keys %n; }
+	elsif ($q =~ /^SELECT ([\w,]+) FROM (\w+) WHERE id_cfg_notification IN \([?,]+\)( ORDER BY [\w,]+)?$/) { my ($cl,$tb)=($1,$2); my %i=map{$_=>1} @b;
+		@r = map { my $x=$_; +{ map { ($_ => $x->{$_}) } split(/,/,$cl) } } grep { $i{$_->{id_cfg_notification}} } @{_r($t,$tb)}; @r = map { [ @{$_}{split(/,/,$cl)} ] } @r if (! $slice); }
+	# absent: its monitors (and what Monitor::_delete_read reads), its own avisos
+	elsif ($q =~ /^SELECT monitor FROM alert_type WHERE mname=\? ORDER BY monitor( FOR UPDATE)?$/) { @r = map { [ $_->{monitor} ] } sort { $a->{monitor} cmp $b->{monitor} } grep { $_->{mname} eq $b[0] } @{_r($t,'alert_type')}; }
+	elsif ($q =~ /^SELECT id_alert_type,monitor,cause,mname FROM alert_type WHERE monitor IN \([?,]+\)$/) { my %i=map{$_=>1} @b; @r = map { my $a=$_; +{ map { ($_ => $a->{$_}) } qw(id_alert_type monitor cause mname) } } grep { $i{$_->{monitor}} } @{_r($t,'alert_type')}; }
+	elsif ($q =~ /^SELECT watch,id_metric,id_dev FROM metrics WHERE watch IN /) { my %i=map{$_=>1} @b; @r = map { [ $_->{watch}, $_->{id_metric}, $_->{id_dev} ] } grep { $i{$_->{watch}} && $_->{status} != 3 } @{$t->{metrics}}; }
+	elsif ($q =~ /^SELECT c\.watch,c\.id_tm2iid,b\.id_dev FROM prov_template_metrics2iid c JOIN/) { my %i=map{$_=>1} @b; @r = map { [ $_->{watch}, $_->{id_tm2iid}, $_->{id_dev} ] } grep { $i{$_->{watch}} } @{$t->{prov_template_metrics2iid}}; }
+	elsif ($q =~ /^SELECT watch,COUNT\(\*\) FROM alerts WHERE watch IN /) { my %i=map{$_=>1} @b; my %n; $n{$_->{watch}}++ foreach (grep { $i{$_->{watch}} } @{$t->{alerts}}); @r = map { [ $_, $n{$_} ] } sort keys %n; }
+	elsif ($q =~ /^SELECT monitor,id_cfg_notification,name,id_alert_type FROM cfg_notifications WHERE monitor IN \(([?,]+)\)( OR id_alert_type IN \(([?,]+)\))? ORDER BY id_cfg_notification$/) {
+		my ($nm,$ni)=(($1=~tr/?//),(defined $3 ? ($3=~tr/?//) : 0)); my @bb=@b; my %m=map{$_=>1} splice(@bb,0,$nm); my %i=map{$_=>1} splice(@bb,0,$ni);
+		@r = map { [ $_->{monitor}, $_->{id_cfg_notification}, $_->{name}, $_->{id_alert_type} ] } sort { $a->{id_cfg_notification} <=> $b->{id_cfg_notification} } grep { $m{$_->{monitor}} || $i{$_->{id_alert_type}} } @{$t->{cfg_notifications}}; }
+	elsif ($q =~ /^SELECT id_cfg_notification,COUNT\(\*\) FROM (\w+) WHERE id_cfg_notification IN \([?,]+\) GROUP BY id_cfg_notification$/) { my $tb=$1; my %i=map{$_=>1} @b; my %n;
+		$n{$_->{id_cfg_notification}}++ foreach (grep { $i{$_->{id_cfg_notification}} } @{_r($t,$tb)}); @r = map { [ $_, $n{$_} ] } sort keys %n; }
+	elsif ($q =~ /^SELECT id_cfg_notification,name FROM cfg_notifications WHERE monitor=\? ORDER BY id_cfg_notification$/) {
+		@r = map { [ $_->{id_cfg_notification}, $_->{name} ] } sort { $a->{id_cfg_notification} <=> $b->{id_cfg_notification} } grep { $_->{monitor} eq $b[0] } @{$t->{cfg_notifications}}; }
+	elsif ($q =~ /^SELECT id_cfg_notification FROM cfg_notifications WHERE monitor=\?( OR monitor IN \(([?,]+)\) OR id_alert_type IN \(([?,]+)\))? ORDER BY id_cfg_notification FOR UPDATE$/) {
+		my @bb=@b; my $own=shift @bb; my $nm = defined $2 ? ($2 =~ tr/?//) : 0; my %m=map{$_=>1} splice(@bb,0,$nm); my %i=map{$_=>1} @bb;
+		@r = map { [ $_->{id_cfg_notification} ] } sort { $a->{id_cfg_notification} <=> $b->{id_cfg_notification} } grep { $_->{monitor} eq $own || $m{$_->{monitor}} || $i{$_->{id_alert_type}} } @{$t->{cfg_notifications}}; }
 	else { die "query not simulated: $q"; }
 	return [ map { ($slice && ref($_) eq 'HASH') ? {%$_} : $_ } @r ];
 }
 sub selectrow_hashref {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
+	if ($q =~ /^SELECT \* FROM (cfg_monitor|cfg_monitor_agent) WHERE (monitor|subtype)=\?$/) { my ($tb,$c)=($1,$2); my ($r) = grep { $_->{$c} eq $b[0] } @{_r($t,$tb)}; return $r ? { %$r } : undef; }
 	if ($q =~ /^SELECT (monitor|subtype) AS id,description,custom FROM (cfg_monitor|cfg_monitor_agent) WHERE \1=\?( FOR UPDATE)?$/) {
 		my ($c,$tb)=($1,$2); my ($r) = grep { $_->{$c} eq $b[0] } @{_r($t,$tb)}; return $r ? { id=>$r->{$c}, description=>$r->{description}, custom=>$r->{custom} } : undef;
 	}
@@ -85,6 +111,8 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 sub selectrow_array {
 my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	if ($q =~ /^SELECT COUNT\(\*\) FROM prov_template_metrics2iid WHERE id_template_metric IN \([?,]+\)$/) { my %i=map{$_=>1} @b; return scalar grep { $i{$_->{id_template_metric}} } @{$t->{prov_template_metrics2iid}}; }
+	if ($q eq "SELECT COUNT(*) FROM cfg_monitor_param WHERE subtype=? AND type='xagent'") { return scalar grep { $_->{subtype} eq $b[0] && $_->{type} eq 'xagent' } @{_r($t,'cfg_monitor_param')}; }
+	if ($q =~ /^SELECT COUNT\(\*\) FROM (\w+) WHERE id_cfg_notification IN \([?,]+\)$/) { my $tb=$1; my %i=map{$_=>1} @b; return scalar grep { $i{$_->{id_cfg_notification}} } @{_r($t,$tb)}; }
 	if ($q =~ /^SELECT COUNT\(\*\) FROM (alerts|alerts_store) WHERE (.*)$/) { my ($tb,$w)=($1,$2); return scalar grep { _match($_,$w,[@b]) } @{_r($t,$tb)}; }
 	if ($q eq 'SELECT count(DISTINCT a.id_metric) FROM cfg_views2metrics a,devices b WHERE a.id_device=b.id_dev AND a.id_cfg_view=?') {
 		my %d = map { $_->{id_dev}=>1 } @{$t->{devices}}; my %m; $m{$_->{id_metric}}=1 foreach (grep { $_->{id_cfg_view} == $b[0] && $d{$_->{id_device}} } @{$t->{cfg_views2metrics}}); return scalar keys %m; }
@@ -113,6 +141,8 @@ my ($t,$tb,$w)=@_;
 		return scalar grep { $k{"$_->{id_dev}|$_->{name}"} } @{_r($t,$tb)};
 	}
 	if ($w =~ /^(\w+)='([^']*)'$/) { my ($c,$v)=($1,$2); return scalar grep { ($_->{$c} // '') eq $v } @{_r($t,$tb)}; }
+	if ($w =~ /^monitor IN \((.*)\) OR id_alert_type IN \(([\d,]+)\)$/) { my %m = map { s/^'|'$//gr => 1 } split(/,/,$1); my %i = map { $_=>1 } split(/,/,$2);
+		return scalar grep { $m{$_->{monitor}} || $i{$_->{id_alert_type}} } @{_r($t,$tb)}; }
 	if ($w =~ /^(\w+) IN \(([\d,]+)\)$/) { my ($c,$l)=($1,$2); my %i=map{$_=>1} split(/,/,$l); return scalar grep { $i{$_->{$c}} } @{_r($t,$tb)}; }
 	die "check not simulated: $tb WHERE $w";
 }
@@ -154,12 +184,13 @@ my %CONT = ('0000000001/custom_aaaa-STD.rrd' => ("RRD1" x 5000), '0000000002/cus
 				'0000000001/custom_bbbb-STD.rrd' => 'otra', '0000000002/w_mon_tcp-1234-H0.rrd' => ('LAT' x 1000));
 sub base {
 	rrd($_, $CONT{$_}) foreach (keys %CONT);
+	chmod 0666, "${RRD}0000000001/custom_aaaa-STD.rrd"; chmod 0640, "${RRD}0000000002/custom_aaaa-STD.rrd";	# as the engine (Store.pm:478), and another
 	return {
 		devices => [ { id_dev=>1, name=>'srv-01', domain=>'local' }, { id_dev=>2, name=>'srv-02', domain=>'local' } ],
 		cfg_monitor_agent => [ { subtype=>'custom_aaaa', script=>'files.pl', description=>'Ficheros en /data', custom=>1 },
 									  { subtype=>'custom_bbbb', script=>'files.pl', description=>'Ficheros en /tmp', custom=>1 },
 									  { subtype=>'xagt_001', script=>'svc.pl', description=>'Servicio', custom=>0 } ],
-		cfg_monitor => [ { monitor=>'w_mon_tcp-1234', subtype=>'mon_tcp', description=>'TCP 8080', custom=>1 } ],
+		cfg_monitor => [ { monitor=>'w_mon_tcp-1234', subtype=>'mon_tcp', description=>'TCP 8080', custom=>1, params=>'host=|port=8080|pwd=secreto', severity=>2, apptype=>'Red' } ],
 		metrics => [ { id_metric=>101, id_dev=>1, name=>'custom_aaaa', type=>'xagent', subtype=>'custom_aaaa', file=>'0000000001/custom_aaaa-STD.rrd', label=>'srv-01 - Ficheros', watch=>'s_custom_aaaa-11', iid=>'ALL', status=>0, refresh=>0 },
 						 { id_metric=>102, id_dev=>2, name=>'custom_aaaa', type=>'xagent', subtype=>'custom_aaaa', file=>'0000000002/custom_aaaa-STD.rrd', label=>'srv-02 - Ficheros', watch=>'0', iid=>'ALL', status=>0, refresh=>0 },
 						 { id_metric=>300, id_dev=>1, name=>'custom_bbbb', type=>'xagent', subtype=>'custom_bbbb', file=>'0000000001/custom_bbbb-STD.rrd', label=>'srv-01 - tmp', watch=>'0', iid=>'ALL', status=>0, refresh=>0 },
@@ -174,7 +205,21 @@ sub base {
 		alerts_read => [ { id_ar=>1, id_metric=>101 }, { id_ar=>2, id_metric=>300 } ],
 		metric2agent => [ { id_metric=>101, monitor=>'custom_aaaa' }, { id_metric=>102, monitor=>'custom_aaaa' }, { id_metric=>300, monitor=>'custom_bbbb' } ],
 		metric2latency => [ { id_metric=>400, monitor=>'w_mon_tcp-1234' } ],
-		cfg_notifications => [ { id_cfg_notification=>50, monitor=>'s_custom_aaaa-11', name=>'Ficheros - NOC' } ],
+		cfg_notifications => [ { id_cfg_notification=>50, monitor=>'s_custom_aaaa-11', name=>'Ficheros - NOC', id_alert_type=>11 },
+									  { id_cfg_notification=>60, monitor=>'w_mon_tcp-1234', name=>'TCP 8080 - NOC', id_alert_type=>0 },
+									  { id_cfg_notification=>70, monitor=>'s_custom_bbbb-22', name=>'Tmp - NOC', id_alert_type=>22 } ],
+		cfg_notification2transport => [ { id_n2t=>1, id_cfg_notification=>50, id_register_transport=>1 }, { id_n2t=>2, id_cfg_notification=>60, id_register_transport=>1 },
+												  { id_n2t=>3, id_cfg_notification=>70, id_register_transport=>1 } ],
+		cfg_notification2app => [],
+		notifications => [ { id_notification=>7001, id_cfg_notification=>50, msg=>'enviado' } ],
+		alert_type => [ { id_alert_type=>11, monitor=>'s_custom_aaaa-11', cause=>'Muchos', mname=>'custom_aaaa', expr=>'v1>100', severity=>1 },
+							 { id_alert_type=>22, monitor=>'s_custom_bbbb-22', cause=>'Pocos', mname=>'custom_bbbb', expr=>'v1<1', severity=>2 } ],
+		tips => [ { id_tip=>1, id_ref=>'custom_aaaa', tip_type=>'agent', name=>'Descripcion', descr=>"Cuenta 'ficheros'", tip_class=>1 },
+					 { id_tip=>2, id_ref=>'s_custom_aaaa-11', tip_type=>'id_alert_type', name=>'CNM-Info', descr=>'monitor', tip_class=>1 },
+					 { id_tip=>3, id_ref=>'w_mon_tcp-1234', tip_type=>'latency', name=>'CNM-Info', descr=>'tcp', tip_class=>1 },
+					 { id_tip=>4, id_ref=>'custom_bbbb', tip_type=>'agent', name=>'Descripcion', descr=>'otra', tip_class=>1 } ],
+		cfg_monitor_param => [ { id_cfg_monitor_param=>1, subtype=>'custom_aaaa', type=>'xagent', hparam=>'h1', script=>'files.pl', enable=>1, value=>'/data' },
+									  { id_cfg_monitor_param=>2, subtype=>'custom_bbbb', type=>'xagent', hparam=>'h1', script=>'files.pl', enable=>1, value=>'/tmp' } ],
 		cfg_notification2device => [ { id_n2d=>1, id_cfg_notification=>50, id_device=>1, iid=>'ALL', hiid=>'', mname=>'custom_aaaa' },
 											  { id_n2d=>2, id_cfg_notification=>50, id_device=>1, iid=>'ALL', hiid=>'', mname=>'custom_bbbb' } ],
 		prov_template_metrics => [ { id_template_metric=>61, id_dev=>1, subtype=>'custom_aaaa', type=>'xagent' }, { id_template_metric=>62, id_dev=>2, subtype=>'custom_aaaa', type=>'xagent' },
@@ -200,11 +245,11 @@ sub errs { my $p=shift; return join("\n", @{$p->{errors}}, @{$p->{derived}||[]})
 #--- validate ----------------------------------------------------------------------
 {
 	my ($n,$e) = $M->validate(un(description=>'  Ficheros en /data '));
-	is(($e // '').'|'.join(',', map { "$_=$n->{$_}" } sort keys %$n), '|description=Ficheros en /data,kind=metric-def,subtype=custom_aaaa,type=xagent,unused=1', 'unused: tipo, identificador y descripcion');
+	is(($e // '').'|'.join(',', map { "$_=$n->{$_}" } sort keys %$n), '|description=Ficheros en /data,kind=metric-def,mode=unused,subtype=custom_aaaa,type=xagent,unused=1', 'unused: tipo, identificador y descripcion');
 	(undef,$e) = $M->validate(un(subtype=>undef)); like($e, qr/hacen falta su identificador \("subtype"/, 'sin identificador: error');
 	(undef,$e) = $M->validate({ kind=>'metric-def', type=>'xagent', subtype=>'custom_aaaa', state=>'unused' }); like($e, qr/hacen falta su identificador .* y su "description"/, 'sin descripcion: error');
 	(undef,$e) = $M->validate(un(from=>'xagt_004200')); like($e, qr/solo van "type", "subtype" y "description" \(sobran: from\)/, 'con otras claves: error');
-	(undef,$e) = $M->validate(un(state=>'absent')); like($e, qr/"absent" .* todavia no/, 'absent: todavia no');
+	($n,$e) = $M->validate(un(state=>'absent')); is(($e // '')."|$n->{mode}", '|absent', 'absent: como unused, con su modo');
 	(undef,$e) = $M->validate(un(state=>'borrar')); like($e, qr/state: "unused"/, 'state no valido');
 	(undef,$e) = $M->validate(un(subtype=>"x'; drop")); like($e, qr/subtype no valido/, 'identificador raro: error');
 	(undef,$e) = $M->validate({ kind=>'metric-def', type=>'xagent', from=>'xagt_004200', description=>'X', subtype=>'custom_aaaa' }); like($e, qr/"subtype" solo va con "state": "unused"/, 'subtype sin unused: error');
@@ -234,7 +279,7 @@ my $TXT = "xagent 'Ficheros en /data' (custom_aaaa): se retira (unused): se borr
 	($p) = xplan($t, [ un(subtype=>'custom_zzzz') ]);
 	like(errs($p), qr/no hay ninguna metrica propia xagent 'custom_zzzz' \(cnm-control list metric-defs\)/, 'una que no existe: error (no sin cambios)');
 	($p) = xplan($t, [ un(subtype=>'xagt_001', description=>'Servicio') ]);
-	like(errs($p), qr/xagt_001 es del producto \(custom=0\): solo se retiran las propias/, 'una del producto: error');
+	like(errs($p), qr/xagt_001 es del producto \(custom=0\): solo se retiran o se borran las propias/, 'una del producto: error');
 	($p) = xplan($t, [ un(type=>'latency', subtype=>'custom_aaaa') ]);
 	like(errs($p), qr/no hay ninguna metrica propia latency 'custom_aaaa'/, 'el tipo cuenta: error');
 	my $t1 = base(); $t1->{metrics} = [ grep { $_->{subtype} ne 'custom_aaaa' } @{$t1->{metrics}} ]; $t1->{prov_template_metrics} = [ grep { $_->{subtype} ne 'custom_aaaa' } @{$t1->{prov_template_metrics}} ];
@@ -247,9 +292,9 @@ my $TXT = "xagent 'Ficheros en /data' (custom_aaaa): se retira (unused): se borr
 
 #--- The same state uses what it retires: two steps ----------------------------------
 {
-	my $ctx = { mdef_deleted=>{ custom_aaaa=>{ type=>'xagent', nd=>'ficheros en /data', show=>"'Ficheros en /data' (custom_aaaa)" } } };
+	my $ctx = { mdef_deleted=>{ custom_aaaa=>{ type=>'xagent', nd=>'ficheros en /data', show=>"'Ficheros en /data' (custom_aaaa)", mode=>'unused', what=>'se retira (unused)' } } };
 	my ($acc,$err) = $M->diff({ kind=>'metric-def', type=>'xagent', from=>'xagt_004200', description=>'Ficheros en /data', params=>{} }, {}, $ctx);
-	like(join(' ',@$err), qr/la metrica propia 'Ficheros en \/data' \(custom_aaaa\) se retira \(unused\) en este mismo estado: retirarla y cambiarla son dos pasos/, 'retirarla y cambiarla: error');
+	like(join(' ',@$err), qr/la metrica propia 'Ficheros en \/data' \(custom_aaaa\) se retira \(unused\) en este mismo estado: eso y cambiarla son dos pasos/, 'retirarla y cambiarla: error');
 	my $t = base(); my $c = ctx($t, mdef_deleted=>$ctx->{mdef_deleted}, cache=>{ subtypes=>{ custom_aaaa=>{ type=>'xagent', cfg=>1, descr=>'Ficheros en /data' } } });
 	my $r = { kind=>'metric', device=>'srv-01.local', subtype=>'custom_aaaa' };
 	eval { CNMControl::Kind::Metric->read($c, [ $r ]) };
@@ -316,7 +361,7 @@ my $LIM = { max_delete=>{ 'metric-def'=>2, metric=>50 }, backup=>{ max_mb=>2048,
 		'... fuera de vistas, alertas, historico, alerts_read, metric2agent, avisos y tablas de trabajo; lo de la otra, igual');
 	is(join(',', map { "$_->{id_cfg_view}=$_->{nmetrics}" } @{$t->{cfg_views}}), '7=1,8=1', '... el contador de su vista, recontado (E7)');
 	is(join(',', map { $_->{id_template_metric} } @{$t->{prov_template_metrics}}).'|'.join(',', map { $_->{id_tm2iid} } @{$t->{prov_template_metrics2iid}}), '64|704', '... sin sus filas de plantilla (E6)');
-	is(scalar(@{$t->{cfg_monitor_agent}}).'|'.scalar(@{$t->{cfg_notifications}}), '3|1', '... la definicion y el aviso se quedan');
+	is(scalar(@{$t->{cfg_monitor_agent}}).'|'.scalar(@{$t->{cfg_notifications}}), '3|3', '... la definicion y los avisos se quedan');
 	is(join(',', @WS), '1,2,3', '... y workset de sus equipos');
 	my $p2 = make_plan(ctx($t), validate_state({ version=>1, resources=>[ un() ] }));
 	is(scalar(@{$p2->{actions}}).'|'.errs($p2), '0|', '... y el plan repetido, sin cambios');
@@ -333,12 +378,12 @@ my $LIM = { max_delete=>{ 'metric-def'=>2, metric=>50 }, backup=>{ max_mb=>2048,
 	my $norm = sub { my $x = Storable::dclone(shift); foreach my $tb (keys %$x) { next if (ref($x->{$tb}) ne 'ARRAY'); my $k=$PK{$tb};
 		my $j = JSON->new->canonical; $x->{$tb} = [ sort { $j->encode($a) cmp $j->encode($b) } map { my $r=$_; +{ map { ($_ => (defined $r->{$_} ? "$r->{$_}" : undef)) } keys %$r } } @{$x->{$tb}} ]; } return $x; };
 	is_deeply($norm->($t), $norm->($orig), 'restaurar: db.sql deja las tablas como estaban, con los mismos ids (menos alertas abiertas y tablas de trabajo)');
-	my ($loop) = grep { /^  for f in/ } split(/\n/, $lee);
-	my $o1 = `cd $dir/backup && bash -c '$loop' 2>&1`;
-	like($o1, qr/OK ${RRD}0000000001\/custom_aaaa-STD\.rrd/, 'el bucle de LEEME devuelve los RRD');
+	my $o1 = `cd / && sh $dir/backup/restaurar-rrd.sh 2>&1; echo rc=\$?`;
+	like($o1, qr/OK ${RRD}0000000001\/custom_aaaa-STD\.rrd.*rc=0/s, 'restaurar-rrd.sh devuelve los RRD (desde cualquier directorio)');
+	is(join(',', map { sprintf('%04o', (stat("$RRD$_"))[2] & 07777) } ('0000000001/custom_aaaa-STD.rrd','0000000002/custom_aaaa-STD.rrd')), '0666,0640', '... con sus permisos de antes, no los de la umask');
 	is(slurp("${RRD}0000000002/custom_aaaa-STD.rrd"), $CONT{'0000000002/custom_aaaa-STD.rrd'}, '... iguales que antes');
-	my $o2 = `cd $dir/backup && bash -c '$loop' 2>&1`;
-	like($o2, qr/EXISTE ${RRD}0000000001\/custom_aaaa-STD\.rrd/, '... y otra vez, no pisa ninguno');
+	my $o2 = `sh $dir/backup/restaurar-rrd.sh 2>&1; echo rc=\$?`;
+	like($o2, qr/EXISTE ${RRD}0000000001\/custom_aaaa-STD\.rrd.*rc=1/s, '... y otra vez, no pisa ninguno (rc=1)');
 	eval { FakeMU::run_sql($t, $sql); };
 	like($@, qr/ERROR 1644 .*vuelve a estar en alguna plantilla/, 'restaurar dos veces: para');
 }
@@ -400,6 +445,152 @@ my $LIM = { max_delete=>{ 'metric-def'=>2, metric=>50 }, backup=>{ max_mb=>2048,
 	is_deeply($e, [], 'sin copia (--no-backup): aplica');
 	is(join(',', map { (-e "$RRD$_" ? 1 : 0) } sort keys %CONT).'|'.scalar(() = glob("$RRD*/*.removed-*")), '0,1,0,1|0', '... sus RRD, borrados');
 	rrd($_, $CONT{$_}) foreach (keys %CONT);
+}
+
+#--- "absent" (F1 to F4 of 11-dic-2026) ------------------------------------------------
+sub ab { return un(state=>'absent', @_); }
+my $LAT = { kind=>'metric-def', type=>'latency', subtype=>'w_mon_tcp-1234', description=>'TCP 8080', state=>'absent' };
+{
+	my $t = base();
+	my ($p) = xplan($t, [ ab() ]);
+	is(errs($p), '', 'absent: sin errores');
+	my $tx = join('', map { $_->{text} } @{$p->{actions}});
+	like($tx, qr/^xagent 'Ficheros en \/data' \(custom_aaaa\): se borra \(absent\): se borran 2 metricas de 2 equipos /, 'absent: el plan empieza como unused');
+	like($tx, qr/; y la definicion \(con 1 parametro\), su documentacion, 1 monitor \(s_custom_aaaa-11 'Muchos'\) y 1 aviso \(50 'Ficheros - NOC'\) con 2 filas de dispositivo, 1 transporte, 0 aplicaciones, 1 aviso enviado \(historico\)$/,
+		'... y dice la definicion, sus monitores y sus avisos, con lo que arrastran');
+	unlike($tx, qr/se conservan/, '... y no dice que se conserve nada');
+	is_deeply(CNMControl::Core::delete_counts($p), { 'metric-def'=>1, metric=>2, monitor=>1, 'alert-response'=>1 }, 'cuenta sus metricas, monitores y avisos para sus topes (F1)');
+	like(join(' ',@{CNMControl::Core::check_deletes($p,{ max_delete=>{ 'metric-def'=>2, metric=>50, monitor=>0, 'alert-response'=>10 } },undef)}), qr/borra 1 monitor y el tope \(max_delete\.monitor/, '... por encima del tope de monitor: error');
+	($p) = xplan($t, [ $LAT ]);
+	like(join('', map { $_->{text} } @{$p->{actions}}), qr/; y la definicion, su documentacion, 0 monitores y 1 aviso \(60 'TCP 8080 - NOC'\) con 0 filas de dispositivo, 1 transporte/, 'absent de latencia: sus avisos directos (monitor = su identificador)');
+	($p) = xplan($t, [ ab(subtype=>'custom_zzzz') ]);
+	is(scalar(@{$p->{actions}}).'|'.errs($p).'|'.$p->{unchanged}, '0||1', 'absent de una que no existe: sin cambios (ya borrada)');
+	($p) = xplan($t, [ ab(subtype=>'xagt_001', description=>'Servicio') ]);
+	like(errs($p), qr/xagt_001 es del producto/, 'absent de una del producto: error');
+	($p) = xplan($t, [ ab(description=>'Otra') ]);
+	like(errs($p), qr/custom_aaaa se llama 'Ficheros en \/data', no 'Otra': no se borra/, 'absent: identificador y descripcion que no coinciden');
+	($p) = xplan($t, [ ab(), un() ]);
+	like(errs($p), qr/custom_aaaa: dos veces en este estado/, 'unused y absent de la misma: error');
+	my $t2 = base(); push @{$t2->{cfg_notifications}}, { id_cfg_notification=>80, monitor=>'s_custom_aaaa-11', name=>'Viejo', id_alert_type=>0 };
+	($p) = xplan($t2, [ ab() ]);
+	like(errs($p), qr/el monitor s_custom_aaaa-11: el aviso 80 'Viejo' tiene monitor 's_custom_aaaa-11' e id_alert_type 0, que no coinciden: no se borra nada/, 'un aviso de sus monitores incoherente: error (A de 0062)');
+}
+
+#--- absent: two steps --------------------------------------------------------------------
+{
+	my $t = base();
+	my $c = ctx($t);
+	my ($bk) = validate_state({ version=>1, resources=>[ ab(), { kind=>'monitor', monitor=>'s_custom_aaaa-11', cause=>'Muchos', state=>'absent' } ] });
+	my $p = make_plan($c,$bk);
+	is(errs($p).'|'.join(',', map { "$_->{kind}" } @{$p->{actions}}), '|metric-def', 'absent y el borrado de uno de sus monitores: solo el absent');
+	like(join(' ',@{$p->{warnings}}), qr/el monitor s_custom_aaaa-11 'Muchos' lo borra ya la metrica propia 'Ficheros en \/data' \(custom_aaaa\)/, '... con un aviso');
+	my $ctx = { mdef_deleted=>{ custom_aaaa=>{ type=>'xagent', nd=>'ficheros en /data', show=>"'Ficheros en /data' (custom_aaaa)", mode=>'absent', what=>'se borra (absent)' },
+										 'w_mon_tcp-1234'=>{ type=>'latency', nd=>'tcp 8080', show=>"'TCP 8080' (w_mon_tcp-1234)", mode=>'absent', what=>'se borra (absent)' } } };
+	my $cur = { cat=>{ type=>'xagent', cfg=>1 }, info=>{}, rows=>{}, by=>{}, taken=>{}, use=>{}, declared=>{} };
+	my ($acc,$err) = CNMControl::Kind::Monitor->diff({ kind=>'monitor', subtype=>'custom_aaaa', cause=>'Nuevo', expr=>{ 1=>'v1>5' } }, $cur, $ctx);
+	like(join(' ',@$err), qr/se borra \(absent\) en este mismo estado, con sus monitores: un monitor suyo son dos pasos/, 'un monitor nuevo de esa metrica: error');
+	($acc,$err) = eval { CNMControl::Kind::AlertResponse->diff({ kind=>'alert-response', name=>'Nuevo', monitor=>'w_mon_tcp-1234', _mon=>{ id=>'w_mon_tcp-1234', kind=>'latency', show=>"'TCP 8080'", sevs=>[2] } }, { pair=>[] }, $ctx) };
+	like(join(' ',@{$err || [ "muere: $@" ]}), qr/se borra \(absent\) en este mismo estado, con sus avisos: un aviso suyo son dos pasos/, 'un aviso nuevo de la de latencia, sin equipos: error');
+	my $w;
+	($acc,$err,$w) = CNMControl::Kind::AlertResponse->diff({ kind=>'alert-response', id=>60, name=>'TCP 8080 - NOC', absent=>1 }, { row=>{ id_cfg_notification=>60, monitor=>'w_mon_tcp-1234', name=>'TCP 8080 - NOC' } }, $ctx);
+	is(scalar(@$acc).'|'.join(' ',@$err), '0|', 'absent y el borrado de uno de sus avisos: el aviso, nada');
+	like(join(' ',@$w), qr/el aviso 60 'TCP 8080 - NOC' lo borra ya la metrica propia 'TCP 8080'/, '... con un aviso');
+	my $r = { kind=>'metric', device=>'srv-01.local', subtype=>'custom_aaaa' };
+	my $c2 = ctx(base(), mdef_deleted=>$ctx->{mdef_deleted}, cache=>{ subtypes=>{ custom_aaaa=>{ type=>'xagent', cfg=>1, descr=>'Ficheros en /data' } } });
+	eval { CNMControl::Kind::Metric->read($c2, [ $r ]) };
+	like($r->{_suberr} // '', qr/se borra \(absent\) en este mismo estado: ponerla en un equipo son dos pasos/, 'una metrica de ella: error');
+}
+
+#--- absent: copy, delete, restore -------------------------------------------------------------
+{
+	my $t = base(); my $orig = Storable::dclone($t);
+	my ($p,$c) = xplan($t, [ ab(), $LAT ]);
+	my $bd = tempdir(CLEANUP=>1);
+	my ($sum,$be) = CNMControl::Core::backup_deletes($c,$p,"$bd/backup",$LIM, sub { return (50e9, 84e9); });
+	is($be // '', '', 'absent, copia: sin errores');
+	my $sql = slurp("$bd/backup/db.sql");
+	if ($ENV{CTL_KEEP_SQL2}) { open(my $kf,'>:raw',$ENV{CTL_KEEP_SQL2}); print $kf $sql; close($kf); }
+	like($sql, qr/^INSERT INTO cfg_monitor_agent .*'custom_aaaa'/m, 'db.sql: la definicion xagent');
+	like($sql, qr/^INSERT INTO cfg_monitor_param .*'\/data'/m, '... sus parametros');
+	like($sql, qr/^INSERT INTO cfg_monitor \(.*'w_mon_tcp-1234'/m, '... la de latencia');
+	like($sql, qr/^INSERT INTO tips .*'Cuenta ''ficheros'''/m, '... su documentacion');
+	like($sql, qr/^INSERT INTO alert_type .*'s_custom_aaaa-11'/m, '... sus monitores');
+	like($sql, qr/^INSERT INTO cfg_notifications .*'Ficheros - NOC'.*\n(.*\n)*INSERT INTO cfg_notification2transport .*'50'/m, '... sus avisos y despues sus tablas');
+	unlike($sql, qr/'s_custom_bbbb-22'|'Tmp - NOC'|'Ficheros en \/tmp'/, '... nada de la otra');
+	is(scalar(() = $sql =~ /^INSERT INTO cfg_notification2device .*'custom_aaaa'/mg), 1, '... y cada fila de un aviso, una sola vez (va con su aviso)');
+	like($sql, qr/FROM cfg_monitor_agent WHERE subtype='custom_aaaa'\) <> 0 .*la definicion custom_aaaa ya existe otra vez/, 'db.sql comprueba: la definicion no existe (F4)');
+	like($sql, qr/FROM alert_type WHERE monitor IN \('s_custom_aaaa-11'\) OR id_alert_type IN \(11\)\) <> 0 /, '... ni sus monitores');
+	like($sql, qr/FROM cfg_notifications WHERE id_cfg_notification IN \(50,60\)\) <> 0 |FROM cfg_notifications WHERE id_cfg_notification IN \(50\)\) <> 0 /, '... ni sus avisos');
+	unlike($sql, qr/IN \(50\)\) <> 1 /, '... (y no pide que su aviso siga, porque lo devuelve)');
+	my $st = JSON->new->decode(slurp("$bd/backup/state.json"));
+	is(JSON->new->canonical->encode($st->{resources}),
+		'[{"apptype":"Red","description":"TCP 8080","from":"mon_tcp","kind":"metric-def","params":{"port":"8080"},"severity":2,"type":"latency"},{"device":"srv-02.local","kind":"metric","subtype":"TCP 8080"}]',
+		'state.json: la de latencia con su base y sus parametros (sin el secreto ni los vacios) y su metrica por su descripcion; la xagent, no (F3)');
+	my ($ns,$ne) = validate_state({ version=>1, resources=>$st->{resources} });
+	is(join(' ',@$ne), '', '... y es un estado valido');
+	my $lee = slurp("$bd/backup/LEEME.txt");
+	like($lee, qr/custom_aaaa es una copia de xagent y su fila no dice de que subtipo salio: state.json no la crea; se restaura con db.sql/, 'LEEME: la xagent, solo con db.sql');
+	like($lee, qr/sh restaurar-rrd\.sh/, 'LEEME: restaurar-rrd.sh');
+
+	$c->{backup_dir} = "$bd/backup";
+	$c->{cache}{subtypes} = { custom_aaaa=>{ type=>'xagent' } };
+	my $e = apply_plan($c,$p);
+	is_deeply($e, [], 'absent: aplica');
+	ok(! exists $c->{cache}{subtypes}, '... y olvida el catalogo de subtipos (ha cambiado)');
+	is(join(',', map { $_->{subtype} } @{$t->{cfg_monitor_agent}}).'|'.join(',', map { $_->{monitor} } @{$t->{cfg_monitor}}), 'custom_bbbb,xagt_001|', '... sin las definiciones');
+	is(join(',', map { $_->{monitor} } @{$t->{alert_type}}).'|'.join(',', map { $_->{id_cfg_notification} } @{$t->{cfg_notifications}}), 's_custom_bbbb-22|70', '... sin sus monitores ni sus avisos; los de la otra, igual');
+	is(join(',', map { $_->{id_tip} } @{$t->{tips}}).'|'.join(',', map { $_->{id_cfg_monitor_param} } @{$t->{cfg_monitor_param}}), '4|2', '... sin su documentacion ni sus parametros');
+	is(join(',', map { scalar(@{$t->{$_}}) } qw(cfg_notification2transport notifications cfg_notification2device)), '1,0,0', '... sin las tablas de sus avisos');
+	is(join(',', map { "$_->{id_metric}=$_->{status}" } sort { $a->{id_metric} <=> $b->{id_metric} } @{$t->{metrics}}), '101=3,102=3,300=0,400=3,500=3', '... sus metricas, como unused');
+	is(join(',', map { (-e "$RRD$_" ? 1 : 0) } sort keys %CONT), '0,1,0,0', '... y sus RRD');
+	is(join(',', @WS), '1,2,3,2', '... y workset de sus equipos (los de cada una)');
+	my $p2 = make_plan(ctx($t), validate_state({ version=>1, resources=>[ ab(), $LAT ] }));
+	is(scalar(@{$p2->{actions}}).'|'.errs($p2), '0|', '... y el plan repetido, sin cambios');
+
+	# Restore: db.sql (after cnm-watch) and restaurar-rrd.sh
+	$t->{metrics} = [ grep { $_->{status} != 3 } @{$t->{metrics}} ];
+	$_->{alerts}=[] foreach ($t,$orig); $orig->{metrics} = [ grep { $_->{status} != 3 } @{$orig->{metrics}} ];
+	FakeMU::run_sql($t, $sql);
+	foreach my $x ($t,$orig) { $x->{'cnm.work_xagent'} = []; $x->{'cnm.work_latency'} = []; }
+	my $norm = sub { my $x = Storable::dclone(shift); foreach my $tb (keys %$x) { next if (ref($x->{$tb}) ne 'ARRAY');
+		my $j = JSON->new->canonical; $x->{$tb} = [ sort { $j->encode($a) cmp $j->encode($b) } map { my $r=$_; +{ map { ($_ => (defined $r->{$_} ? "$r->{$_}" : undef)) } keys %$r } } @{$x->{$tb}} ]; } return $x; };
+	is_deeply($norm->($t), $norm->($orig), 'restaurar: db.sql lo devuelve todo, con los mismos ids (menos alertas abiertas y tablas de trabajo)');
+	my $o1 = `sh $bd/backup/restaurar-rrd.sh 2>&1; echo rc=\$?`;
+	like($o1, qr/rc=0$/, 'restaurar-rrd.sh: rc=0');
+	is(join(',', map { slurp("$RRD$_") eq $CONT{$_} ? 1 : 0 } sort keys %CONT), '1,1,1,1', '... los RRD, iguales');
+	eval { FakeMU::run_sql($t, $sql); };
+	like($@, qr/ERROR 1644 .*la definicion custom_aaaa ya existe otra vez/, 'restaurar dos veces: para');
+	rrd($_, $CONT{$_}) foreach (keys %CONT);
+}
+
+#--- absent: preconditions --------------------------------------------------------------
+{
+	my $t = base(); my ($p,$c) = xplan($t, [ ab() ]);
+	push @{$t->{alert_type}}, { id_alert_type=>33, monitor=>'s_custom_aaaa-33', cause=>'Nuevo', mname=>'custom_aaaa', expr=>'v1>1', severity=>1 };
+	my $b0 = Storable::dclone($t);
+	my $e = apply_plan($c,$p);
+	like(join(' ',@$e), qr/sus monitores han cambiado despues del plan/, 'precondicion: un monitor nuevo entre plan y apply');
+	is_deeply($t, $b0, '... y no borra nada');
+	is(join(',', map { slurp("$RRD$_") eq $CONT{$_} ? 1 : 0 } sort keys %CONT), '1,1,1,1', '... ni toca los RRD');
+	$t = base(); ($p,$c) = xplan($t, [ ab() ]);
+	push @{$t->{cfg_notifications}}, { id_cfg_notification=>81, monitor=>'s_otro', name=>'Ajeno', id_alert_type=>11 };
+	$e = apply_plan($c,$p);
+	like(join(' ',@$e), qr/sus avisos han cambiado despues del plan/, 'precondicion: un aviso nuevo de sus monitores (por id_alert_type)');
+	$t = base(); ($p,$c) = xplan($t, [ ab() ]);
+	$_->{custom} = 0 foreach (grep { $_->{subtype} eq 'custom_aaaa' } @{$t->{cfg_monitor_agent}});
+	$b0 = Storable::dclone($t);
+	$e = apply_plan($c,$p);
+	like(join(' ',@$e), qr/custom_aaaa.*: ahora es del producto \(custom=0\): no se toca/, 'precondicion: la definicion pasa a ser del producto');
+	is_deeply($t, $b0, '... y no borra nada');
+}
+
+#--- restaurar-rrd.sh: a path that cannot go in a script --------------------------------
+{
+	my $i = { metrics=>[ { id_metric=>1, id_dev=>1, name=>'x', type=>'xagent', file=>"0000000001/it's.rrd", rrd=>"/x/it's.rrd", bytes=>1, mode=>0666, uid=>0, gid=>0, device=>'d' } ], views=>[], avisos=>[] };
+	no warnings 'redefine';
+	local *CNMControl::Core::sql_rows = sub { return []; };
+	my $b = CNMControl::MetricDelete::backup(bless({}, 'FakeMU'), $i, '/x/');
+	like($b->{error} // '', qr/ruta de RRD que no se puede escribir en un script/, 'una ruta con comilla: error, no un script roto');
 }
 
 #--- list metric-defs ------------------------------------------------------------------

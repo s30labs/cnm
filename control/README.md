@@ -314,7 +314,7 @@ los crawlers de los dispositivos que la usan:
   { "kind": "metric", "device": "vc01.local", "subtype": "vCenter rendimiento", "watch": "Latencia alta" } ] }
 ```
 
-## Métricas propias: retirarlas de todos los equipos (`unused`)
+## Métricas propias: retirarlas de todos los equipos (`unused`) o borrarlas (`absent`)
 
 `"state": "unused"` retira una métrica propia (latencia o xagent, `custom=1`) de todos los
 equipos y conserva la definición, sus monitores y sus avisos, para aplicarla más adelante. Se
@@ -338,10 +338,32 @@ otro recurso (una métrica, cambiar la definición, los equipos de un aviso): so
 
 Restaurar: `mysql onm < db.sql` (comprueba antes que la definición, sus vistas y sus avisos
 siguen, que sus métricas ya no están, también que `cnm-watch` ya las ha quitado, y que no
-vuelve a estar en ninguna plantilla), después el bucle de `LEEME.txt`, que descomprime cada RRD
-en su sitio sin pisar ninguno, y el workset que dice `LEEME.txt`. Las alertas abiertas no
-vuelven (`alertas.sql` es solo un registro). `state.json` las crea de nuevo, con otro id y RRD
-nuevo.
+vuelve a estar en ninguna plantilla), después `sh restaurar-rrd.sh` de la copia, que
+descomprime cada RRD en su sitio con el dueño y los permisos que tenía, sin pisar ninguno
+(`EXISTE …` y código 1 si alguno ya está), y el workset que dice `LEEME.txt`. Las alertas
+abiertas no vuelven (`alertas.sql` es solo un registro). `state.json` las crea de nuevo, con
+otro id y RRD nuevo.
+
+`"state": "absent"` hace lo mismo y además **borra la definición**: sus parámetros, su
+documentación, sus monitores (los de `alert_type` con `mname` = su identificador, como el
+borrado de un monitor) y sus avisos, los suyos (`monitor` = su identificador, en las de
+latencia) y los de sus monitores, con sus equipos, transportes, aplicaciones y avisos
+enviados. Una del producto (`custom=0`) nunca se toca. Cuentan para sus topes: sus métricas
+para `metric` (50), sus monitores para `monitor` (10) y sus avisos para `alert-response` (10).
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "metric-def", "type": "latency", "subtype": "w_mon_tcp-1a2b3c4d", "description": "TCP 8080", "state": "absent" } ] }
+```
+
+Un estado que la borra no puede usarla, ni a sus monitores ni sus avisos, en otro recurso: son
+dos pasos. Si además pide borrar uno de sus monitores o avisos, no hace nada con ese recurso
+y lo dice. Una que ya no existe no es un cambio.
+
+Restaurar es igual (`db.sql`, que comprueba además que la definición, sus monitores y sus
+avisos no existen, y `restaurar-rrd.sh`). `state.json` vuelve a crear una de **latencia**
+(base, parámetros sin secretos, severidad y grupo, y sus métricas); una **xagent** no, porque
+su fila no dice de qué subtipo salió: solo se restaura con `db.sql`.
 
 ## Avisos: respuesta a alertas
 

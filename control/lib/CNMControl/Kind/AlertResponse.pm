@@ -79,7 +79,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::AlertResponse;
-$VERSION='0.6';
+$VERSION='0.7';
 use strict;
 use JSON;
 use CNMControl::Kind::Metric;
@@ -608,6 +608,10 @@ my (@acc,@err,@warn);
 		if ($ctx->{mon_deleted}{$m->{id}});
 	return ([], [ "el aviso $r->{id} es del monitor $cur->{row}{monitor}, que se borra en este mismo estado (y con el, el aviso): son dos pasos" ], [])
 		if (defined $r->{id} && $cur->{row} && $ctx->{mon_deleted}{$cur->{row}{monitor}});
+	# On a latency metric of one's own deleted (absent) in this same state: two steps
+	if (($m->{kind} eq 'latency') && (my $dl = ($ctx->{mdef_deleted} || {})->{$m->{id}})) {
+		return ([], [ "la metrica propia $dl->{show} se borra (absent) en este mismo estado, con sus avisos: un aviso suyo son dos pasos" ], []) if ($dl->{mode} eq 'absent');
+	}
 	# Devices of a metric of one's own retired (unused) in this same state: two steps
 	if (%{$ctx->{mdef_deleted} || {}} && $r->{devices} && (ref($r->{devices}) eq 'ARRAY' ? @{$r->{devices}} : 1)) {
 		my $msub = ($m->{kind} eq 'latency') ? $m->{id} : undef;
@@ -617,7 +621,7 @@ my (@acc,@err,@warn);
 			else { foreach my $s (keys %{$ctx->{mon_plan} || {}}) { $msub = $s if (grep { $_->{id} eq $m->{id} } values %{$ctx->{mon_plan}{$s}}); } }
 		}
 		my ($d) = grep { defined $msub && (lc($_) eq lc($msub)) } keys %{$ctx->{mdef_deleted}};
-		return ([], [ "la metrica propia $ctx->{mdef_deleted}{$d}{show} se retira (unused) en este mismo estado: ponerla en los equipos de un aviso son dos pasos" ], []) if ($d);
+		return ([], [ "la metrica propia $ctx->{mdef_deleted}{$d}{show} $ctx->{mdef_deleted}{$d}{what} en este mismo estado: ponerla en los equipos de un aviso son dos pasos" ], []) if ($d);
 	}
 	# Which one (A2): the id, or none (new); without id, the one with this monitor and this name
 	my $row; my $same;
@@ -747,6 +751,8 @@ my ($r,$cur,$ctx)=@_;
 	return ([], [], []) if (! $row);
 	return ([], [], [ "el aviso $r->{id} '$row->{name}' lo borra ya el monitor $row->{monitor}, que se borra en este mismo estado" ])
 		if ($ctx->{mon_deleted}{$row->{monitor}} && ($row->{name} eq $r->{name}));
+	return ([], [], [ "el aviso $r->{id} '$row->{name}' lo borra ya la metrica propia $ctx->{mdef_deleted}{$row->{monitor}}{show}, que se borra en este mismo estado" ])
+		if ($ctx->{mdef_deleted}{$row->{monitor}} && (($ctx->{mdef_deleted}{$row->{monitor}}{mode} // '') eq 'absent') && ($row->{name} eq $r->{name}));
 	return ([], [ "el aviso $r->{id} se llama '$row->{name}', no '$r->{name}': no se borra (cnm-control list alert-responses)" ], []) if ($row->{name} ne $r->{name});
 	my $id = $r->{id};
 	my $dv = $cur->{dv}{$id} || {};

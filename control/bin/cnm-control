@@ -36,7 +36,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.36';
+my $VERSION     = '0.37';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -195,7 +195,11 @@ $fpth[$#fpth] -h  : Ayuda
   "description", que tienen que coincidir: la retira de todos los equipos (sus metricas, con
   sus RRD comprimidos en la copia, sus alertas y su historico, sus filas en avisos y vistas, y
   las filas de su subtipo en las plantillas) y conserva la definicion, sus monitores y sus
-  avisos; sus metricas cuentan para el tope de metric. El plan dice todo lo que borra con el (BORRA cuenta los
+  avisos; sus metricas cuentan para el tope de metric. Con "state": "absent" hace lo mismo y
+  ademas borra la definicion, sus parametros, su documentacion, sus monitores y sus avisos
+  (los suyos y los de sus monitores); cuentan para los topes de metric, monitor y
+  alert-response. Una del producto (custom=0), nunca. Los RRD se restauran con el
+  restaurar-rrd.sh de la copia (mismo dueno y permisos). El plan dice todo lo que borra con el (BORRA cuenta los
   objetos). Solo desde un fichero con -f (nunca desde un perfil o un inventario), solo desde
   un plan guardado y con --allow-delete, y no mas de los topes de list limits por apply
   (--max-delete N los sustituye en ese apply). Antes de borrar deja una copia en

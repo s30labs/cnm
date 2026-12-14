@@ -46,7 +46,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Monitor;
-$VERSION='0.5';
+$VERSION='0.6';
 use strict;
 use Digest::MD5 qw(md5_hex);
 use CNMControl::Kind::Metric;
@@ -301,6 +301,10 @@ my (@acc,@err,@warn);
 	return _diff_delete($r,$cur,$ctx) if ($r->{absent});
 	my $cat = $cur->{cat}; my $sub = $r->{subtype};
 	return ([], [ $r->{_suberr} ], []) if ($r->{_suberr});
+	# Its metric of one's own is deleted (absent) in this same state, with its monitors: two steps
+	if ((my $d = ($ctx->{mdef_deleted} || {})->{$sub}) && (($ctx->{mdef_deleted}{$sub}{mode} // '') eq 'absent')) {
+		return ([], [ "la metrica propia $d->{show} se borra (absent) en este mismo estado, con sus monitores: un monitor suyo son dos pasos" ], []);
+	}
 	if (! $cat) { push @err, "subtipo '$sub' no existe en el repositorio (cnm-control list subtypes)"; }
 	elsif ($cat->{type} eq 'latency') { push @err, "monitores de latencia: no (es un camino obsoleto); solo SNMP y xagent"; }
 	elsif ($cat->{type} eq 'snmp') { push @err, "subtipo SNMP que no se provisiona (cfg=$cat->{cfg})" if (($cat->{cfg} != 1) && ($cat->{cfg} != 2) && ($cat->{cfg} != 3)); }
@@ -442,6 +446,9 @@ sub _diff_delete {
 my ($r,$cur,$ctx)=@_;
 	return ([], [], []) if ((! $cur) || (! $cur->{row}));			# already deleted: nothing
 	my $row = $cur->{row};
+	# Deleted with the metric of one's own of its subtype ("absent", in this same state)
+	return ([], [], [ "el monitor $row->{monitor} '$row->{cause}' lo borra ya la metrica propia $ctx->{mon_by_def}{$row->{monitor}}, que se borra en este mismo estado" ])
+		if ($ctx->{mon_by_def}{$row->{monitor}} && (ncause($row->{cause}) eq ncause($r->{cause})));
 	if (@{$cur->{bad} || []}) {
 		return ([], [ map { "el monitor $row->{monitor} (id_alert_type $row->{id_alert_type}): el aviso $_->{id} '$_->{name}' tiene monitor '$_->{monitor}' e id_alert_type $_->{iat},"
 								  ." que no coinciden (el motor lo une por id_alert_type, la consola lo ensena por monitor): no se borra nada; corregir antes el aviso (guardarlo otra vez)" } @{$cur->{bad}} ], []);

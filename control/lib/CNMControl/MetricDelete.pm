@@ -26,7 +26,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::MetricDelete;
-$VERSION='0.1';
+$VERSION='0.2';
 use strict;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use IO::Compress::Gzip qw(gzip $GzipError);
@@ -56,6 +56,7 @@ my ($dbh,$ids,$dir)=@_;
 	foreach my $x (@$m) {
 		$x->{rrd} = (defined $x->{file} && $x->{file} ne '' && -f $dir.$x->{file}) ? $dir.$x->{file} : undef;
 		$x->{bytes} = $x->{rrd} ? (-s $x->{rrd}) : 0;
+		if ($x->{rrd}) { my @st = stat($x->{rrd}); $x->{mode} = $st[2] & 07777; $x->{uid} = $st[4]; $x->{gid} = $st[5]; }	# to put it back as it was
 		if ($x->{rrd}) { $i{rrd}++; $i{bytes} += $x->{bytes}; }
 	}
 	$i{metrics} = $m;
@@ -99,11 +100,11 @@ my $i=shift;
 # views computed again; and what db.sql checks before writing (decision C)
 #----------------------------------------------------------------------------
 sub backup {
-my ($dbh,$i,$dir)=@_;
+my ($dbh,$i,$dir,$gone)=@_;		# $gone: the avisos that the same action deletes (they are not checked to be there)
 	$dir = $RRD_DIR if (! defined $dir);
 	my @ids = map { $_->{id_metric} } @{$i->{metrics}};
 	my (@sql,@al,@g,@man);
-	return { sql=>[], alerts=>[], guards=>[], manifest=>[], leeme=>[] } if (! @ids);
+	return { sql=>[], alerts=>[], guards=>[], manifest=>[], leeme=>[], rrd_restore=>[] } if (! @ids);
 	my $idl = join(',', map { int } @ids);
 	my ($w,@b) = _pairs($i->{metrics});
 	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'metrics', "id_metric IN ($idl)") };
@@ -112,6 +113,9 @@ my ($dbh,$i,$dir)=@_;
 	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'alerts_read', "id_metric IN ($idl)") };
 	foreach my $t (sort values %REL) { push @sql, @{ CNMControl::Core::sql_rows($dbh, $t, "id_metric IN ($idl)") }; }
 	(my $wn = $w) =~ s/^/(/; $wn .= ')';
+	# The rows of the avisos that the same action deletes go with their aviso (not twice)
+	my @gn = sort { $a <=> $b } grep { ($gone || {})->{$_} } @{$i->{avisos}};
+	$wn .= ' AND id_cfg_notification NOT IN ('.join(',', map { int } @gn).')' if (@gn);
 	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'cfg_notification2device', $wn, @b) };
 	push @al, @{ CNMControl::Core::sql_rows($dbh, 'alerts', $w, @b) };
 	if (@{$i->{views}}) {
@@ -123,20 +127,30 @@ my ($dbh,$i,$dir)=@_;
 				  msg=>"alguna metrica sigue en metrics (cnm-watch la quita en un minuto) o tiene su id" };
 	my @pairs = map { '('.int($_->{id_dev}).','.$dbh->quote($_->{name}).')' } @{$i->{metrics}};
 	push @g, { sql=>"SELECT COUNT(*) FROM metrics WHERE (id_dev,name) IN (".join(',', @pairs).")", want=>0, msg=>"alguna metrica se ha vuelto a crear en su equipo" };
-	if (@{$i->{avisos}}) {
-		push @g, { sql=>"SELECT COUNT(*) FROM cfg_notifications WHERE id_cfg_notification IN (".join(',', map { int } @{$i->{avisos}}).")",
-					  want=>scalar(@{$i->{avisos}}), msg=>"alguno de sus avisos ya no existe" };
+	my @keep = grep { ! ($gone || {})->{$_} } @{$i->{avisos}};
+	if (@keep) {
+		push @g, { sql=>"SELECT COUNT(*) FROM cfg_notifications WHERE id_cfg_notification IN (".join(',', map { int } @keep).")",
+					  want=>scalar(@keep), msg=>"alguno de sus avisos ya no existe" };
 	}
 	foreach my $x (@{$i->{metrics}}) {
 		push @man, { id_metric=>$x->{id_metric}+0, id_dev=>$x->{id_dev}+0, device=>$x->{device}, type=>$x->{type}, subtype=>$x->{subtype},
 						 name=>$x->{name}, iid=>$x->{iid}, label=>$x->{label}, watch=>$x->{watch},
 						 rrd=>(defined $x->{file} && $x->{file} ne '') ? $dir.$x->{file} : undef, rrd_bytes=>$x->{bytes}+0,
-						 rrd_copy=>$x->{rrd} ? "rrd/$x->{file}.gz" : undef };
+						 rrd_copy=>$x->{rrd} ? "rrd/$x->{file}.gz" : undef,
+						 ($x->{rrd} ? (rrd_mode=>sprintf('%04o', $x->{mode}), rrd_owner=>"$x->{uid}:$x->{gid}") : ()) };
 	}
-	my @lee = ('Metricas: despues de mysql onm < db.sql, sus RRD (desde este directorio; no pisa ninguno que ya exista):',
-				  "  for f in \$(cd rrd && find . -name '*.gz'); do d=$dir\${f#./}; d=\${d%.gz}; if [ -e \"\$d\" ]; then echo \"EXISTE \$d\"; else gunzip -c \"rrd/\$f\" > \"\$d\" && chown --reference=\"\$(dirname \"\$d\")\" \"\$d\" && echo \"OK \$d\"; fi; done",
+	# restaurar-rrd.sh: one line per RRD, with its owner and its mode as they were (in 0001 the
+	# loop of LEEME.txt only put the owner: 644 instead of 666, measured 11-dic-2026)
+	my @rs = ();
+	foreach my $x (grep { $_->{rrd} } @{$i->{metrics}}) {
+		my $d = $dir.$x->{file}; my $g = "rrd/$x->{file}.gz";
+		return { error=>"ruta de RRD que no se puede escribir en un script: $d" } if ("$d$g" =~ /['\x00-\x1f]/);
+		push @rs, sprintf("d='%s'; if [ -e \"\$d\" ] || [ -L \"\$d\" ]; then echo \"EXISTE \$d\"; F=1; else gunzip -c '%s' > \"\$d\" && chown %d:%d \"\$d\" && chmod %04o \"\$d\" && echo \"OK \$d\" || { echo \"ERROR \$d\"; F=1; }; fi",
+								$d, $g, $x->{uid}, $x->{gid}, $x->{mode});
+	}
+	my @lee = ('Metricas: despues de mysql onm < db.sql, sus RRD: sh restaurar-rrd.sh (desde cualquier sitio; con su dueno y sus permisos; no pisa ninguno que ya exista; rc=1 si alguno no se ha puesto)',
 				  'Metricas: alertas.sql son sus alertas abiertas, solo como registro: NO se aplica.');
-	return { sql=>\@sql, alerts=>\@al, guards=>\@g, manifest=>\@man, leeme=>\@lee };
+	return { sql=>\@sql, alerts=>\@al, guards=>\@g, manifest=>\@man, leeme=>\@lee, rrd_restore=>\@rs };
 }
 
 #----------------------------------------------------------------------------

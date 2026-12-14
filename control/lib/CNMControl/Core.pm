@@ -249,7 +249,7 @@ my $g=shift;
 #----------------------------------------------------------------------------
 sub backup_deletes {
 my ($ctx,$plan,$dir,$lim,$free)=@_;
-	my (@man,@res,@sql,@lee,%lee,@grd,%ext); my $extra=0;
+	my (@man,@res,@sql,@lee,%lee,@grd,%ext,@rrs); my $extra=0;
 	foreach my $x (grep { $_->{op} eq 'delete' } @{$plan->{actions}}) {
 		my $kind = $KINDS{$x->{kind}};
 		return (undef, "$x->{kind}: no sabe hacer la copia de lo que borra") if (! $kind->can('backup'));
@@ -257,6 +257,7 @@ my ($ctx,$plan,$dir,$lim,$free)=@_;
 		return (undef, "copia de $x->{kind} $x->{text}: $e") if ($e);
 		push @man, $b->{manifest}; push @res, $b->{resource} if ($b->{resource}); push @res, @{$b->{resources}} if ($b->{resources});
 		$extra += $b->{bytes_extra} || 0;		# the RRD, copied in apply: at most their size
+		push @rrs, @{$b->{rrd_restore} || []};
 		push @sql, "-- $x->{kind} $x->{text}", @{$b->{sql}};
 		foreach (@{$b->{leeme} || []}) { push @lee, $_ if (! $lee{$_}++); }
 		push @grd, @{$b->{guards} || []};
@@ -269,6 +270,8 @@ my ($ctx,$plan,$dir,$lim,$free)=@_;
 		'db.sql'        => join("\n", "-- cnm-control: filas borradas, con sus ids. Restaurar: mysql onm < db.sql (todo o nada)",
 										"SET NAMES utf8;", "START TRANSACTION;", _guards(\@grd), @sql, "COMMIT;", ''),
 		(map { ($_ => join("\n", "-- cnm-control: copia solo como registro. NO se aplica (LEEME.txt).", @{$ext{$_}}, '')) } keys %ext),
+		(@rrs ? ('restaurar-rrd.sh' => join("\n", '#!/bin/sh', '# cnm-control: pone cada RRD en su sitio, con su dueno y sus permisos, sin pisar ninguno (LEEME.txt).',
+														 'cd "$(dirname "$0")" || exit 1', 'F=0', @rrs, 'exit $F', '')) : ()),
 		'LEEME.txt'     => join("\n", 'Copia de lo que borro cnm-control (PROC-CNM-cnm-control-Recetas, restaurar).',
 										'1. Con sus ids, si no se ha vuelto a crear nada igual:  mysql onm < db.sql',
 										'   (es una transaccion: si falla una fila, no se escribe ninguna).',

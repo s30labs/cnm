@@ -60,13 +60,14 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::MetricDef;
-$VERSION='0.5';
+$VERSION='0.6';
 use strict;
 use Digest::MD5 qw(md5_hex);
 use JSON ();
 use CNMControl::Engine;
 use CNMControl::Kind::Metric;
 use CNMControl::MetricDelete;
+use CNMControl::Kind::Monitor ();
 use CNMControl::Core ();
 
 my %KEYS = map { $_=>1 } qw(kind type from description params severity apptype subtype state);
@@ -76,7 +77,7 @@ my $GROUP = 15;		# devices per provisioning, as the console
 sub order { return 22; }		# before the monitors and the metrics that use it
 
 sub ndesc { my $c=shift; $c='' if (! defined $c); $c =~ s/^\s+|\s+$//g; return lc $c; }
-sub key   { my ($c,$r)=@_; return $r->{unused} ? "unused|$r->{type}|$r->{subtype}" : "$r->{type}|".ndesc($r->{description}); }
+sub key   { my ($c,$r)=@_; return $r->{unused} ? "$r->{mode}|$r->{type}|$r->{subtype}" : "$r->{type}|".ndesc($r->{description}); }
 sub label { my ($c,$r)=@_; return $r->{unused} ? "$r->{type} '$r->{description}' ($r->{subtype})" : "$r->{type} '$r->{description}'"; }
 sub _secret { my $n=shift; return ($n =~ /pwd$/i) ? 1 : 0; }
 
@@ -85,20 +86,20 @@ my ($c,$r)=@_;
 	foreach my $k (keys %$r) { return (undef,"clave desconocida '$k'") if (! $KEYS{$k}); }
 	return (undef,'type: "latency" o "xagent"') if ((! defined $r->{type}) || ref($r->{type}) || ($r->{type} !~ /^(latency|xagent)$/));
 	if (defined $r->{state}) {
-		return (undef,'state: "unused" (retirarla de todos los equipos) o "present"') if (ref($r->{state}) || ($r->{state} !~ /^(unused|absent|present)$/));
-		return (undef,'state "absent" (borrar tambien la definicion) todavia no: de momento, "unused"') if ($r->{state} eq 'absent');
-		if ($r->{state} eq 'unused') {
+		return (undef,'state: "unused" (retirarla de todos los equipos), "absent" (borrarla, con sus monitores y avisos) o "present"') if (ref($r->{state}) || ($r->{state} !~ /^(unused|absent|present)$/));
+		if ($r->{state} =~ /^(unused|absent)$/) {
+			my $st = $r->{state};
 			my @o = grep { ! /^(kind|type|subtype|description|state)$/ } sort keys %$r;
-			return (undef,'con "state": "unused" solo van "type", "subtype" y "description" (sobran: '.join(', ',@o).')') if (@o);
-			return (undef,'para retirarla hacen falta su identificador ("subtype": w_... o custom_..., cnm-control list metric-defs) y su "description"')
+			return (undef,"con \"state\": \"$st\" solo van \"type\", \"subtype\" y \"description\" (sobran: ".join(', ',@o).')') if (@o);
+			return (undef,'para '.($st eq 'absent' ? 'borrarla' : 'retirarla').' hacen falta su identificador ("subtype": w_... o custom_..., cnm-control list metric-defs) y su "description"')
 				if ((! defined $r->{subtype}) || (! defined $r->{description}) || ref($r->{subtype}) || ref($r->{description}));
 			return (undef,"subtype no valido '$r->{subtype}'") if ($r->{subtype} !~ /^[\w\-]{1,50}$/);
 			return (undef,'falta "description"') if (ndesc($r->{description}) eq '');
 			(my $ud = $r->{description}) =~ s/^\s+|\s+$//g;
-			return ({ kind=>'metric-def', type=>$r->{type}, subtype=>$r->{subtype}, description=>$ud, unused=>1 }, undef);
+			return ({ kind=>'metric-def', type=>$r->{type}, subtype=>$r->{subtype}, description=>$ud, unused=>1, mode=>$st }, undef);
 		}
 	}
-	return (undef,'"subtype" solo va con "state": "unused"') if (defined $r->{subtype});
+	return (undef,'"subtype" solo va con "state": "unused" o "absent"') if (defined $r->{subtype});
 	return (undef,'falta "from"') if ((! defined $r->{from}) || ref($r->{from}) || ($r->{from} eq ''));
 	return (undef,"from no valido '$r->{from}'") if ($r->{from} !~ /^[\w\-]{1,50}$/);
 	return (undef,'falta "description"') if ((! defined $r->{description}) || ref($r->{description}) || (ndesc($r->{description}) eq ''));
@@ -218,7 +219,7 @@ my ($c,$r,$cur,$ctx)=@_;
 	# A definition retired in this same state (by its description): two steps
 	foreach my $s (sort keys %{$ctx->{mdef_deleted} || {}}) {
 		my $d = $ctx->{mdef_deleted}{$s};
-		return ([], [ "la metrica propia $d->{show} se retira (unused) en este mismo estado: retirarla y cambiarla son dos pasos" ], [])
+		return ([], [ "la metrica propia $d->{show} $d->{what} en este mismo estado: eso y cambiarla son dos pasos" ], [])
 			if (($d->{type} eq $r->{type}) && ($d->{nd} eq ndesc($r->{description})));
 	}
 	return $c->_diff_xagent($r,$cur,$ctx) if ($r->{type} eq 'xagent');
@@ -322,15 +323,37 @@ my ($ctx,$t)=@_;
 # definition (onm/inc/Store.php:1294-1300; onm/mod_proxy_layout.php:311-366). It is named by its
 # type, its identifier (w_... or custom_..., cnm-control list metric-defs) and its description,
 # that must be of the same one (E1, as B5); only one's own (custom=1).
+# "state": "absent" (B7, decisions F1 to F4 of 11-dic-2026): the same, and also the definition
+# (latency: cfg_monitor; xagent: cfg_monitor_agent and its params in cfg_monitor_param), its
+# documentation (tips), its monitors (alert_type with mname = its identifier, each one as the
+# monitor of 0062: documentation and avisos with all their tables) and its own avisos
+# (monitor = its identifier: latency). The console leaves monitors, avisos and template rows
+# (REG-CNM-Deuda 4.162, 4.163). Already deleted: nothing.
 #----------------------------------------------------------------------------
 my %DEF = (latency => "SELECT monitor AS id,description,custom FROM cfg_monitor WHERE monitor=?",
 			  xagent  => "SELECT subtype AS id,description,custom FROM cfg_monitor_agent WHERE subtype=?");
 my %MET = (latency => "SELECT id_metric FROM metrics WHERE type='latency' AND name=? AND status<>3 ORDER BY id_metric",
 			  xagent  => "SELECT id_metric FROM metrics WHERE type='xagent' AND subtype=? AND status<>3 ORDER BY id_metric");
+my %WHAT = (unused=>'se retira (unused)', absent=>'se borra (absent)');
+my @NT = qw(cfg_notification2device cfg_notification2transport cfg_notification2app notifications cfg_notifications);
+
+# The avisos of the definition itself (monitor = its identifier) and what each one takes
+sub _own_avisos {
+my ($dbh,$id)=@_;
+	my $a = $dbh->selectall_arrayref("SELECT id_cfg_notification,name FROM cfg_notifications WHERE monitor=? ORDER BY id_cfg_notification", undef, $id);
+	my %n = (avisos=>[ map { { id=>$_->[0], name=>$_->[1] } } @$a ], n2d=>0, n2t=>0, n2a=>0, sent=>0);
+	if (@$a) {
+		my @i = map { $_->[0] } @$a; my $in = _in(scalar @i);
+		foreach my $t ([ 'n2d', 'cfg_notification2device' ], [ 'n2t', 'cfg_notification2transport' ], [ 'n2a', 'cfg_notification2app' ], [ 'sent', 'notifications' ]) {
+			($n{$t->[0]}) = $dbh->selectrow_array("SELECT COUNT(*) FROM $t->[1] WHERE id_cfg_notification IN ($in)", undef, @i);
+		}
+	}
+	return \%n;
+}
 
 sub _read_unused {
 my ($c,$ctx,$rs)=@_;
-	my $dbh=$ctx->{dbh}; my %cur=();
+	my $dbh=$ctx->{dbh}; my %cur=(); my %seen=();
 	foreach my $r (@$rs) {
 		my $def = $dbh->selectrow_hashref($DEF{$r->{type}}, undef, $r->{subtype});
 		my $ids = [ map { $_->[0] } @{ $dbh->selectall_arrayref($MET{$r->{type}}, undef, $r->{subtype}) } ];
@@ -338,81 +361,168 @@ my ($c,$ctx,$rs)=@_;
 		my @ti = map { $_->[0] } @$tpl;
 		my ($n2iid) = @ti ? $dbh->selectrow_array("SELECT COUNT(*) FROM prov_template_metrics2iid WHERE id_template_metric IN ("._in(scalar @ti).")", undef, @ti) : (0);
 		my %tdev = map { $_->[1]=>1 } @$tpl;
-		$cur{$c->key($r)} = { def=>$def, ids=>$ids, info=>CNMControl::MetricDelete::collect($dbh, $ids, $ctx->{rrd_dir}),
-									 tpl=>\@ti, n2iid=>$n2iid, tdev=>[ sort { $a <=> $b } keys %tdev ] };
-		$ctx->{mdef_deleted}{$r->{subtype}} = { type=>$r->{type}, nd=>ndesc($def ? $def->{description} : $r->{description}), show=>"'$r->{description}' ($r->{subtype})" };
+		my %x = (def=>$def, ids=>$ids, info=>CNMControl::MetricDelete::collect($dbh, $ids, $ctx->{rrd_dir}),
+					tpl=>\@ti, n2iid=>$n2iid, tdev=>[ sort { $a <=> $b } keys %tdev ], twice=>($seen{$r->{subtype}}++ ? 1 : 0));
+		my $show = "'".($def ? $def->{description} : $r->{description})."' ($r->{subtype})";
+		if (($r->{mode} eq 'absent') && $def) {
+			my @mons = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT monitor FROM alert_type WHERE mname=? ORDER BY monitor", undef, $r->{subtype}) };
+			$x{mons} = @mons ? CNMControl::Kind::Monitor::_delete_read($dbh, \@mons) : {};
+			$x{own} = _own_avisos($dbh, $r->{subtype});
+			($x{nparams}) = ($r->{type} eq 'xagent') ? $dbh->selectrow_array("SELECT COUNT(*) FROM cfg_monitor_param WHERE subtype=? AND type='xagent'", undef, $r->{subtype}) : (0);
+			foreach my $m (keys %{$x{mons}}) {
+				$ctx->{mon_deleted}{$m} = "'$x{mons}{$m}{row}{cause}'";
+				$ctx->{mon_by_def}{$m} = $show;
+			}
+		}
+		$cur{$c->key($r)} = \%x;
+		$ctx->{mdef_deleted}{$r->{subtype}} = { type=>$r->{type}, nd=>ndesc($def ? $def->{description} : $r->{description}), show=>$show, mode=>$r->{mode}, what=>$WHAT{$r->{mode}} };
 	}
 	return \%cur;
 }
 
 sub _diff_unused {
 my ($c,$r,$cur,$ctx)=@_;
-	my $def = $cur->{def}; my $t = $r->{type};
-	return ([], [ "no hay ninguna metrica propia $t '$r->{subtype}' (cnm-control list metric-defs)" ], []) if (! $def);
-	return ([], [ "$r->{subtype} es del producto (custom=".($def->{custom} // '')."): solo se retiran las propias" ], []) if ((! defined $def->{custom}) || ("$def->{custom}" ne '1'));
-	return ([], [ "$r->{subtype} se llama '$def->{description}', no '$r->{description}': no se retira (cnm-control list metric-defs)" ], [])
+	my $def = $cur->{def}; my $t = $r->{type}; my $mode = $r->{mode};
+	return ([], [ "$r->{subtype}: dos veces en este estado (unused y absent son dos pasos)" ], []) if ($cur->{twice});
+	if (! $def) {
+		return ([], [], []) if ($mode eq 'absent');			# already deleted: nothing
+		return ([], [ "no hay ninguna metrica propia $t '$r->{subtype}' (cnm-control list metric-defs)" ], []);
+	}
+	return ([], [ "$r->{subtype} es del producto (custom=".($def->{custom} // '')."): solo se retiran o se borran las propias" ], []) if ((! defined $def->{custom}) || ("$def->{custom}" ne '1'));
+	return ([], [ "$r->{subtype} se llama '$def->{description}', no '$r->{description}': no se ".($mode eq 'absent' ? 'borra' : 'retira')." (cnm-control list metric-defs)" ], [])
 		if (ndesc($def->{description}) ne ndesc($r->{description}));
 	my $i = $cur->{info};
 	my @bad = grep { ! CNMControl::MetricDelete::supported($_) } @{$i->{types}};
 	return ([], [ "$r->{subtype}: metricas de tipo ".join(', ', @bad).": no se saben borrar" ], []) if (@bad);
-	return ([], [], []) if ((! @{$cur->{ids}}) && (! @{$cur->{tpl}}));
+	my @mons = sort keys %{$cur->{mons} || {}};
+	# The avisos of its monitors whose monitor and id_alert_type disagree (decision A of 0062)
+	my @inc = map { my $m=$_; map { "el monitor $m: el aviso $_->{id} '$_->{name}' tiene monitor '$_->{monitor}' e id_alert_type $_->{iat}, que no coinciden: no se borra nada; corregir antes el aviso (guardarlo otra vez)" } @{$cur->{mons}{$m}{bad}} } @mons;
+	return ([], \@inc, []) if (@inc);
+	return ([], [], []) if (($mode eq 'unused') && (! @{$cur->{ids}}) && (! @{$cur->{tpl}}));
 	my %dev = map { $_=>1 } (@{$i->{devices}}, @{$cur->{tdev}});
 	my $pl = sub { my ($n,$s,$p)=@_; return "$n ".($n == 1 ? $s : $p); };
 	my $ref = "$t '$def->{description}' ($r->{subtype})";
-	return ([ { kind=>'metric-def', op=>'delete', verb=>'retira', mode=>'unused', type=>$t, id=>$r->{subtype}, description=>$def->{description}, ref=>$ref,
-				  ids=>$cur->{ids}, tpl=>$cur->{tpl}, devices=>[ sort { $a <=> $b } keys %dev ], cascade=>{ metric=>scalar(@{$cur->{ids}}) },
+	my $text = "$ref: $WHAT{$mode}: se borran ".CNMControl::MetricDelete::text($i)."; y ".$pl->(scalar(@{$cur->{tpl}}),'fila','filas')
+				  ." de plantilla de ".$pl->(scalar(@{$cur->{tdev}}),'equipo','equipos')." (".$pl->($cur->{n2iid},'instancia','instancias').")";
+	my (@mx,@av); my %nav=(n2d=>0,n2t=>0,n2a=>0,sent=>0);
+	if ($mode eq 'absent') {
+		foreach my $m (@mons) {
+			my $d = $cur->{mons}{$m};
+			push @mx, { id=>$m, iat=>$d->{row}{id_alert_type}, cause=>$d->{row}{cause}, avisos=>[ map { $_->{id} } @{$d->{avisos}} ] };
+			push @av, @{$d->{avisos}}; $nav{$_} += $d->{$_} foreach (keys %nav);
+		}
+		push @av, @{$cur->{own}{avisos}}; $nav{$_} += $cur->{own}{$_} foreach (keys %nav);
+		$text .= "; y la definicion".($t eq 'xagent' ? " (con ".$pl->($cur->{nparams},'parametro','parametros').")" : '').", su documentacion, "
+				  .$pl->(scalar @mx,'monitor','monitores').(@mx ? " (".join(', ', map { "$_->{id} '$_->{cause}'" } @mx).")" : '')." y "
+				  .$pl->(scalar @av,'aviso','avisos').(@av ? " (".join(', ', map { "$_->{id} '$_->{name}'" } @av).") con "
+				  .join(', ', $pl->($nav{n2d},'fila de dispositivo','filas de dispositivo'), $pl->($nav{n2t},'transporte','transportes'),
+								  $pl->($nav{n2a},'aplicacion','aplicaciones'), $pl->($nav{sent},'aviso enviado','avisos enviados').' (historico)') : '');
+	}
+	else { $text .= "; se conservan la definicion, sus monitores y sus avisos"; }
+	my %cas = (metric=>scalar(@{$cur->{ids}}));
+	if ($mode eq 'absent') { $cas{monitor} = scalar @mx; $cas{'alert-response'} = scalar @av; delete $cas{$_} foreach (grep { ! $cas{$_} } keys %cas); }
+	return ([ { kind=>'metric-def', op=>'delete', verb=>($mode eq 'absent' ? 'borra' : 'retira'), mode=>$mode, type=>$t, id=>$r->{subtype}, description=>$def->{description}, ref=>$ref,
+				  ids=>$cur->{ids}, tpl=>$cur->{tpl}, devices=>[ sort { $a <=> $b } keys %dev ], cascade=>\%cas,
+				  ($mode eq 'absent' ? (mons=>\@mx, own=>[ map { $_->{id} } @{$cur->{own}{avisos}} ], avisos=>[ sort { $a <=> $b } map { $_->{id} } @av ]) : ()),
 				  counts=>{ metrics=>scalar(@{$cur->{ids}}), devices=>scalar(@{$i->{devices}}), rrd=>$i->{rrd}, rrd_bytes=>$i->{bytes}, alerts=>$i->{alerts},
 							  history=>$i->{history}, avisos=>scalar(@{$i->{avisos}}), aviso_rows=>$i->{n2d}, views=>scalar(@{$i->{views}}),
-							  template=>scalar(@{$cur->{tpl}}), template_rows=>$cur->{n2iid} },
-				  text=>"$ref: se retira (unused): se borran ".CNMControl::MetricDelete::text($i)."; y ".$pl->(scalar(@{$cur->{tpl}}),'fila','filas')
-						 ." de plantilla de ".$pl->(scalar(@{$cur->{tdev}}),'equipo','equipos')." (".$pl->($cur->{n2iid},'instancia','instancias')
-						 ."); se conservan la definicion, sus monitores y sus avisos" } ], [], []);
+							  template=>scalar(@{$cur->{tpl}}), template_rows=>$cur->{n2iid},
+							  ($mode eq 'absent' ? (monitors=>scalar(@mx), avisos_deleted=>scalar(@av), params=>$cur->{nparams}+0) : ()) },
+				  text=>$text } ], [], []);
 }
 
-# The copy (B8): the rows with their ids, the RRD (in apply, compressed: E2), and to create the
-# metrics again: state.json with one metric per device and subtype, with its monitor
+# The copy (B8): the rows with their ids, the RRD (in apply, compressed: E2), and to create it
+# again: state.json with one metric per device (unused), or the definition and its metrics
+# (absent, latency only: F3; the origin of an xagent copy is not kept in its row)
 sub backup {
 my ($c,$ctx,$x)=@_;
-	my $dbh=$ctx->{dbh};
-	return (undef, "$x->{ref}: solo se copia un unused") if (($x->{mode} // '') ne 'unused');
-	my $def = $dbh->selectrow_hashref($DEF{$x->{type}}, undef, $x->{id});
-	return (undef, "$x->{ref}: la definicion ya no existe") if (! $def);
+	my $dbh=$ctx->{dbh}; my $mode = $x->{mode} // '';
+	return (undef, "$x->{ref}: no se sabe copiar") if ($mode !~ /^(unused|absent)$/);
+	my $defrow = $dbh->selectrow_hashref(($x->{type} eq 'latency' ? "SELECT * FROM cfg_monitor WHERE monitor=?" : "SELECT * FROM cfg_monitor_agent WHERE subtype=?"), undef, $x->{id});
+	return (undef, "$x->{ref}: la definicion ya no existe") if (! $defrow);
 	my $i = CNMControl::MetricDelete::collect($dbh, $x->{ids}, $ctx->{rrd_dir});
-	my $b = CNMControl::MetricDelete::backup($dbh, $i, $ctx->{rrd_dir});
-	my @sql = @{$b->{sql}};
+	my %gone = map { $_=>1 } @{$x->{avisos} || []};
+	my $b = CNMControl::MetricDelete::backup($dbh, $i, $ctx->{rrd_dir}, \%gone);
+	return (undef, "$x->{ref}: $b->{error}") if ($b->{error});
+	my $q = $dbh->quote($x->{id});
+	my (@sql,@g,@al);
+	if ($mode eq 'absent') {
+		push @sql, @{ CNMControl::Core::sql_rows($dbh, ($x->{type} eq 'latency' ? 'cfg_monitor' : 'cfg_monitor_agent'), ($x->{type} eq 'latency' ? 'monitor=?' : 'subtype=?'), $x->{id}) };
+		push @sql, @{ CNMControl::Core::sql_rows($dbh, 'cfg_monitor_param', "subtype=? AND type='xagent'", $x->{id}) } if ($x->{type} eq 'xagent');
+		push @sql, @{ CNMControl::Core::sql_rows($dbh, 'tips', 'id_ref=?', $x->{id}) };
+		foreach my $m (@{$x->{mons}}) {
+			push @sql, @{ CNMControl::Core::sql_rows($dbh, 'alert_type', 'monitor=?', $m->{id}) };
+			push @sql, @{ CNMControl::Core::sql_rows($dbh, 'tips', "id_ref=? AND tip_type='id_alert_type'", $m->{id}) };
+			push @al, @{ CNMControl::Core::sql_rows($dbh, 'alerts', 'watch=?', $m->{id}) };
+		}
+		# The aviso first and then its rows (restore order; the delete goes the other way)
+		foreach my $n (@{$x->{avisos}}) { push @sql, @{ CNMControl::Core::sql_rows($dbh, $_, 'id_cfg_notification=?', $n) } foreach (reverse @NT); }
+		push @g, { sql=>($x->{type} eq 'latency' ? "SELECT COUNT(*) FROM cfg_monitor WHERE monitor=$q" : "SELECT COUNT(*) FROM cfg_monitor_agent WHERE subtype=$q"), want=>0,
+					  msg=>"la definicion $x->{id} ya existe otra vez" };
+		if (@{$x->{mons}}) {
+			push @g, { sql=>"SELECT COUNT(*) FROM alert_type WHERE monitor IN (".join(',', map { $dbh->quote($_->{id}) } @{$x->{mons}}).") OR id_alert_type IN (".join(',', map { int($_->{iat}) } @{$x->{mons}}).")",
+						  want=>0, msg=>"algun monitor de $x->{id} ya existe (o su id_alert_type)" };
+		}
+		push @g, { sql=>"SELECT COUNT(*) FROM cfg_notifications WHERE id_cfg_notification IN (".join(',', map { int } @{$x->{avisos}}).")", want=>0, msg=>"algun aviso de $x->{id} ya existe" } if (@{$x->{avisos}});
+	}
+	else {
+		push @g, { sql=>($x->{type} eq 'latency' ? "SELECT COUNT(*) FROM cfg_monitor WHERE monitor=$q" : "SELECT COUNT(*) FROM cfg_monitor_agent WHERE subtype=$q"), want=>1,
+					  msg=>"la definicion $x->{id} ya no existe" };
+	}
+	push @sql, @{$b->{sql}};
 	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'prov_template_metrics', 'subtype=?', $x->{id}) };
 	if (@{$x->{tpl}}) { push @sql, @{ CNMControl::Core::sql_rows($dbh, 'prov_template_metrics2iid', 'id_template_metric IN ('.join(',', map { int } @{$x->{tpl}}).')') }; }
-	my $q = $dbh->quote($x->{id});
-	my @g = ({ sql=>($x->{type} eq 'latency' ? "SELECT COUNT(*) FROM cfg_monitor WHERE monitor=$q" : "SELECT COUNT(*) FROM cfg_monitor_agent WHERE subtype=$q"), want=>1,
-				  msg=>"la definicion $x->{id} ya no existe" },
-				{ sql=>"SELECT COUNT(*) FROM prov_template_metrics WHERE subtype=$q", want=>0, msg=>"$x->{id} vuelve a estar en alguna plantilla" },
-				@{$b->{guards}});
+	push @g, { sql=>"SELECT COUNT(*) FROM prov_template_metrics WHERE subtype=$q", want=>0, msg=>"$x->{id} vuelve a estar en alguna plantilla" }, @{$b->{guards}};
 	my %seen; my @res = ();
-	foreach my $m (@{$b->{manifest}}) {
-		next if ((! defined $m->{device}) || $seen{$m->{device}}++);
-		push @res, { kind=>'metric', device=>$m->{device}, subtype=>$x->{id}, ((defined $m->{watch} && $m->{watch} ne '0' && $m->{watch} ne '') ? (watch=>$m->{watch}) : ()) };
+	my $mref = $x->{id};
+	if (($mode eq 'absent') && ($x->{type} eq 'latency')) {
+		my ($names,$v) = _parse($defrow->{params});
+		my %pp = map { ($_ => $v->{$_}) } grep { ($v->{$_} ne '') && (! _secret($_)) } @$names;
+		push @res, { kind=>'metric-def', type=>'latency', from=>$defrow->{subtype}, description=>$defrow->{description}, params=>\%pp,
+						 (defined $defrow->{severity} ? (severity=>$defrow->{severity}+0) : ()), ((defined $defrow->{apptype} && $defrow->{apptype} ne '') ? (apptype=>$defrow->{apptype}) : ()) };
+		$mref = $defrow->{description};			# the identifier can change: by its description, in the same state
 	}
-	return ({ manifest=>{ kind=>'metric-def', mode=>'unused', type=>$x->{type}, subtype=>$x->{id}, description=>$def->{description}, counts=>$x->{counts},
-								devices=>$x->{devices}, metrics=>$b->{manifest} },
-				 resources=>\@res, sql=>\@sql, guards=>\@g, extra=>{ 'alertas.sql'=>[ "-- metric-def $x->{id} '$def->{description}'", @{$b->{alerts}} ] },
-				 leeme=>[ @{$b->{leeme}}, "Metricas: despues, workset de sus equipos: /opt/crawler/bin/workset -c $ctx->{cid} -i ".join(',', @{$x->{devices}}),
-							 'Metricas: state.json las crea de nuevo (otro id, RRD nuevo); para conservar el historico, db.sql y los RRD.' ],
-				 bytes_extra=>$i->{bytes} }, undef);
+	if (! (($mode eq 'absent') && ($x->{type} eq 'xagent'))) {
+		foreach my $m (@{$b->{manifest}}) {
+			next if ((! defined $m->{device}) || $seen{$m->{device}}++);
+			push @res, { kind=>'metric', device=>$m->{device}, subtype=>$mref,
+							 (($mode eq 'unused') && defined $m->{watch} && $m->{watch} ne '0' && $m->{watch} ne '' ? (watch=>$m->{watch}) : ()) };
+		}
+	}
+	my @lee = (@{$b->{leeme}}, "Metricas: despues, workset de sus equipos: /opt/crawler/bin/workset -c $ctx->{cid} -i ".join(',', @{$x->{devices}}));
+	if ($mode eq 'unused') { push @lee, 'Metricas: state.json las crea de nuevo (otro id, RRD nuevo); para conservar el historico, db.sql y los RRD.'; }
+	elsif ($x->{type} eq 'latency') { push @lee, "Metricas propias: state.json crea $x->{id} de nuevo (sus parametros secretos, vacios; el identificador puede cambiar) y sus metricas, sin historico; db.sql la devuelve exacta."; }
+	else { push @lee, "Metricas propias: $x->{id} es una copia de xagent y su fila no dice de que subtipo salio: state.json no la crea; se restaura con db.sql, exacta y con su identificador."; }
+	return ({ manifest=>{ kind=>'metric-def', mode=>$mode, type=>$x->{type}, subtype=>$x->{id}, description=>$defrow->{description}, counts=>$x->{counts},
+								devices=>$x->{devices}, metrics=>$b->{manifest}, ($mode eq 'absent' ? (monitors=>$x->{mons}, avisos=>$x->{avisos}) : ()) },
+				 resources=>\@res, sql=>\@sql, guards=>\@g, extra=>{ 'alertas.sql'=>[ "-- metric-def $x->{id} '$defrow->{description}'", @{$b->{alerts}}, @al ] },
+				 rrd_restore=>$b->{rrd_restore}, leeme=>\@lee, bytes_extra=>$i->{bytes} }, undef);
 }
 
 sub _apply_unused {
 my ($c,$ctx,$x)=@_;
-	my $dbh=$ctx->{dbh}; my $mv=[];
+	my $dbh=$ctx->{dbh}; my $mv=[]; my $abs = (($x->{mode} // '') eq 'absent');
 	my @t = localtime(); my $stamp = sprintf('%04d%02d%02d-%02d%02d%02d',$t[5]+1900,$t[4]+1,@t[3,2,1,0]);
+	my $sorted = sub { return join(',', sort { $a cmp $b } @_); };
 	eval {
 		$dbh->begin_work();
 		my $now = $dbh->selectrow_hashref($DEF{$x->{type}}." FOR UPDATE", undef, $x->{id});
 		die "$x->{ref}: ya no existe (borrada despues del plan)\n" if (! $now);
-		die "$x->{ref}: ahora se llama '$now->{description}' (cambiada despues del plan): no se retira\n" if (ndesc($now->{description}) ne ndesc($x->{description}));
+		die "$x->{ref}: ahora es del producto (custom=".($now->{custom} // '')."): no se toca\n" if (($now->{custom} // '') ne '1');
+		die "$x->{ref}: ahora se llama '$now->{description}' (cambiada despues del plan): no se ".($abs ? 'borra' : 'retira')."\n" if (ndesc($now->{description}) ne ndesc($x->{description}));
 		my @ids = map { $_->[0] } @{ $dbh->selectall_arrayref($MET{$x->{type}}." FOR UPDATE", undef, $x->{id}) };
 		die "$x->{ref}: sus metricas han cambiado despues del plan: volver a calcular el plan\n" if (join(',', @ids) ne join(',', @{$x->{ids}}));
 		my @ti = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_template_metric FROM prov_template_metrics WHERE subtype=? ORDER BY id_template_metric FOR UPDATE", undef, $x->{id}) };
 		die "$x->{ref}: sus filas de plantilla han cambiado despues del plan: volver a calcular el plan\n" if (join(',', @ti) ne join(',', @{$x->{tpl}}));
+		my (@mons,@av);
+		if ($abs) {
+			@mons = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT monitor FROM alert_type WHERE mname=? ORDER BY monitor FOR UPDATE", undef, $x->{id}) };
+			die "$x->{ref}: sus monitores han cambiado despues del plan: volver a calcular el plan\n" if ($sorted->(@mons) ne $sorted->(map { $_->{id} } @{$x->{mons}}));
+			my @w = ('monitor=?'); my @b = ($x->{id});
+			if (@mons) { push @w, 'monitor IN ('._in(scalar @mons).')', 'id_alert_type IN ('._in(scalar @mons).')'; push @b, @mons, map { $_->{iat} } @{$x->{mons}}; }
+			@av = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_cfg_notification FROM cfg_notifications WHERE ".join(' OR ', @w)." ORDER BY id_cfg_notification FOR UPDATE", undef, @b) };
+			die "$x->{ref}: sus avisos han cambiado despues del plan: volver a calcular el plan\n" if (join(',', @av) ne join(',', @{$x->{avisos}}));
+		}
 		my $i = CNMControl::MetricDelete::collect($dbh, \@ids, $ctx->{rrd_dir});
 		my $e; ($mv,$e) = CNMControl::MetricDelete::rrd_away($i, $ctx->{backup_dir}, $stamp);
 		if ($e) { $mv = []; die "$x->{ref}: RRD: $e (no se ha borrado nada)\n"; }
@@ -422,12 +532,27 @@ my ($c,$ctx,$x)=@_;
 			$dbh->do("DELETE FROM prov_template_metrics2iid WHERE id_template_metric IN ($in)", undef, @ti);
 			$dbh->do("DELETE FROM prov_template_metrics WHERE id_template_metric IN ($in)", undef, @ti);
 		}
+		if ($abs) {
+			# Its monitors (as the monitor of 0062; its metrics are already gone) and all its avisos
+			foreach my $m (@mons) {
+				$dbh->do("DELETE FROM alerts WHERE watch=?", undef, $m);
+				$dbh->do("DELETE FROM tips WHERE id_ref=? AND tip_type='id_alert_type'", undef, $m);
+				$dbh->do("DELETE FROM alert_type WHERE monitor=?", undef, $m);
+			}
+			foreach my $n (@av) { $dbh->do("DELETE FROM $_ WHERE id_cfg_notification=?", undef, $n) foreach (@NT); }
+			$dbh->do("DELETE FROM tips WHERE id_ref=?", undef, $x->{id});
+			if ($x->{type} eq 'xagent') {
+				$dbh->do("DELETE FROM cfg_monitor_param WHERE subtype=? AND type='xagent'", undef, $x->{id});
+				$dbh->do("DELETE FROM cfg_monitor_agent WHERE subtype=? AND custom=1", undef, $x->{id});
+			}
+			else { $dbh->do("DELETE FROM cfg_monitor WHERE monitor=? AND custom=1", undef, $x->{id}); }
+		}
 		$dbh->commit();
 	};
 	if ($@) { my $e=$@; chomp $e; eval { $dbh->rollback(); }; CNMControl::MetricDelete::rrd_back($mv); return [ "metricas propias (deshecho): $e" ]; }
 	my @err = map { "$x->{ref}: $_" } @{ CNMControl::MetricDelete::rrd_done($mv) };
 	my ($we,$wcmd) = CNMControl::Engine::workset($ctx, $x->{devices});
-	push @err, "$x->{ref}: retirada, pero sus equipos no han leido la configuracion ($we). Ejecutar: $wcmd" if ($we);
+	push @err, "$x->{ref}: ".($abs ? 'borrada' : 'retirada').", pero sus equipos no han leido la configuracion ($we). Ejecutar: $wcmd" if ($we);
 	return \@err;
 }
 
