@@ -246,6 +246,37 @@ Restaurar: `mysql onm < db.sql` (comprueba antes que su id y su nombre están li
 siguen su padre, sus subvistas, sus usuarios y sus métricas). `state.json` la crea de nuevo,
 con otro id, su padre y sus usuarios; sin sus métricas ni sus subvistas.
 
+## Borrar un equipo (`absent`)
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "device", "ip": "10.1.1.10", "name": "sede-01", "domain": "local", "state": "absent" } ] }
+```
+
+La IP, el nombre y el dominio tienen que ser los del equipo; uno que no existe no es un
+cambio (si su nombre es de otra IP, el plan lo avisa). Borra como la consola (`custom_pro`
+`onm/inc/Store.php` `delete_device`): sus métricas, como `absent` de métricas (con sus RRD
+copiados), su fila, sus campos de usuario, sus perfiles organizativos, su ficha, sus alertas
+abiertas y su histórico, sus filas en los avisos, su plantilla, su asistente y sus
+aplicaciones, sus tickets; y lo que la consola deja: sus alertas remotas y sus tareas (por
+su IP), sus credenciales, sus tipos de aplicación, sus alertas remotas en vistas y sus filas
+de trabajo de los crawlers (después, `workset -f`); y pide la recarga del gestor de traps.
+**No toca su histórico** (eventos, notificaciones, logs). Un equipo con filas en tablas que
+no se saben borrar (las vacías en producción: `cfg_devices2items`, `devices_ip`, `assets`…),
+con métricas que `cnm-watch` está borrando o de un tipo que no se sabe borrar, es un error.
+
+Un estado que borra un equipo **solo lleva ese borrado**: lo demás, en otro `apply`. Tope: 1
+equipo por `apply`; sus métricas cuentan para el tope de `metric` (un equipo con más de 50
+necesita `--max-delete`).
+
+Restaurar: `mysql onm < db.sql`, cuando `cnm-watch` haya quitado sus métricas (unas 50 por
+minuto; hasta entonces para con «alguna metrica sigue en metrics»); comprueba antes que su
+id, su IP y su nombre están libres. Después, `sh restaurar-rrd.sh`, `workset` del equipo y
+la recarga de traps (`LEEME.txt` da las órdenes). **`db.sql` lleva la fila del equipo entera,
+con sus credenciales** (community SNMP, WBEM): la copia es solo para root. `state.json` es su
+`export`: lo crea de nuevo, con otro id y sin histórico (SNMP v1/v2 no va: la community no se
+escribe nunca).
+
 ## Borrar métricas de un equipo (`absent`, y `exact` en las instancias)
 
 `"state": "absent"` borra la métrica de un equipo. En un subtipo con instancias hace falta

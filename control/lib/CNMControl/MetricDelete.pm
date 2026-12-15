@@ -31,10 +31,13 @@
 #	not a credential, and it is copied as it is (measured in wwcnmprd03, 14-dic-2026: 51 rows,
 #	all of them a profile). Any other row that is not the one of its device is an error before
 #	deleting anything.
+#	Deleting a device (H1 to H10 of 14-dic-2026, 20261209-cnmcontrol-0005): its metrics with this
+#	module, and its row first in the same db.sql; backup() takes the ids of the devices that the
+#	same db.sql puts back, and does not check that they exist (they do not, until it writes).
 # Set Tab=3
 #####################################################################################################
 package CNMControl::MetricDelete;
-$VERSION='0.3';
+$VERSION='0.4';
 use strict;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use IO::Compress::Gzip qw(gzip $GzipError);
@@ -109,13 +112,14 @@ my $i=shift;
 }
 
 #----------------------------------------------------------------------------
-# backup($dbh, \%info) -> { sql => [...], alerts => [...], guards => [...], manifest => [...], leeme => [...] }
+# backup($dbh, \%info, $dir, \%gone, \%restored) -> { sql => [...], alerts => [...], guards => [...], manifest => [...], leeme => [...] }
+# \%restored: the devices (id_dev) that the same db.sql inserts before these rows
 # The rows deleted, with their ids (the metrics with the values they have now: status 0); the
 # open alerts only as a record (as the monitors, decision B of 9-dic-2026); the counter of the
 # views computed again; and what db.sql checks before writing (decision C)
 #----------------------------------------------------------------------------
 sub backup {
-my ($dbh,$i,$dir,$gone)=@_;		# $gone: the avisos that the same action deletes (they are not checked to be there)
+my ($dbh,$i,$dir,$gone,$restored)=@_;		# $gone: the avisos that the same action deletes (they are not checked to be there)
 	$dir = $RRD_DIR if (! defined $dir);
 	my @ids = map { $_->{id_metric} } @{$i->{metrics}};
 	my (@sql,@al,@g,@man);
@@ -134,7 +138,7 @@ my ($dbh,$i,$dir,$gone)=@_;		# $gone: the avisos that the same action deletes (t
 	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'cfg_notification2device', $wn, @b) };
 	push @al, @{ CNMControl::Core::sql_rows($dbh, 'alerts', $w, @b) };
 	if (@{$i->{snmp_devices} || []}) {
-		my ($s,$g,$e) = _snmp_rows($dbh, [ grep { $_->{type} eq 'snmp' } @{$i->{metrics}} ]);
+		my ($s,$g,$e) = _snmp_rows($dbh, [ grep { $_->{type} eq 'snmp' } @{$i->{metrics}} ], $restored);
 		return { error=>$e } if ($e);
 		push @sql, @$s; push @g, @$g;
 		push @al, @{ CNMControl::Core::sql_rows($dbh, 'alerts', "mname='mon_snmp' AND id_device IN (".join(',', map { int } @{$i->{snmp_devices}}).")") };
@@ -175,13 +179,13 @@ my ($dbh,$i,$dir,$gone)=@_;		# $gone: the avisos that the same action deletes (t
 }
 
 #----------------------------------------------------------------------------
-# _snmp_rows($dbh, \@metrics) -> (\@sql, \@guards, $error): metric2snmp of SNMP metrics, to put
+# _snmp_rows($dbh, \@metrics, \%restored) -> (\@sql, \@guards, $error): metric2snmp of SNMP metrics, to put
 # back without writing the community (G3): with v1 or v2 it is the one of its device and db.sql
 # takes it from devices; with v3 it is the id of a profile and it is copied. A row that is
 # neither, an error: nothing is deleted
 #----------------------------------------------------------------------------
 sub _snmp_rows {
-my ($dbh,$m)=@_;
+my ($dbh,$m,$restored)=@_;
 	my (@s,@g,%dev);
 	return (\@s,\@g,undef) if (! @$m);
 	my %by = map { $_->{id_metric} => $_ } @$m;
@@ -205,7 +209,8 @@ my ($dbh,$m)=@_;
 				  ." FROM devices d WHERE d.id_dev=".int($x->{id_dev}).";";
 		$dev{$x->{id_dev}}=1;
 	}
-	my @d = sort { $a <=> $b } keys %dev;
+	# A device that the same db.sql puts back does not exist yet when the checks run
+	my @d = sort { $a <=> $b } grep { ! ($restored || {})->{$_} } keys %dev;
 	push @g, { sql=>"SELECT COUNT(*) FROM devices WHERE id_dev IN (".join(',', @d).")", want=>scalar(@d), msg=>"alguno de sus equipos ya no existe (la community se toma de el)" } if (@d);
 	return (\@s,\@g,undef);
 }

@@ -36,7 +36,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.39';
+my $VERSION     = '0.40';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -203,7 +203,13 @@ $fpth[$#fpth] -h  : Ayuda
   "name": la borra como la consola (sus filas de metricas, usuarios, alertas remotas y panel;
   las metricas y los usuarios se quedan), sus subvistas se quedan sin ese padre (el plan lo
   avisa) y se vuelven a contar las subvistas de su padre; una vista con reglas, error; tope
-  view 5. metric con "state": "absent", su
+  view 5. device con "state": "absent", su "ip", su "name" y su "domain", que tienen que
+  coincidir: lo borra como la consola (sus metricas, con sus RRD en la copia, su plantilla,
+  sus alertas e historico, sus filas en avisos, perfiles, campos y ficha) y lo que deja (sus
+  alertas remotas y tareas por su IP, credenciales, filas de trabajo), y recarga los traps;
+  no toca su historico de eventos y logs; un estado que lo borra solo lleva ese borrado; tope
+  device 1, y sus metricas cuentan para el de metric; su db.sql lleva su fila entera, con sus
+  credenciales (la copia es solo para root). metric con "state": "absent", su
   "device" y su "subtype": borra la metrica, como la consola (su fila de plantilla, inactiva);
   con instancias, las que elige su selector ({"all": true} para todas). "instances": {...,
   "exact": true} deja solo las que elige y borra las demas (un exact que no elige ninguna es

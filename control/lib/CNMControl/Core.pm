@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.52';
+$VERSION='0.53';
 use strict;
 use JSON;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
@@ -119,6 +119,15 @@ my @err=();
 		$n->{_origin}=$where;
 		push @{$by_kind{$r->{kind}}}, $n;
 		$seen{$r->{kind}}{$k} = { sig=>$sig, where=>$where, idx=>$#{$by_kind{$r->{kind}}} };
+	}
+	# A state that deletes a device has only that delete (H6 and H10 of 14-dic-2026): other
+	# resources may touch its rows without naming it (the metrics of a metric-def, a monitor, the
+	# devices of an alert-response)
+	my @dabs = grep { $_->{absent} } @{$by_kind{device} || []};
+	if (@dabs) {
+		my $n = 0; $n += scalar(@{$by_kind{$_}}) foreach (keys %by_kind);
+		push @err, 'un estado que borra un equipo ("state": "absent") solo lleva ese borrado: los otros '.($n - @dabs).' recursos, en otro apply'
+			if ($n > @dabs);
 	}
 	return (\%by_kind, \@err, \@der);
 }

@@ -95,16 +95,42 @@
 #	  applications (prov_device_app_metrics, in the foreground) and the record.
 #	The titles (c_label) that carry the old name or IP are not changed: the plan lists them.
 #	Without "from", an IP that belongs to another name is a conflict.
+#	Delete (phase 2, decisions H1 to H10 of 14-dic-2026; PROY-CNM-cnm-control-Diseno §3.17):
+#	  { "kind": "device", "ip": "10.1.1.10", "name": "sede-01", "domain": "local", "state": "absent" }
+#	H1: the IP, the name and the domain must be the ones of the device; one that does not exist
+#	is no change. H2: as 'delete_device' of the console (custom_pro onm/inc/Store.php:694-856):
+#	its metrics (CNMControl::MetricDelete, SNMP too), devices, cfg_notification2device,
+#	devices_custom_data, cfg_devices2organizational_profile, tips (its record), alerts,
+#	alerts_store, its template (prov_template_metrics and ...2iid), device2features, ticket,
+#	prov_default_metrics2device, prov_default_apps2device and cfg_app2device; and what the console
+#	leaves: cfg_remote_alerts2device (target, its IP; the console's DELETE does nothing, deuda
+#	4.159), task2device (its IP), device2credential, cfg_apptype2device, cfg_views2remote_alerts;
+#	and its rows of the work tables of the crawlers. H3: the tables that are empty in
+#	production (cfg_devices2items, cfg_monitor_analysis2device, cfg_outside_correlation_rules,
+#	prov_default_rules2device, rule_prov2device, devices_ip, asset2proxy, assets,
+#	cfg_events2alerts): a device with rows in any of them is an error. H4: the history and the
+#	data are not touched (events, notifications, qactions, capacity_store, device2log, vlogp_*,
+#	alerts_remote, alerts_read but the rows of its metrics, metric2vars). H5: limit device 1; its
+#	metrics count against the limit of metric. H6 and H10: a state that deletes a device has only
+#	that delete (CNMControl::Core::validate_state). H7: the copy (backup): db.sql with its rows
+#	and ids (the row of devices first, whole: H9, with its credentials; the copy is only for
+#	root), that checks before writing that its id, its IP and its name are free; then
+#	restaurar-rrd.sh and workset; state.json is its export (CNMControl::Export), taken before
+#	deleting. H8: the reload of trap_manager, as when an IP changes. A device with metrics that
+#	cnm-watch is deleting (status=3), or of a type MetricDelete does not know, is an error.
 #	validate, key and diff are pure; read and apply use $ctx->{dbh} and $ctx->{provision}.
 #	Design: cnm-docs, PROY-CNM-cnm-control-Diseno §3.2 and §5.
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Device;
-$VERSION='0.85';
+$VERSION='0.86';
 use strict;
 use CNMControl::Engine;
+use CNMControl::MetricDelete ();
+use CNMControl::Export ();
+use CNMControl::Instances ();
 
-my %KEYS    = map { $_=>1 } qw(kind name domain ip from type critic geodata status snmp fields org_profiles _domain_default);
+my %KEYS    = map { $_=>1 } qw(kind name domain ip from type critic geodata status snmp fields org_profiles _domain_default state);
 our $TMP_WEB = '/var/www/html/onm/tmp';	# 'our': the tests change it
 my $SEP     = '&|&';
 # What trap_manager keeps of each IP (Crawler/LogManager/SNMPTrap.pm:316-334, :519-527)
@@ -164,6 +190,16 @@ my ($c,$r)=@_;
 	foreach my $k ('name','domain','ip') { return (undef,"falta \"$k\"") if ((! defined $r->{$k}) || ($r->{$k} eq '')); }
 	my %said = (name=>'nombre', domain=>'dominio', ip=>'ip');
 	foreach my $k ('name','domain','ip') { my $e = $CHECK{$k}->($r->{$k}, $said{$k}); return (undef,$e) if ($e); }
+	# "state": "absent" (H1): the IP, the name and the domain, nothing else
+	if (exists $r->{state}) {
+		return (undef,'state: "absent" o "present"') if (ref($r->{state}) || (! defined $r->{state}) || ($r->{state} !~ /^(absent|present)$/));
+		if ($r->{state} eq 'absent') {
+			foreach my $k (sort keys %$r) {
+				return (undef,"con \"state\": \"absent\" no vale \"$k\" (solo ip, name y domain, que tienen que ser los del equipo)") if ($k !~ /^(kind|name|domain|ip|state|_origin)$/);
+			}
+			return ({ kind=>'device', name=>$r->{name}, domain=>$r->{domain}, ip=>$r->{ip}, absent=>1 }, undef);
+		}
+	}
 	my %n = ( kind=>'device', name=>$r->{name}, domain=>$r->{domain}, ip=>$r->{ip} );
 	$n{_domain_default}=1 if ($r->{_domain_default});
 	# Phase 3: "from" holds the current values of what changes. One identity change per
@@ -329,6 +365,12 @@ my ($c,$ctx,$rs)=@_;
 		my %lab=(); push @{$lab{$_->[0]}}, [ $_->[1], $_->[2] ] foreach (@{ $dbh->selectall_arrayref($q, undef, @i) });
 		$_->{labels} = \%lab foreach (values %cur);
 	}
+	# What a device that this state deletes has (H2, H3)
+	foreach my $r (grep { $_->{absent} } @$rs) {
+		my @d = @{$by_ip{$r->{ip}} || []};
+		next if ((@d != 1) || (lc("$d[0]{name}.$d[0]{domain}") ne lc("$r->{name}.$r->{domain}")));
+		$cur{$r->{ip}}{del} = _del_read($dbh, $d[0]);
+	}
 	return \%cur;
 }
 
@@ -343,6 +385,7 @@ sub diff {
 my ($c,$r,$cur,$ctx)=@_;
 my (@acc,@err,@warn);
 	$cur ||= {};
+	return _diff_absent($r,$cur,$ctx) if ($r->{absent});
 	my $fqdn = "$r->{name}.$r->{domain}";
 	push @err, "el tipo '$r->{type}' no existe (crear tipos llega en el MVP)"
 		if (defined $r->{type} && ! $ctx->{cache}{types}{$r->{type}});
@@ -551,11 +594,289 @@ my ($r,$d,$fqdn,$id,$op,$ctx,$acc,$err,$new)=@_;
 }
 
 #----------------------------------------------------------------------------
+# Delete (H1 to H10 of 14-dic-2026; PROY-CNM-cnm-control-Diseno §3.17)
+#----------------------------------------------------------------------------
+# The rows of the device that go with it, besides its metrics (MetricDelete) and its row:
+# [ table, condition, binds (id: its id_dev; ip: its IP), what it is, for the plan ]. In this
+# order in db.sql; the instances of its template go after the template, by its ids.
+my @DEL = (
+	[ 'devices_custom_data',                'id_dev=?',                       ['id'], 'campos de usuario' ],
+	[ 'cfg_devices2organizational_profile', 'id_dev=?',                       ['id'], 'perfiles organizativos' ],
+	[ 'tips',                               "id_ref=? AND tip_type='id_dev'", ['id'], 'ficha' ],
+	[ 'prov_template_metrics',              'id_dev=?',                       ['id'], 'plantilla' ],
+	[ 'device2features',                    'id_dev=?',                       ['id'], 'caracteristicas' ],
+	[ 'ticket',                             'id_dev=?',                       ['id'], 'tickets' ],
+	[ 'prov_default_metrics2device',        'id_dev=?',                       ['id'], 'asistente' ],
+	[ 'prov_default_apps2device',           'id_dev=?',                       ['id'], 'aplicaciones del asistente' ],
+	[ 'cfg_app2device',                     'id_dev=?',                       ['id'], 'aplicaciones' ],
+	# What the console leaves (H2)
+	[ 'cfg_remote_alerts2device',           'target=?',                       ['ip'], 'alertas remotas' ],
+	[ 'task2device',                        'ip=?',                           ['ip'], 'tareas' ],
+	[ 'device2credential',                  'id_dev=?',                       ['id'], 'credenciales' ],
+	[ 'cfg_apptype2device',                 'id_dev=?',                       ['id'], 'tipos de aplicacion' ],
+	[ 'cfg_views2remote_alerts',            'id_dev=?',                       ['id'], 'alertas remotas en vistas' ],
+);
+# H3: empty in production (M11, wwcnmprd03); a device with rows in any of them is an error
+my @EMPTY = (
+	[ 'cfg_devices2items',             'id_dev=?',                          ['id'] ],
+	[ 'cfg_monitor_analysis2device',   'id_dev=?',                          ['id'] ],
+	[ 'cfg_outside_correlation_rules', '(id_dev=? OR id_dev_correlated=?)', ['id','id'] ],
+	[ 'prov_default_rules2device',     'id_dev=?',                          ['id'] ],
+	[ 'rule_prov2device',              'id_dev=?',                          ['id'] ],
+	[ 'devices_ip',                    'id_dev=?',                          ['id'] ],
+	[ 'asset2proxy',                   'id_dev=?',                          ['id'] ],
+	[ 'assets',                        'id_dev=?',                          ['id'] ],
+	[ 'cfg_events2alerts',             'id_dev=?',                          ['id'] ],
+);
+# The rows of the device in the work tables of the crawlers: deleted after the commit
+my @WORKT = qw(cnm.work_snmp cnm.work_latency cnm.work_xagent);
+# The rows by device and metric name that are not of its metrics (MetricDelete takes those)
+my %BYNAME = (alerts=>'alertas abiertas', alerts_store=>'alertas del historico', cfg_notification2device=>'filas en avisos');
+
+sub _binds { my ($t,$d)=@_; return map { ($_ eq 'ip') ? $d->{ip} : $d->{id_dev} } @$t; }
+
+# _not_metrics($d, \@names) -> ($condition, @binds): the rows of the device that are not of
+# those metric names (the device itself, mname '', or metrics that no longer exist)
+sub _not_metrics {
+my ($d,$names)=@_;
+	return ('id_device=?', $d->{id_dev}) if (! @$names);
+	return ('id_device=? AND mname NOT IN ('.join(',', ('?') x @$names).')', $d->{id_dev}, @$names);
+}
+
+# The names whose rows MetricDelete takes: its metrics, and mon_snmp in alerts when one is SNMP
+sub _names {
+my ($m,$tb)=@_;
+	my @n = map { $_->{name} } @$m;
+	push @n, 'mon_snmp' if (($tb eq 'alerts') && grep { $_->{type} eq 'snmp' } @$m);
+	return \@n;
+}
+
+#----------------------------------------------------------------------------
+# _del_read($dbh, $device) -> what deleting it takes (counts), and what stops it (H3)
+#----------------------------------------------------------------------------
+sub _del_read {
+my ($dbh,$d)=@_;
+	my $id = $d->{id_dev};
+	my $m = $dbh->selectall_arrayref("SELECT id_metric,name,type,status FROM metrics WHERE id_dev=? ORDER BY id_metric", { Slice=>{} }, $id);
+	my %x = (metrics=>$m, rows=>{}, empty=>{});
+	foreach my $t (@DEL) { ($x{rows}{$t->[0]}) = $dbh->selectrow_array("SELECT COUNT(*) FROM $t->[0] WHERE $t->[1]", undef, _binds($t->[2],$d)); }
+	my @tid = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_template_metric FROM prov_template_metrics WHERE id_dev=? ORDER BY id_template_metric", undef, $id) };
+	($x{rows}{prov_template_metrics2iid}) = @tid ? $dbh->selectrow_array("SELECT COUNT(*) FROM prov_template_metrics2iid WHERE id_template_metric IN (".join(',', map { int } @tid).")") : (0);
+	foreach my $tb (sort keys %BYNAME) {
+		my ($w,@b) = _not_metrics($d, _names($m,$tb));
+		($x{rows}{$tb}) = $dbh->selectrow_array("SELECT COUNT(*) FROM $tb WHERE $w", undef, @b);
+	}
+	foreach my $t (@EMPTY) {
+		my ($n) = $dbh->selectrow_array("SELECT COUNT(*) FROM $t->[0] WHERE $t->[1]", undef, _binds($t->[2],$d));
+		$x{empty}{$t->[0]} = $n if ($n);
+	}
+	# task2device goes by its IP (H2): a row of the device with another IP is not known
+	($x{task_other}) = $dbh->selectrow_array("SELECT COUNT(*) FROM task2device WHERE id_dev=? AND ip<>?", undef, $id, $d->{ip});
+	return \%x;
+}
+
+#----------------------------------------------------------------------------
+# _diff_absent: the device, if the IP, the name and the domain are its own (H1)
+#----------------------------------------------------------------------------
+sub _diff_absent {
+my ($r,$cur,$ctx)=@_;
+	my $fqdn = "$r->{name}.$r->{domain}";
+	my @d = @{$cur->{by_ip} || []};
+	if (! @d) {
+		my @o = @{$cur->{by_name} || []};
+		return ([], [], [ "no hay ningun equipo con la IP $r->{ip}, y $fqdn es de la IP $o[0]{ip} (id_dev=$o[0]{id_dev}): no se borra nada (la IP, el nombre y el dominio tienen que ser los del equipo)" ]) if (@o);
+		return ([], [], []);		# no device: already deleted
+	}
+	return ([], [ scalar(@d)." dispositivos con la IP $r->{ip}" ], []) if (@d > 1);
+	my $d = $d[0];
+	if (lc("$d->{name}.$d->{domain}") ne lc($fqdn)) {
+		return ([], [ "la IP $r->{ip} es de $d->{name}.$d->{domain} (id_dev=$d->{id_dev}), no de $fqdn: no se borra (la IP, el nombre y el dominio tienen que ser los del equipo)" ], []);
+	}
+	my $x = $cur->{del};
+	my @m = @{$x->{metrics}};
+	my @err;
+	my @s3 = grep { "$_->{status}" eq '3' } @m;
+	push @err, scalar(@s3)." metricas suyas las esta borrando cnm-watch (status=3): esperar unos minutos y volver a calcular el plan" if (@s3);
+	my %bad=(); $bad{$_->{type}}++ foreach (grep { ! CNMControl::MetricDelete::supported($_->{type}) } @m);
+	push @err, "tiene metricas de tipo ".join(', ', map { "$_ ($bad{$_})" } sort keys %bad).", que no se saben borrar" if (%bad);
+	push @err, "tiene filas en ".join(', ', map { "$_ ($x->{empty}{$_})" } sort keys %{$x->{empty}}).": no se saben borrar" if (%{$x->{empty}});
+	push @err, "tiene $x->{task_other} filas en task2device con otra IP: no se sabe cual vale" if ($x->{task_other});
+	return ([], \@err, []) if (@err);
+	my @ids = map { $_->{id_metric} } @m;
+	my $i = CNMControl::MetricDelete::collect($ctx->{dbh}, \@ids, $ctx->{rrd_dir});
+	my %said = ((map { $_->[0] => $_->[3] } @DEL), %BYNAME, prov_template_metrics2iid=>'instancias de la plantilla');
+	my @rows = map { "$said{$_} $x->{rows}{$_}" } grep { $x->{rows}{$_} } ((map { $_->[0] } @DEL), 'prov_template_metrics2iid', sort keys %BYNAME);
+	my $text = "$d->{name}.$d->{domain} $d->{ip} (id_dev=$d->{id_dev}): se borra, con ".(@ids ? CNMControl::MetricDelete::text($i) : 'ninguna metrica')
+				 .(@rows ? "; y sus filas de ".join(', ', @rows) : '')
+				 ." (se queda su historico de eventos, notificaciones y logs) (+ recarga de traps)";
+	return ([ { kind=>'device', op=>'delete', verb=>'borra', ref=>$r->{ip}, aref=>"$d->{name}.$d->{domain} $d->{ip}",
+				  id_dev=>$d->{id_dev}+0, ip=>$d->{ip}, name=>$d->{name}, domain=>$d->{domain}, ids=>[ sort { $a <=> $b } @ids ], count=>1,
+				  (@ids ? (cascade=>{ metric=>scalar(@ids) }) : ()),
+				  counts=>{ metrics=>scalar(@ids), rrd=>$i->{rrd}, rrd_bytes=>$i->{bytes}, rows=>{ %{$x->{rows}} } }, text=>$text } ], [], []);
+}
+
+#----------------------------------------------------------------------------
+# backup($ctx, $action) -> ({ manifest, resources, sql, guards, extra, rrd_restore, leeme }, $error)
+# db.sql: the row of devices first and whole (H9: with its credentials; the copy is only for
+# root), its other rows, and then its metrics (their rows of metric2snmp take the community
+# from the device); it checks before writing that its id, its IP and its name are free and
+# that the avisos, views and organizational profiles it names still exist. state.json: its
+# export (H7). alertas.sql: its open alerts, only as a record.
+#----------------------------------------------------------------------------
+sub backup {
+my ($c,$ctx,$x)=@_;
+	my $dbh=$ctx->{dbh}; my $id = int($x->{id_dev});
+	my $d = { id_dev=>$id, ip=>$x->{ip} };
+	my $i = CNMControl::MetricDelete::collect($dbh, $x->{ids}, $ctx->{rrd_dir});
+	my $b = CNMControl::MetricDelete::backup($dbh, $i, $ctx->{rrd_dir}, undef, { $id=>1 });
+	return (undef, "$x->{aref}: $b->{error}") if ($b->{error});
+	my $m = $i->{metrics};
+	my (@sql,@g,@al);
+	push @sql, @{ CNMControl::Core::sql_rows($dbh, 'devices', 'id_dev=?', $id) };
+	return (undef, "$x->{aref}: no se puede leer su fila de devices") if (! @sql);
+	foreach my $t (@DEL) {
+		push @sql, @{ CNMControl::Core::sql_rows($dbh, $t->[0], $t->[1], _binds($t->[2],$d)) };
+		next if ($t->[0] ne 'prov_template_metrics');
+		my @tid = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_template_metric FROM prov_template_metrics WHERE id_dev=? ORDER BY id_template_metric", undef, $id) };
+		push @sql, @{ CNMControl::Core::sql_rows($dbh, 'prov_template_metrics2iid', "id_template_metric IN (".join(',', map { int } @tid).")") } if (@tid);
+	}
+	foreach my $tb (qw(alerts_store cfg_notification2device)) { my ($w,@bb) = _not_metrics($d, _names($m,$tb)); push @sql, @{ CNMControl::Core::sql_rows($dbh, $tb, $w, @bb) }; }
+	{ my ($w,@bb) = _not_metrics($d, _names($m,'alerts')); push @al, @{ CNMControl::Core::sql_rows($dbh, 'alerts', $w, @bb) }; }
+	push @sql, @{$b->{sql}};
+	push @g, { sql=>"SELECT COUNT(*) FROM devices WHERE id_dev=$id", want=>0, msg=>"el id_dev $id ya lo tiene otro equipo" };
+	push @g, { sql=>"SELECT COUNT(*) FROM devices WHERE ip=".$dbh->quote($x->{ip}), want=>0, msg=>"la IP $x->{ip} ya la tiene otro equipo" };
+	push @g, { sql=>"SELECT COUNT(*) FROM devices WHERE LOWER(CONCAT(name,'.',domain))=".$dbh->quote(lc("$x->{name}.$x->{domain}")), want=>0,
+				  msg=>"el nombre $x->{name}.$x->{domain} ya lo tiene otro equipo" };
+	# What its rows name, besides its metrics (MetricDelete checks theirs)
+	my ($w,@bb) = _not_metrics($d, _names($m,'cfg_notification2device'));
+	my @link = ( [ 'cfg_notifications', 'id_cfg_notification', "SELECT DISTINCT id_cfg_notification FROM cfg_notification2device WHERE $w ORDER BY 1", \@bb, 'alguno de sus avisos ya no existe' ],
+					 [ 'cfg_views', 'id_cfg_view', "SELECT DISTINCT id_cfg_view FROM cfg_views2remote_alerts WHERE id_dev=? ORDER BY 1", [ $id ], 'alguna de sus vistas ya no existe' ],
+					 [ 'cfg_organizational_profile', 'id_cfg_op', "SELECT DISTINCT id_cfg_op FROM cfg_devices2organizational_profile WHERE id_dev=? ORDER BY 1", [ $id ], 'alguno de sus perfiles organizativos ya no existe' ] );
+	foreach my $l (@link) {
+		my @v = map { $_->[0] } @{ $dbh->selectall_arrayref($l->[2], undef, @{$l->[3]}) };
+		push @g, { sql=>"SELECT COUNT(*) FROM $l->[0] WHERE $l->[1] IN (".join(',', map { int } @v).")", want=>scalar(@v), msg=>$l->[4] } if (@v);
+	}
+	push @g, @{$b->{guards}};
+	# state.json: its export, taken now (H7)
+	my @res=(); my @lee=();
+	my ($res,$ew,$ee) = ($ctx->{export} || \&_export)->($ctx, $x->{ip});
+	if ($ee) { push @lee, "Equipo: no hay state.json para crearlo de nuevo ($ee); se restaura con db.sql."; }
+	else {
+		push @res, @$res;
+		push @lee, 'Equipo: state.json es su export (cnm-control export --device): lo crea de nuevo, con otro id y sin historico, con su tipo, critic, estado, campos,'
+					 .' perfiles organizativos y las metricas activas de su plantilla.';
+		push @lee, map { "Equipo, state.json: $_" } @$ew;
+	}
+	my $n = scalar(@$m);
+	unshift @lee, "Equipo $x->{aref} (id_dev $id): db.sql lo devuelve con su id y su fila entera, con sus credenciales (community SNMP, WBEM):"
+					  .' por eso la copia es solo para root; no la saques de aqui.',
+					  ($n ? ("Equipo: db.sql para hasta que cnm-watch haya quitado sus $n metricas de metrics (unas 50 por minuto): 'alguna metrica sigue en metrics'.") : ()),
+					  "Equipo: despues de db.sql".(@{$b->{rrd_restore} || []} ? ' y restaurar-rrd.sh' : '').", workset del equipo: /opt/crawler/bin/workset -c $ctx->{cid} -i $id;"
+					  ." y la recarga del gestor de traps: echo 1 >> $TMP_WEB/$RELOAD",
+					  'Equipo: su historico (eventos, notificaciones, logs, alertas leidas) no se borro.';
+	return ({ manifest=>{ kind=>'device', ip=>$x->{ip}, name=>$x->{name}, domain=>$x->{domain}, id_dev=>$id, counts=>$x->{counts}, metrics=>$b->{manifest} },
+				 resources=>\@res, sql=>\@sql, guards=>\@g, extra=>{ 'alertas.sql'=>[ "-- device $x->{aref}", @al, @{$b->{alerts}} ] },
+				 rrd_restore=>$b->{rrd_restore}, leeme=>[ @lee, @{$b->{leeme}} ], bytes_extra=>$i->{bytes} }, undef);
+}
+
+# _export($ctx, $ip) -> (\@resources, \@warnings, $error): cnm-control export --device
+sub _export {
+my ($ctx,$ip)=@_;
+	my ($snap,$e) = CNMControl::Export::snapshot($ctx, $ip);
+	return (undef, undef, $e) if ($e);
+	my ($rules,$re) = CNMControl::Instances::rules();
+	return (undef, undef, "reglas de identidad de instancias: $re") if ($re);
+	my ($res,$w) = CNMControl::Export::build($snap, $rules, 0);
+	return ($res, $w, undef);
+}
+
+#----------------------------------------------------------------------------
+# _apply_delete($ctx, $action) -> ($done, \@errors): one transaction; the device, its metrics
+# and its tables H3 as in the plan. Its RRD are put aside before writing and deleted after the
+# commit (CNMControl::MetricDelete)
+#----------------------------------------------------------------------------
+sub _apply_delete {
+my ($ctx,$x)=@_;
+	my $dbh=$ctx->{dbh}; my $mv=[]; my $id=$x->{id_dev};
+	my @t = localtime(); my $stamp = sprintf('%04d%02d%02d-%02d%02d%02d',$t[5]+1900,$t[4]+1,@t[3,2,1,0]);
+	eval {
+		$dbh->begin_work();
+		my $d = $dbh->selectrow_hashref("SELECT id_dev,name,domain,ip FROM devices WHERE id_dev=? FOR UPDATE", undef, $id);
+		die "$x->{aref}: ya no existe\n" if (! $d);
+		die "$x->{aref}: ahora es $d->{name}.$d->{domain} $d->{ip}; ha cambiado desde el plan\n" if (($d->{ip} ne $x->{ip}) || ($d->{name} ne $x->{name}) || ($d->{domain} ne $x->{domain}));
+		my $now = $dbh->selectall_arrayref("SELECT id_metric,status FROM metrics WHERE id_dev=? ORDER BY id_metric FOR UPDATE", undef, $id);
+		die "$x->{aref}: sus metricas han cambiado despues del plan: volver a calcular el plan\n"
+			if ((join(',', map { $_->[0] } @$now) ne join(',', @{$x->{ids}})) || grep { "$_->[1]" eq '3' } @$now);
+		foreach my $t (@EMPTY) {
+			my ($n) = $dbh->selectrow_array("SELECT COUNT(*) FROM $t->[0] WHERE $t->[1]", undef, _binds($t->[2],$d));
+			die "$x->{aref}: ahora tiene filas en $t->[0]: no se sabe borrar\n" if ($n);
+		}
+		my @tid = map { $_->[0] } @{ $dbh->selectall_arrayref("SELECT id_template_metric FROM prov_template_metrics WHERE id_dev=? ORDER BY id_template_metric FOR UPDATE", undef, $id) };
+		my $i = CNMControl::MetricDelete::collect($dbh, $x->{ids}, $ctx->{rrd_dir});
+		my $e; ($mv,$e) = CNMControl::MetricDelete::rrd_away($i, $ctx->{backup_dir}, $stamp);
+		if ($e) { $mv = []; die "$x->{aref}: RRD: $e (no se ha borrado nada)\n"; }
+		CNMControl::MetricDelete::delete_rows($ctx, $i);
+		# 'delete_device' of the console (onm/inc/Store.php:694-856), and what it leaves (H2)
+		$dbh->do("DELETE FROM prov_template_metrics2iid WHERE id_template_metric IN (".join(',', map { int } @tid).")") if (@tid);
+		$dbh->do("DELETE FROM $_->[0] WHERE $_->[1]", undef, _binds($_->[2],$d)) foreach (@DEL);
+		$dbh->do("DELETE FROM $_ WHERE id_device=?", undef, $id) foreach (sort keys %BYNAME);
+		$dbh->do("DELETE FROM devices WHERE id_dev=?", undef, $id);
+		$dbh->commit();
+	};
+	if ($@) { my $e=$@; chomp $e; eval { $dbh->rollback(); }; CNMControl::MetricDelete::rrd_back($mv); return (0, [ "borrar (deshecho, no se ha borrado nada): $e" ]); }
+	return (1, [ map { "$x->{aref}: $_" } @{ CNMControl::MetricDelete::rrd_done($mv) } ]);
+}
+
+#----------------------------------------------------------------------------
+# _after_delete($ctx, $action) -> errors: its rows of the work tables (after the commit: if
+# the transaction is undone, the crawlers keep their work), the files of the crawlers
+# (workset -f) and the reload of trap_manager (H8)
+#----------------------------------------------------------------------------
+sub _after_delete {
+my ($ctx,$x)=@_;
+	my @e=();
+	eval { $ctx->{dbh}->do("DELETE FROM $_ WHERE id_dev=?", undef, $x->{id_dev}) foreach (@WORKT); };
+	if ($@) {
+		my $we=$@; chomp $we;
+		push @e, "$x->{aref}: borrado, pero quedan sus filas en las tablas de trabajo de los crawlers ($we). Ejecutar: mysql -e \""
+					.join(' ', map { "DELETE FROM $_ WHERE id_dev=$x->{id_dev};" } @WORKT)."\" y /opt/crawler/bin/workset -c $ctx->{cid} -f";
+		return @e;
+	}
+	my ($ce,$cmd) = CNMControl::Engine::consolidate($ctx);
+	push @e, "$x->{aref}: borrado, pero los crawlers no han vuelto a leer su trabajo ($ce). Ejecutar: $cmd" if ($ce);
+	my $te = _reload_traps();
+	push @e, "$x->{aref}: borrado, pero no se ha pedido la recarga del gestor de traps ($te). Ejecutar: echo 1 >> $TMP_WEB/$RELOAD" if ($te);
+	return @e;
+}
+
+# trap_manager: the reload is asked as the console does (append '1' to the file) -> '' or error
+sub _reload_traps {
+	my $f = "$TMP_WEB/$RELOAD";
+	my $ok = open(my $fh,'>>',$f);
+	$ok = ((print $fh '1') && close($fh)) ? 1 : 0 if ($ok);
+	return $ok ? '' : "$f: $!";
+}
+
+#----------------------------------------------------------------------------
 # apply: one file for all the creations and a single call to the engine.
 # The file is written under a temporary name and renamed when complete (style guide §2.6).
 #----------------------------------------------------------------------------
 sub apply {
 my ($c,$ctx,$acc)=@_;
+	# Deleting first (a state that deletes a device has only that, H10)
+	my @del = grep { $_->{op} eq 'delete' } @$acc;
+	if (@del) {
+		my @err=();
+		foreach my $x (@del) {
+			my ($done,$e) = _apply_delete($ctx,$x);
+			push @err, @$e;
+			last if (! $done);
+			push @err, _after_delete($ctx,$x);
+		}
+		return \@err if (@err);
+		$acc = [ grep { $_->{op} ne 'delete' } @$acc ];
+		return [] if (! @$acc);
+	}
 	my @create = grep { $_->{op} eq 'create' } @$acc;
 	my @update = grep { $_->{op} =~ /^(update|rename|ip)$/ } @$acc;
 	my $err = @create ? _apply_create($ctx,\@create) : [];
@@ -697,10 +1018,8 @@ my ($ctx,$acc)=@_;
 
 	# trap_manager: the reload is asked as the console does (append '1' to the file)
 	if (grep { $_->{traps} } @$acc) {
-		my $f = "$TMP_WEB/$RELOAD";
-		my $ok = open(my $fh,'>>',$f);
-		$ok = ((print $fh '1') && close($fh)) ? 1 : 0 if ($ok);
-		push @err, "dispositivos modificados, pero no se ha pedido la recarga del gestor de traps ($f: $!). Ejecutar: echo 1 >> $f" if (! $ok);
+		my $te = _reload_traps();
+		push @err, "dispositivos modificados, pero no se ha pedido la recarga del gestor de traps ($te). Ejecutar: echo 1 >> $TMP_WEB/$RELOAD" if ($te);
 	}
 
 	# Assistant and applications of the devices whose name, domain or IP changed, in the

@@ -15,14 +15,17 @@
 #	The device is prepared as prov_do_set_device_metric does (:822-835, :879-882, :900-918):
 #	full name, and the SNMPv3 profile when version is 3. The community does not go on a
 #	command line (get_iid, which the console uses, takes it with -c).
+#	consolidate: only the files of the crawlers, from what the work tables have now, as
+#	workset -f (crawler/bin/workset:114-116); for a device that no longer exists, whose rows
+#	of the work tables are already deleted (20261209-cnmcontrol-0005).
 #-------------------------------------------------------------------------------------------
 package CNMControl::Engine;
 use strict;
 use Exporter;
 use vars qw(@ISA @EXPORT_OK $VERSION);
 @ISA = qw(Exporter);
-@EXPORT_OK = qw(workset discover);
-$VERSION='0.20';
+@EXPORT_OK = qw(workset consolidate discover);
+$VERSION='0.21';
 
 #----------------------------------------------------------------------------
 # workset($ctx, \@id_dev) -> '' or (error, command to finish it by hand)
@@ -49,6 +52,19 @@ my ($ctx,$ids)=@_;
 	return '' if (! $e);
 	chomp $e;
 	return ($e, "/opt/crawler/bin/workset -c $ctx->{cid} -i ".join(',',@$ids));
+}
+
+#----------------------------------------------------------------------------
+# consolidate($ctx) -> '' or (error, command to finish it by hand)
+#----------------------------------------------------------------------------
+sub consolidate {
+my ($ctx)=@_;
+	my $st = eval { $ctx->{provision}->()->istore() };
+	my $e = $st ? '' : 'sin acceso al motor';
+	if ($st) { eval { $st->consolidate_work_tables($ctx->{dbh}); }; $e = $@ if ($@); }
+	return '' if (! $e);
+	chomp $e;
+	return ($e, "/opt/crawler/bin/workset -c $ctx->{cid} -f");
 }
 
 #----------------------------------------------------------------------------
