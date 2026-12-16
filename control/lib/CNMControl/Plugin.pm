@@ -1,0 +1,485 @@
+#####################################################################################################
+# Fichero: CNMControl/Plugin.pm
+# Description:
+#	The plugins of /opt/cnm-sp from a short descriptor (PROY-CNM-Metricas-Nuevas-Plan, N1; it
+#	replaces designer/gconf-proxy and, later, designer/gconf). Version 1: xagent metrics (a script,
+#	its parameters, its metrics with their parameter values, their monitors and their tips).
+#
+#	A plugin is <dir>/update/db/Init/<table>/*.php: each file defines rows of the array whose name
+#	is the table in capitals (update/db/db-manage.php:338-346); <dir>/install calls db-manage.php
+#	-p <dir>, which also loads <dir>/xagent/base/* into cfg_monitor_agent_script.
+#
+#	import: the descriptor from the files of a plugin (what is published, not the designer
+#	modules, that differ: PROY §3.1). build: the files from the descriptor. diff: the rows that
+#	build gives against the published ones, table by table, as sets (the text and the order of the
+#	files do not count; values as strings, as they go to the database). A descriptor that gives
+#	the same rows is the source of the plugin.
+#
+#	Descriptor (<dir>/<module>.json):
+#	  { "version": 1, "plugin": "tcp-check", "module": "linux_metric_tcp_check",
+#	    "script": { "name": "...pl", "timeout": 30, "tip": "...",
+#	                "params": [ { "prefix": "-n", "descr": "IP", "type": "ip" }, ... ] },
+#	    "defaults": { <field of a metric>: value, ... },
+#	    "metrics": [ { "subtype": "xagt_004010", "description": "...", "values": { "-p": "80" },
+#	                   "tip": "...", "monitors": [ { "monitor": "s_...", "cause": "...",
+#	                   "expr": "v1>1", "severity": "2", "tip": "..." } ] } ] }
+#	What a metric does not say comes from "defaults", and then from %MDEF; what is derived
+#	(params, nparams, iptab, myrange, script, proxy_type...) is computed, and only a value that
+#	differs is written. A metric without "subtype" takes xagt_<md5(plugin/key)[0..5]>, with "key";
+#	a monitor without "monitor", s_<subtype>-<md5(subtype/cause)[0..7]>; a parameter without
+#	"hparam", md5(script.position)[0..7], as gconf-proxy.
+# Set Tab=3
+#####################################################################################################
+package CNMControl::Plugin;
+use strict;
+use warnings;
+use JSON;
+use JSON::PP ();
+use Digest::MD5 qw(md5_hex);
+use File::Temp qw(tempdir);
+use File::Path qw(make_path);
+use vars qw($VERSION $PHP);
+$VERSION = '0.1';
+$PHP = 'php';
+
+# The tables of a plugin of xagent metrics, and the file of each one, as gconf-proxy names them
+my %FILE = (
+	cfg_monitor_agent_script => 'Init-script',
+	cfg_script_param         => 'Init-script-param',
+	cfg_monitor_agent        => 'Init-metric',
+	cfg_monitor_param        => 'Init-metric-param',
+	alert_type               => 'Init-monitor',
+);
+# tips: three files, by tip_type
+my %TIPFILE = ( script => 'Init-script-tips', agent => 'Init-metric-tips', id_alert_type => 'Init-monitor-tips' );
+my @TABLES = (sort(keys %FILE), 'tips');
+# Tables that version 1 does not know: a plugin with them is not imported
+my @UNKNOWN = qw(cfg_monitor_apps cfg_app_param attr2db cfg_monitor_snmp cfg_remote_alerts cfg_monitor);
+
+# The fields of each row, in the order they are written
+my @SFIELDS = qw(script exec_mode timeout out_files description proxy_type cfg custom proxy_user proxy_pwd);
+my @MFIELDS = qw(subtype class description apptype itil_type tag esp iptab items vlabel mode mtype top_value module
+					  nparams params params_descr script severity cfg custom get_iid proxy proxy_type info lapse include myrange);
+my @AFIELDS = qw(monitor cause hide expr params severity mname type subtype wsize class);
+# What a metric has if neither it nor "defaults" say it (as the published plugins)
+my %MDEF = ( class=>'proxy-linux', apptype=>'', itil_type=>'1', tag=>'001', esp=>'o1', items=>'', vlabel=>'', mode=>'GAUGE',
+				 mtype=>'STD_AREA', top_value=>'1', module=>'mod_xagent_get', params_descr=>'', severity=>'1', cfg=>'1', custom=>'0',
+				 get_iid=>'0', proxy=>'1', info=>'', lapse=>'300', include=>'0' );
+# Fields of a metric that are derived and are only written when they differ
+my %DERIVED = map { $_=>1 } qw(subtype script nparams params iptab myrange proxy_type);
+my %SDEF = ( exec_mode=>'1', timeout=>'30', description=>'', cfg=>'0', custom=>'0' );
+my %ADEF = ( hide=>'0', params=>'', severity=>'1', type=>'xagent', wsize=>'0' );
+my %PTYPE = ( normal=>'0', secret=>'1', ip=>'2' );
+my %PTYPE_NAME = reverse %PTYPE;
+# The keys a descriptor can have (an unknown one is an error: it is a mistyped name)
+my %DKEYS = map { $_=>1 } qw(version plugin module script defaults metrics);
+my %SKEYS = map { $_=>1 } (@SFIELDS, qw(name tip params));
+my %PKEYS = map { $_=>1 } qw(prefix descr type value default hparam);
+my %MKEYS = map { $_=>1 } (@MFIELDS, qw(key range values disabled omit tip monitors));
+my %AKEYS = map { $_=>1 } (@AFIELDS, qw(tip));
+
+sub _s { my $v=shift; return defined($v) ? "$v" : ''; }
+
+#----------------------------------------------------------------------------
+# read_plugin($dir) -> ({ table => [ rows ] }, $error): the rows of the plugin, as db-manage
+# reads them (php: each directory of Init/ and the array of its name in capitals)
+#----------------------------------------------------------------------------
+sub read_plugin {
+my ($dir)=@_;
+	return (undef, "$dir/update/db/Init: no existe") if (! -d "$dir/update/db/Init");
+	my $code = <<'PHPCODE';
+$dir = $argv[1]; $out = array();
+foreach (glob("$dir/update/db/Init/*", GLOB_ONLYDIR) as $t) {
+	$table = basename($t);
+	$rows = (function ($files, $var) { foreach ($files as $f) { include $f; } return isset($$var) ? $$var : array(); })(glob("$t/*.php"), strtoupper($table));
+	$out[$table] = $rows;
+}
+$j = json_encode($out);
+if ($j === false) { fwrite(STDERR, json_last_error_msg()."\n"); exit(3); }
+echo $j;
+PHPCODE
+	my $tmp = tempdir(CLEANUP=>1);
+	open(my $fh, '>', "$tmp/read.php") or return (undef, "$tmp/read.php: $!");
+	print $fh "<?php\n$code\n"; close($fh);
+	# stderr of php, to a file: it goes in the error
+	open(my $old, '>&', \*STDERR); open(STDERR, '>', "$tmp/err") or return (undef, "$tmp/err: $!");
+	my $ok = open(my $ph, '-|', $PHP, '-d', 'error_reporting=E_ALL', '-d', 'display_errors=stderr', "$tmp/read.php", $dir);
+	my $json = ''; if ($ok) { local $/; $json = <$ph>; close($ph); }
+	open(STDERR, '>&', $old);
+	return (undef, "$PHP: $!") if (! $ok);
+	my $err = ''; if (open(my $eh,'<',"$tmp/err")) { local $/; $err = <$eh> // ''; close($eh); }
+	$err =~ s/\s+$//; $err =~ s/\s*\n\s*/; /g;
+	return (undef, "sus ficheros tienen texto que no es UTF-8 (Latin-1?): la version 1 solo los lee en UTF-8") if (($? >> 8) == 3);
+	return (undef, "$PHP no ha podido leer los ficheros de $dir (rc=".($? >> 8).($err ne '' ? ": $err" : '').")") if ($?);
+	my $r = eval { JSON->new->utf8->decode($json) };
+	return (undef, "$PHP: salida no valida ($@)") if (! $r);
+	# Values as they go to the database: strings
+	foreach my $t (keys %$r) {
+		$r->{$t} = [ map { my $x=$_; +{ map { ($_ => _s($x->{$_})) } keys %$x } } @{ ref($r->{$t}) eq 'ARRAY' ? $r->{$t} : [ values %{$r->{$t}} ] } ];
+	}
+	return ($r, undef);
+}
+
+#----------------------------------------------------------------------------
+# validate($d) -> \@errors
+#----------------------------------------------------------------------------
+sub validate {
+my ($d)=@_;
+	my @e=();
+	return [ 'el descriptor no es un objeto JSON' ] if (ref($d) ne 'HASH');
+	push @e, "clave desconocida \"$_\"" foreach (grep { ! $DKEYS{$_} } sort keys %$d);
+	push @e, '"version": 1' if (_s($d->{version}) ne '1');
+	push @e, '"plugin": falta, o no es un nombre de directorio' if (_s($d->{plugin}) !~ /^[\w][\w.\-]*$/);
+	push @e, '"module": falta, o no es un nombre' if (_s($d->{module}) !~ /^\w+$/);
+	my $s = $d->{script};
+	if (ref($s) ne 'HASH') { push @e, '"script": falta'; return \@e; }
+	push @e, "script: clave desconocida \"$_\"" foreach (grep { ! $SKEYS{$_} } sort keys %$s);
+	push @e, 'script: "name" falta, o no es un nombre de fichero' if (_s($s->{name}) !~ /^[\w][\w.\-]*$/);
+	my %prefix=();
+	my @p = @{ ref($s->{params}) eq 'ARRAY' ? $s->{params} : [] };
+	push @e, 'script: "params" tiene que ser una lista' if (defined($s->{params}) && (ref($s->{params}) ne 'ARRAY'));
+	foreach my $i (0..$#p) {
+		my $x=$p[$i]; my $w="script, parametro ".($i+1);
+		if (ref($x) ne 'HASH') { push @e, "$w: no es un objeto"; next; }
+		push @e, "$w: clave desconocida \"$_\"" foreach (grep { ! $PKEYS{$_} } sort keys %$x);
+		push @e, "$w: falta \"descr\"" if (_s($x->{descr}) eq '');
+		push @e, "$w: \"type\" es normal, secret o ip" if (defined($x->{type}) && (! exists $PTYPE{$x->{type}}));
+		my $k = _s($x->{prefix});
+		push @e, "$w: el prefijo \"$k\" se repite" if ($prefix{$k}++);
+	}
+	my $D = ref($d->{defaults}) eq 'HASH' ? $d->{defaults} : {};
+	push @e, '"defaults" tiene que ser un objeto' if (defined($d->{defaults}) && (ref($d->{defaults}) ne 'HASH'));
+	push @e, "defaults: clave desconocida \"$_\"" foreach (grep { (! $MKEYS{$_}) || ($_ =~ /^(subtype|key|description|values|tip|monitors)$/) } sort keys %$D);
+	my @m = @{ ref($d->{metrics}) eq 'ARRAY' ? $d->{metrics} : [] };
+	push @e, '"metrics" tiene que ser una lista' if (defined($d->{metrics}) && (ref($d->{metrics}) ne 'ARRAY'));
+	my (%sub,%mon)=();
+	foreach my $i (0..$#m) {
+		my $x=$m[$i];
+		if (ref($x) ne 'HASH') { push @e, "metrica ".($i+1).": no es un objeto"; next; }
+		my $w = "metrica ".($i+1).(defined($x->{subtype}) ? " ($x->{subtype})" : '');
+		push @e, "$w: clave desconocida \"$_\"" foreach (grep { ! $MKEYS{$_} } sort keys %$x);
+		push @e, "$w: falta \"description\"" if (_s($x->{description}) eq '');
+		push @e, "$w: falta \"subtype\" o \"key\"" if ((_s($x->{subtype}) eq '') && (_s($x->{key}) eq ''));
+		push @e, "$w: \"subtype\" no valido" if ((_s($x->{subtype}) ne '') && ($x->{subtype} !~ /^[\w\-]{1,50}$/));
+		my $st = subtype_of($d,$x);
+		push @e, "$w: el subtipo $st se repite" if ($sub{$st}++);
+		my $tag = _s(exists $x->{tag} ? $x->{tag} : (exists $D->{tag} ? $D->{tag} : $MDEF{tag}));
+		push @e, "$w: \"tag\" vacio" if ($tag eq '');
+		my $v = $x->{values};
+		if (defined($v) && (ref($v) ne 'HASH')) { push @e, "$w: \"values\" tiene que ser un objeto"; }
+		elsif ($v) { push @e, "$w: \"values\": el script no tiene el parametro \"$_\"" foreach (grep { ! exists $prefix{$_} } sort keys %$v); }
+		foreach my $o (qw(disabled omit)) {
+			push @e, "$w: \"$o\" tiene que ser una lista" if (defined($x->{$o}) && (ref($x->{$o}) ne 'ARRAY'));
+			foreach my $k (@{ ref($x->{$o}) eq 'ARRAY' ? $x->{$o} : [] }) { push @e, "$w: \"$o\": el script no tiene el parametro \"$k\"" if (! exists $prefix{$k}); }
+		}
+		my $items = _s(exists $x->{items} ? $x->{items} : (exists $D->{items} ? $D->{items} : $MDEF{items}));
+		my $n = ($items eq '') ? 0 : scalar(split(/\|/, $items, -1));
+		foreach my $j (0..$#{ ref($x->{monitors}) eq 'ARRAY' ? $x->{monitors} : [] }) {
+			my $a = $x->{monitors}[$j]; my $wa = "$w, monitor ".($j+1);
+			if (ref($a) ne 'HASH') { push @e, "$wa: no es un objeto"; next; }
+			push @e, "$wa: clave desconocida \"$_\"" foreach (grep { ! $AKEYS{$_} } sort keys %$a);
+			push @e, "$wa: falta \"cause\"" if (_s($a->{cause}) eq '');
+			push @e, "$wa: falta \"expr\"" if (_s($a->{expr}) eq '');
+			foreach my $vn (_s($a->{expr}) =~ /\bv(\d+)\b/g) { push @e, "$wa: \"expr\" usa v$vn y la metrica tiene $n valores (\"items\")" if ($vn < 1 || $vn > $n); }
+			my $id = monitor_of($st,$a);
+			push @e, "$wa: el monitor $id se repite" if ($mon{$id}++);
+		}
+		push @e, "$w: \"monitors\" tiene que ser una lista" if (defined($x->{monitors}) && (ref($x->{monitors}) ne 'ARRAY'));
+	}
+	return \@e;
+}
+
+sub subtype_of { my ($d,$m)=@_; return (_s($m->{subtype}) ne '') ? $m->{subtype} : 'xagt_'.substr(md5_hex(_s($d->{plugin}).'/'._s($m->{key})),0,6); }
+sub monitor_of { my ($st,$a)=@_; return (_s($a->{monitor}) ne '') ? $a->{monitor} : "s_$st-".substr(md5_hex("$st/"._s($a->{cause})),0,8); }
+
+# The parameters of the script, with hparam and position
+sub _params {
+my ($d)=@_;
+	my $sn = $d->{script}{name}; my @p=(); my $i=0;
+	foreach my $x (@{ $d->{script}{params} || [] }) {
+		push @p, { %$x, position=>$i, hparam=>(_s($x->{hparam}) ne '') ? $x->{hparam} : substr(md5_hex($sn.$i),0,8), tcode=>$PTYPE{ $x->{type} || 'normal' } };
+		$i++;
+	}
+	return \@p;
+}
+
+# The values of a metric: [ param, enable, value ]
+sub _mvalues {
+my ($p,$m)=@_;
+	my %off = map { $_=>1 } @{ $m->{disabled} || [] };
+	my %omit = map { $_=>1 } @{ $m->{omit} || [] };
+	return [ map { [ $_, ($off{$_->{prefix}} ? '0' : '1'), (exists(($m->{values} || {})->{$_->{prefix}}) ? _s($m->{values}{$_->{prefix}}) : _s($_->{default})) ] } grep { ! $omit{$_->{prefix}} } @$p ];
+}
+
+#----------------------------------------------------------------------------
+# rows($d) -> { table => [ rows ] }: what the descriptor gives (it has to be valid)
+#----------------------------------------------------------------------------
+sub rows {
+my ($d)=@_;
+	my $s = $d->{script}; my $sn=$s->{name}; my $D = $d->{defaults} || {};
+	my %r = map { $_=>[] } @TABLES;
+	push @{$r{cfg_monitor_agent_script}}, { map { ($_ => _s(exists $s->{$_} ? $s->{$_} : ($_ eq 'script' ? $sn : $SDEF{$_}))) } grep { exists $s->{$_} || exists $SDEF{$_} || $_ eq 'script' } @SFIELDS };
+	$r{cfg_monitor_agent_script}[0]{script} = $sn;
+	my $p = _params($d);
+	push @{$r{cfg_script_param}}, { hparam=>$_->{hparam}, position=>_s($_->{position}), param_type=>$_->{tcode}, script=>$sn, prefix=>_s($_->{prefix}), descr=>_s($_->{descr}), value=>_s($_->{value}) } foreach (@$p);
+	push @{$r{tips}}, { id_ref=>$sn, tip_type=>'script', url=>'', date=>'', tip_class=>'1', name=>'Descripcion', descr=>_s($s->{tip}) } if (exists $s->{tip});
+	foreach my $m (@{$d->{metrics}}) {
+		my $st = subtype_of($d,$m);
+		my $mv = _mvalues($p,$m);
+		my $params = join(':', map { '['.join(';', _s($_->[0]{prefix}), _s($_->[0]{descr}), $_->[2], $_->[0]{tcode}).']' } grep { $_->[1] eq '1' } @$mv);
+		my $range = exists $m->{range} ? _s($m->{range}) : _s($D->{range});
+		my %der = ( subtype=>$st, script=>$sn, params=>$params, nparams=>scalar(grep { $_->[1] eq '1' } @$mv),
+						iptab=>(grep { $_->[1] eq '1' && $_->[0]{tcode} eq '2' } @$mv) ? '1' : '0',
+						myrange=>($range ne '') ? "$range,$params" : '', proxy_type=>_s($s->{proxy_type}) );
+		my %row = ();
+		foreach my $f (@MFIELDS) {
+			$row{$f} = exists $m->{$f} ? _s($m->{$f}) : exists $D->{$f} ? _s($D->{$f}) : exists $der{$f} ? _s($der{$f}) : _s($MDEF{$f});
+		}
+		push @{$r{cfg_monitor_agent}}, \%row;
+		push @{$r{cfg_monitor_param}}, { subtype=>$st, hparam=>$_->[0]{hparam}, type=>'xagent', enable=>$_->[1], value=>$_->[2], script=>$sn } foreach (@$mv);
+		push @{$r{tips}}, { id_ref=>$st, tip_type=>'agent', url=>'', date=>'', tip_class=>'1', name=>'Descripcion', descr=>_s($m->{tip}) } if (exists $m->{tip});
+		foreach my $a (@{ $m->{monitors} || [] }) {
+			my $id = monitor_of($st,$a);
+			my %a = map { ($_ => exists $a->{$_} ? _s($a->{$_}) : exists $ADEF{$_} ? $ADEF{$_} : '') } @AFIELDS;
+			$a{monitor}=$id; $a{mname} = exists $a->{mname} ? _s($a->{mname}) : $st; $a{subtype} = exists $a->{subtype} ? _s($a->{subtype}) : $st;
+			$a{class} = exists $a->{class} ? _s($a->{class}) : $row{class};
+			push @{$r{alert_type}}, \%a;
+			push @{$r{tips}}, { id_ref=>$id, tip_type=>'id_alert_type', url=>'', date=>'', tip_class=>'1', name=>'Descripcion', descr=>_s($a->{tip}) } if (exists $a->{tip});
+		}
+	}
+	return \%r;
+}
+
+#----------------------------------------------------------------------------
+# import($rows, $plugin) -> (\@descriptors, $error): one per script
+#----------------------------------------------------------------------------
+sub import_rows {
+my ($r,$plugin)=@_;
+	my @un = grep { @{ $r->{$_} || [] } } @UNKNOWN;
+	return (undef, "tiene filas de ".join(', ',@un).": la version 1 solo sabe de metricas xagent") if (@un);
+	my @other = grep { my $t=$_; @{ $r->{$t} || [] } && ! grep { $_ eq $t } @TABLES } sort keys %$r;
+	return (undef, "tiene filas de tablas que no conoce: ".join(', ',@other)) if (@other);
+	my @out=();
+	my %used = map { $_=>{} } @TABLES;
+	foreach my $sr (@{ $r->{cfg_monitor_agent_script} || [] }) {
+		my $sn = $sr->{script};
+		(my $module = $sn) =~ s/\.\w+$//;
+		my %s = ( name=>$sn );
+		foreach my $f (@SFIELDS) { next if ($f eq 'script'); $s{$f} = $sr->{$f} if (exists $sr->{$f} && ((! exists $SDEF{$f}) || ($sr->{$f} ne $SDEF{$f}))); }
+		my @sp = sort { $a->{position} <=> $b->{position} } grep { $_->{script} eq $sn } @{ $r->{cfg_script_param} || [] };
+		my @ms = grep { $_->{script} eq $sn } @{ $r->{cfg_monitor_agent} || [] };
+		my %mp = (); push @{$mp{$_->{subtype}}}, $_ foreach (grep { $_->{script} eq $sn } @{ $r->{cfg_monitor_param} || [] });
+		# Parameters: a value that all the metrics share is its "default"
+		my @p = ();
+		foreach my $i (0..$#sp) {
+			my $x = $sp[$i];
+			my %x = ( prefix=>$x->{prefix}, descr=>$x->{descr} );
+			$x{type} = $PTYPE_NAME{$x->{param_type}} if ($x->{param_type} ne '0');
+			$x{value} = $x->{value} if ($x->{value} ne '');
+			$x{hparam} = $x->{hparam} if ($x->{hparam} ne substr(md5_hex($sn.$i),0,8));
+			return (undef, "$sn: el parametro $x->{prefix} tiene la posicion $x->{position}, no $i") if ($x->{position} ne "$i");
+			my %vals = map { ((grep { $_->{hparam} eq $x->{hparam} } @{ $mp{$_->{subtype}} || [] })[0] || {})->{value} // "\0" => 1 } @ms;
+			$x{default} = (keys %vals)[0] if ((keys %vals == 1) && ((keys %vals)[0] ne "\0") && ((keys %vals)[0] ne ''));
+			push @p, \%x;
+		}
+		$s{params} = \@p if (@p);
+		my ($tip) = grep { $_->{tip_type} eq 'script' && $_->{id_ref} eq $sn } @{ $r->{tips} || [] };
+		if ($tip) { $s{tip} = $tip->{descr}; $used{tips}{"script/$sn"}=1; }
+		my $d = { version=>1, plugin=>$plugin, module=>$module, script=>\%s, metrics=>[] };
+		my $pp = _params($d);
+		# Metrics: first without defaults, to know what each one derives
+		my (@m,%com)=();
+		foreach my $row (@ms) {
+			my $st = $row->{subtype};
+			my %m = ( subtype=>$st, description=>$row->{description} );
+			my %v=(); my @off=(); my @omit=(); my %hp = map { $_->{hparam}=>1 } @$pp;
+			return (undef, "$st: tiene en cfg_monitor_param parametros que el script no tiene") if (grep { ! $hp{$_->{hparam}} } @{ $mp{$st} || [] });
+			foreach my $x (@$pp) {
+				my ($pv) = grep { $_->{hparam} eq $x->{hparam} } @{ $mp{$st} || [] };
+				if (! $pv) { push @omit, $x->{prefix}; next; }
+				push @off, $x->{prefix} if ($pv->{enable} eq '0');
+				$v{$x->{prefix}} = $pv->{value} if ($pv->{value} ne _s($x->{default}));
+			}
+			$m{values} = \%v if (%v);
+			$m{disabled} = \@off if (@off);
+			$m{omit} = \@omit if (@omit);
+			# myrange: "<range>,<params>"
+			if ($row->{myrange} =~ /^([^,]*),/) { $m{range} = $1; }
+			push @m, [ \%m, $row ];
+		}
+		# defaults: the fields (not derived) that all the metrics share and differ from %MDEF
+		foreach my $f (@MFIELDS, 'range') {
+			next if ($DERIVED{$f} || $f =~ /^(description)$/);
+			my %vals = map { ((($f eq 'range') ? $_->[0]{range} : $_->[1]{$f}) // "\0") => 1 } @m;
+			next if (keys %vals != 1);
+			my $v = (keys %vals)[0];
+			next if ($v eq "\0");
+			$com{$f} = $v if (($f eq 'range') || (! exists $MDEF{$f}) || ($v ne $MDEF{$f}));
+		}
+		delete $_->[0]{range} foreach (grep { exists $com{range} } @m);
+		$d->{defaults} = \%com if (%com);
+		foreach my $x (@m) {
+			my ($mm,$row) = @$x;
+			push @{$d->{metrics}}, $mm;
+			my $g = (rows($d)->{cfg_monitor_agent})[0][-1];
+			foreach my $f (@MFIELDS) { $mm->{$f} = $row->{$f} if (_s($g->{$f}) ne _s($row->{$f})); }
+			my ($t) = grep { $_->{tip_type} eq 'agent' && $_->{id_ref} eq $mm->{subtype} } @{ $r->{tips} || [] };
+			if ($t) { $mm->{tip} = $t->{descr}; $used{tips}{"agent/$mm->{subtype}"}=1; }
+			foreach my $a (grep { $_->{subtype} eq $mm->{subtype} } @{ $r->{alert_type} || [] }) {
+				my %a = ( monitor=>$a->{monitor}, cause=>$a->{cause}, expr=>$a->{expr} );
+				foreach my $f (@AFIELDS) {
+					next if ($f =~ /^(monitor|cause|expr)$/);
+					my $def = ($f eq 'mname' || $f eq 'subtype') ? $mm->{subtype} : ($f eq 'class') ? _s((rows($d)->{cfg_monitor_agent})[0][-1]{class}) : _s($ADEF{$f});
+					$a{$f} = $a->{$f} if (_s($a->{$f}) ne $def);
+				}
+				my ($at) = grep { $_->{tip_type} eq 'id_alert_type' && $_->{id_ref} eq $a->{monitor} } @{ $r->{tips} || [] };
+				if ($at) { $a{tip} = $at->{descr}; $used{tips}{"id_alert_type/$a->{monitor}"}=1; }
+				push @{$mm->{monitors}}, \%a;
+			}
+		}
+		push @out, $d;
+	}
+	return (undef, 'no tiene ningun script (cfg_monitor_agent_script)') if (! @out);
+	my @left = grep { ! $used{tips}{"$_->{tip_type}/$_->{id_ref}"} } @{ $r->{tips} || [] };
+	return (undef, scalar(@left)." filas de tips no son de su script, sus metricas ni sus monitores (".join(', ', map { "$_->{tip_type} $_->{id_ref}" } @left[0..($#left < 2 ? $#left : 2)]).")") if (@left);
+	my %sub = map { $_->{subtype}=>1 } map { @{$_->{metrics}} } @out;
+	my @ma = grep { ! $sub{$_->{subtype}} } @{ $r->{alert_type} || [] };
+	return (undef, scalar(@ma)." monitores no son de sus metricas") if (@ma);
+	return (\@out, undef);
+}
+
+#----------------------------------------------------------------------------
+# compare(\%a, \%b) -> \@differences: the rows of each table as sets
+#----------------------------------------------------------------------------
+sub compare {
+my ($a,$b)=@_;
+	my @d=();
+	my $J = JSON->new->canonical;
+	my %t = map { $_=>1 } (keys %$a, keys %$b);
+	foreach my $t (sort keys %t) {
+		my (%x,%y)=();
+		# As strings (a value compared as a number is written by JSON as a number)
+		foreach my $row (@{ $a->{$t} || [] }) { $x{ $J->encode({ map { ($_ => ''._s($row->{$_})) } keys %$row }) }++; }
+		foreach my $row (@{ $b->{$t} || [] }) { $y{ $J->encode({ map { ($_ => ''._s($row->{$_})) } keys %$row }) }++; }
+		foreach my $k (sort keys %x) { my $n = $x{$k} - ($y{$k} || 0); push @d, "$t: + "._mask($k).($n > 1 ? " (x$n)" : '') if ($n > 0); }
+		foreach my $k (sort keys %y) { my $n = $y{$k} - ($x{$k} || 0); push @d, "$t: - "._mask($k).($n > 1 ? " (x$n)" : '') if ($n > 0); }
+	}
+	return \@d;
+}
+
+# A row to show: the value of a key that is a password is not written
+sub _mask { my $k=shift; $k =~ s/("[^"]*(?:pwd|password|passwd)[^"]*":)"(?:[^"\\]|\\.)*"/$1"****"/gi; return $k; }
+
+#----------------------------------------------------------------------------
+# php_file($var, \@rows, \@fields) -> text of a file of Init/<table>/
+#----------------------------------------------------------------------------
+sub _q { my $v = _s(shift); $v =~ s/\\/\\\\/g; $v =~ s/'/\\'/g; return "'$v'"; }
+sub php_file {
+my ($var,$rows,$fields)=@_;
+	my $t = "<?php\n// Generado por cnm-control plugin build: no editar; se cambia el descriptor (.json)\n";
+	foreach my $r (@$rows) {
+		my @k = $fields ? (grep { exists $r->{$_} } @$fields) : (sort keys %$r);
+		$t .= "\$$var\[\]=array(\n".join('', map { "\t"._q($_).' => '._q($r->{$_}).",\n" } @k).");\n";
+	}
+	return $t."?>\n";
+}
+
+#----------------------------------------------------------------------------
+# files($d) -> { relative path => text }: the files of the descriptor in the plugin
+#----------------------------------------------------------------------------
+sub files {
+my ($d)=@_;
+	my $r = rows($d); my $m = $d->{module}; my %f=();
+	my %fields = ( cfg_monitor_agent_script=>\@SFIELDS, cfg_script_param=>[qw(hparam position param_type script prefix descr value)],
+						cfg_monitor_agent=>\@MFIELDS, cfg_monitor_param=>[qw(subtype hparam type enable value script)], alert_type=>\@AFIELDS );
+	foreach my $t (sort keys %FILE) {
+		next if (! @{$r->{$t}});
+		$f{"update/db/Init/$t/$m-$FILE{$t}.php"} = php_file(uc($t), $r->{$t}, $fields{$t});
+	}
+	foreach my $tt (sort keys %TIPFILE) {
+		my @x = grep { $_->{tip_type} eq $tt } @{$r->{tips}};
+		$f{"update/db/Init/tips/$m-$TIPFILE{$tt}.php"} = php_file('TIPS', \@x, [qw(id_ref tip_type url date tip_class name descr)]) if (@x);
+	}
+	return \%f;
+}
+
+# What a plugin always has (as gconf-proxy writes it)
+sub base_files {
+my ($plugin)=@_;
+	my $p = "/opt/cnm-sp/$plugin";
+	return { 'update/db/DB-Scheme-Create.php' => "<?php\n\$DBScheme = array();\n?>\n",
+				'install' => "#!/bin/bash\n#-------------------------------------------------------------------------------------------\n".
+								 "# Instalacion del plugin $p\n#-------------------------------------------------------------------------------------------\n\n".
+								 "[ -f $p/pre-install ] && { $p/pre-install || exit \$?; }\n\n/update/db/db-manage.php -p $p || exit \$?\n\n".
+								 "[ -f $p/post-install ] && exec $p/post-install\nexit 0\n" };
+}
+
+#----------------------------------------------------------------------------
+# load($dir) -> (\@descriptors, $error): the descriptors of a plugin, <dir>/*.json, valid
+#----------------------------------------------------------------------------
+sub load {
+my ($dir)=@_;
+	opendir(my $dh, $dir) or return (undef, "$dir: $!");
+	my @f = sort grep { /\.json$/ && -f "$dir/$_" } readdir($dh);
+	closedir($dh);
+	return (undef, "$dir: no tiene ningun descriptor (*.json); cnm-control plugin import $dir lo crea desde sus ficheros") if (! @f);
+	my (@d,@e)=();
+	foreach my $f (@f) {
+		my $t; if (open(my $fh,'<:raw',"$dir/$f")) { local $/; $t=<$fh>; close($fh); }
+		my $x = eval { JSON->new->utf8->relaxed->decode(defined $t ? $t : '') };
+		if (! $x) { (my $m = $@) =~ s/ at \S+ line \d+.*//s; push @e, "$f: no es JSON ($m)"; next; }
+		push @e, map { "$f: $_" } @{ validate($x) };
+		push @e, "$f: \"module\" es $x->{module} y el fichero se llama $f" if ((ref($x) eq 'HASH') && (_s($x->{module}).'.json' ne $f));
+		(my $b = $dir) =~ s{/+$}{}; $b =~ s{.*/}{};
+		push @e, "$f: \"plugin\" es $x->{plugin} y el directorio se llama $b" if ((ref($x) eq 'HASH') && (_s($x->{plugin}) ne $b));
+		push @d, $x;
+	}
+	return (undef, join("\n", @e)) if (@e);
+	return (\@d, undef);
+}
+
+#----------------------------------------------------------------------------
+# write($dir, \@descriptors) -> (\@written, $error): the files of the descriptors and the base
+# ones; a file of Init/ that a descriptor does not give and has its module name is removed (it
+# was generated before), and any other one is left (it is an error for diff)
+#----------------------------------------------------------------------------
+sub write_plugin {
+my ($dir,$ds)=@_;
+	my %f = %{ base_files($ds->[0]{plugin}) };
+	%f = (%f, %{ files($_) }) foreach (@$ds);
+	my @w=();
+	foreach my $rel (sort keys %f) {
+		my $path = "$dir/$rel"; (my $d = $path) =~ s{/[^/]+$}{};
+		eval { make_path($d) }; return (\@w, "$d: $@") if ($@);
+		my $tmp = "$path.tmp$$";
+		open(my $fh, '>:encoding(UTF-8)', $tmp) or return (\@w, "$tmp: $!");
+		print $fh $f{$rel}; close($fh) or return (\@w, "$tmp: $!");
+		chmod(($rel eq 'install') ? 0755 : 0644, $tmp);
+		rename($tmp, $path) or return (\@w, "$path: $!");
+		push @w, $rel;
+	}
+	my %mod = map { $_->{module}=>1 } @$ds;
+	foreach my $old (glob("$dir/update/db/Init/*/*.php")) {
+		(my $rel = $old) =~ s{^\Q$dir\E/}{};
+		next if (exists $f{$rel});
+		next if ($old !~ m{/([^/]+)-Init-[\w\-]+\.php$} || ! $mod{$1});
+		unlink($old) or return (\@w, "$old: $!");
+		push @w, "$rel (borrado)";
+	}
+	return (\@w, undef);
+}
+
+# All the rows of some descriptors
+sub all_rows { my ($ds)=@_; my %r = map { $_=>[] } @TABLES; foreach my $d (@$ds) { my $x = rows($d); push @{$r{$_}}, @{$x->{$_}} foreach (@TABLES); } return \%r; }
+
+# The JSON of a descriptor, readable: keys in a fixed order
+sub descriptor_json {
+my ($d)=@_;
+	my @order = (qw(version plugin module script defaults metrics name subtype key monitor cause expr description timeout exec_mode proxy_type proxy_user proxy_pwd
+					  params prefix descr type value default hparam), @MFIELDS, qw(range values disabled omit monitors), @AFIELDS, 'tip');
+	my %rank; my $i=0; $rank{$_} //= $i++ foreach (@order);
+	my $J = JSON::PP->new->utf8->pretty->indent_length(2)->sort_by(sub { ($rank{$JSON::PP::a} // 999) <=> ($rank{$JSON::PP::b} // 999) || $JSON::PP::a cmp $JSON::PP::b });
+	return $J->encode($d);
+}
+
+1;

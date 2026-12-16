@@ -517,6 +517,48 @@ Comprobación: el `export` con `plan -f` sobre el mismo dispositivo, y el perfil
 propio origen como inventario, tienen que dar `(sin cambios)`. `new profile` no
 sustituye un perfil que ya existe sin `--force`.
 
+## Plugins de `/opt/cnm-sp`: el descriptor (`plugin`)
+
+Un plugin de métricas xagent se describe con un fichero JSON corto, `<plugin>/<módulo>.json`,
+junto a su script, y de él salen sus ficheros (`update/db/Init/…`, `install`). Sustituye a
+`designer/gconf-proxy` (PROY-CNM-Metricas-Nuevas-Plan). No toca la base de datos: el plugin se
+instala como siempre, con su `install`.
+
+```
+cnm-control plugin import /opt/cnm-sp/tcp-check   # el descriptor desde los ficheros publicados
+cnm-control plugin diff   /opt/cnm-sp/tcp-check   # ¿dan sus descriptores las filas de sus ficheros?
+cnm-control plugin build  /opt/cnm-sp/tcp-check   # los ficheros desde el descriptor
+/opt/cnm-sp/tcp-check/install                     # instalarlo, como siempre
+```
+
+```json
+{ "version": 1, "plugin": "tcp-check", "module": "linux_metric_tcp_check",
+  "script": { "name": "linux_metric_tcp_check.pl", "proxy_type": "linux",
+              "params": [ { "prefix": "-n", "descr": "IP", "type": "ip" },
+                          { "prefix": "-p", "descr": "Puerto" },
+                          { "prefix": "-t", "descr": "Timeout", "default": "2" } ] },
+  "defaults": { "apptype": "IPSERV.WWW", "range": "tcp-check" },
+  "metrics": [
+    { "key": "puerto-8080", "description": "TIEMPO DE RESPUESTA DEL PUERTO 8080/TCP",
+      "items": "T (segs)", "vlabel": "T(segs)", "values": { "-p": "8080" },
+      "monitors": [ { "cause": "RESPUESTA LENTA EN PUERTO 8080/TCP", "expr": "v1>1", "severity": "2" } ] } ] }
+```
+
+- **Lo que no se dice, se pone**: lo que la métrica no dice lo toma de `defaults` y, si no, de
+  lo de siempre (`proxy-linux`, `GAUGE`, `STD_AREA`, `lapse` 300…). `params`, `nparams`,
+  `iptab`, `myrange` (`range` y sus parámetros), su script y lo del monitor (`mname`, `subtype`,
+  `type`, `class`) se calculan.
+- **Identificadores estables**: sin `subtype`, `xagt_` y 6 caracteres de `md5(plugin/key)`; un
+  monitor sin `monitor`, `s_<subtipo>-` y 8 de `md5(subtipo/causa)`; un parámetro sin `hparam`,
+  `md5(script.posición)`, como `gconf-proxy`. Los que ya existen se escriben tal cual.
+- **Parámetros de una métrica**: `values` (su valor; si no, el `default` del parámetro),
+  `disabled` (con su fila, inactivo) y `omit` (sin su fila).
+- **Errores**: una clave desconocida (un nombre mal escrito), un subtipo o un monitor repetido,
+  un monitor con un valor (`v4`) que la métrica no tiene en sus `items`, un valor de un parámetro
+  que el script no tiene… Cada uno, con su fichero y su métrica.
+- **Versión 1**: scripts y métricas xagent. Las aplicaciones, SNMP y las alertas remotas, más
+  adelante; `import` las rechaza. Los ficheros tienen que estar en UTF-8.
+
 ## Pruebas
 
 ```

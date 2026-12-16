@@ -28,6 +28,7 @@ use CNMControl::Kind::Monitor;
 use CNMControl::Kind::MetricDef;
 use CNMControl::Audit qw(audit_row audit_write audit_delete_rows);
 use CNMControl::Export;
+use CNMControl::Plugin;
 use CNMControl::Instances;
 use CNMControl::SavedPlan qw(public_actions input_hash plan_hash new_id valid_id plans_dir save_plan load_plan check_plan
 							 compare_plan remove_plan purge_expired list_plans MAX_AGE_DEFAULT MAX_AGE_MIN MAX_AGE_MAX);
@@ -36,7 +37,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.40';
+my $VERSION     = '0.41';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -71,6 +72,12 @@ $fpth[$#fpth] export --alert-response ID [-o FICHERO]          el estado de ese 
 $fpth[$#fpth] new    profile NOMBRE --from-device D [-o FICHERO] [--force]
                                                           un perfil con la configuracion de D, en
                                                           $DIR_PROFILE/NOMBRE.json
+$fpth[$#fpth] plugin import DIR [--force]                       el descriptor (DIR/<modulo>.json) desde los ficheros
+                                                          del plugin DIR de /opt/cnm-sp; solo si da sus mismas filas
+$fpth[$#fpth] plugin diff DIR                                    las filas que dan sus descriptores frente a las de sus
+                                                          ficheros (rc=1 si difieren); no escribe
+$fpth[$#fpth] plugin build DIR                                   los ficheros del plugin desde sus descriptores
+                                                          (sustituye a designer/gconf-proxy); no instala
 $fpth[$#fpth] -h  : Ayuda
 
   ENTRADA:  -f FICHERO.json                     estado: un objeto {"version": 1, "resources": [...]}
@@ -275,6 +282,7 @@ elsif ($cmd eq 'plan')   { exit cmd_plan(0); }
 elsif ($cmd eq 'apply')  { exit cmd_plan(1); }
 elsif ($cmd eq 'status') { exit cmd_status(shift @ARGS); }
 elsif ($cmd eq 'run-job') { exit cmd_run_job(shift @ARGS); }
+elsif ($cmd eq 'plugin') { exit cmd_plugin(@ARGS); }
 else  { usage("orden desconocida '$cmd'"); }
 
 #===================================================================================================
@@ -848,6 +856,56 @@ my ($plan,$origin,$phase,$extra)=@_;
 #----------------------------------------------------------------------------
 #----------------------------------------------------------------------------
 # check views: a view has one parent; list the ones with more (exit 1 if any)
+#----------------------------------------------------------------------------
+# plugin import|build|diff <dir>: the plugins of /opt/cnm-sp from a descriptor
+# (CNMControl::Plugin; PROY-CNM-Metricas-Nuevas-Plan, N1). It does not touch the database.
+#----------------------------------------------------------------------------
+sub cmd_plugin {
+my ($what,$dir,@rest)=@_;
+	usage("plugin import|build|diff <directorio del plugin>") if ((! defined $what) || ($what !~ /^(import|build|diff)$/) || (! defined $dir) || @rest);
+	$dir =~ s{/+$}{};
+	usage("plugin: $dir no es un directorio") if (! -d $dir);
+	(my $name = $dir) =~ s{.*/}{};
+	if ($what eq 'import') {
+		my ($r,$e) = CNMControl::Plugin::read_plugin($dir);
+		fail("plugin import $name: $e") if ($e);
+		my ($ds,$ie) = CNMControl::Plugin::import_rows($r,$name);
+		fail("plugin import $name: $ie") if ($ie);
+		my @exist = grep { -e "$dir/$_->{module}.json" } @$ds;
+		fail("plugin import $name: ya existe ".join(', ', map { "$_->{module}.json" } @exist)." (con --force se sustituye)") if (@exist && ! $o{force});
+		my $df = CNMControl::Plugin::compare(CNMControl::Plugin::all_rows($ds), $r);
+		fail("plugin import $name: el descriptor no da las mismas filas que sus ficheros:\n  ".join("\n  ", @$df)) if (@$df);
+		foreach my $d (@$ds) {
+			my $f = "$dir/$d->{module}.json";
+			open(my $fh, '>:raw', "$f.tmp$$") or fail("$f: $!");
+			print $fh CNMControl::Plugin::descriptor_json($d); close($fh) or fail("$f: $!");
+			chmod(0644, "$f.tmp$$"); rename("$f.tmp$$", $f) or fail("$f: $!");
+			my $nm = scalar(@{$d->{metrics}}); my $na = 0; $na += scalar(@{ $_->{monitors} || [] }) foreach (@{$d->{metrics}});
+			print "plugin import $name: $f ($d->{script}{name}: ".scalar(@{ $d->{script}{params} || [] })." parametros, $nm metricas, $na monitores); da las mismas filas que sus ficheros\n";
+		}
+		return 0;
+	}
+	my ($ds,$le) = CNMControl::Plugin::load($dir);
+	fail("plugin $what $name:\n  ".join("\n  ", split(/\n/,$le))) if ($le);
+	if ($what eq 'diff') {
+		my ($r,$e) = CNMControl::Plugin::read_plugin($dir);
+		fail("plugin diff $name: $e") if ($e);
+		my $df = CNMControl::Plugin::compare(CNMControl::Plugin::all_rows($ds), $r);
+		if (! @$df) { print "plugin diff $name: igual (sus descriptores dan las filas de sus ficheros)\n"; return 0; }
+		print "plugin diff $name: ".scalar(@$df)." diferencias (+ la da el descriptor y no esta en los ficheros; - al reves)\n  ".join("\n  ", @$df)."\n";
+		return 1;
+	}
+	my ($w,$we) = CNMControl::Plugin::write_plugin($dir,$ds);
+	print "plugin build $name: $_\n" foreach (@$w);
+	fail("plugin build $name: $we") if ($we);
+	my ($r,$e) = CNMControl::Plugin::read_plugin($dir);
+	fail("plugin build $name: no se pueden leer los ficheros escritos: $e") if ($e);
+	my $df = CNMControl::Plugin::compare(CNMControl::Plugin::all_rows($ds), $r);
+	fail("plugin build $name: los ficheros no dan las filas del descriptor (hay otros ficheros en Init/?):\n  ".join("\n  ", @$df)) if (@$df);
+	print "plugin build $name: ".scalar(@$w)." ficheros; dan las filas de sus descriptores. Para instalarlo: $dir/install\n";
+	return 0;
+}
+
 #----------------------------------------------------------------------------
 sub cmd_check {
 my ($what)=@_;
