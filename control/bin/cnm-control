@@ -29,6 +29,7 @@ use CNMControl::Kind::MetricDef;
 use CNMControl::Audit qw(audit_row audit_write audit_delete_rows);
 use CNMControl::Export;
 use CNMControl::Plugin;
+use CNMControl::PluginTest;
 use CNMControl::Instances;
 use CNMControl::SavedPlan qw(public_actions input_hash plan_hash new_id valid_id plans_dir save_plan load_plan check_plan
 							 compare_plan remove_plan purge_expired list_plans MAX_AGE_DEFAULT MAX_AGE_MIN MAX_AGE_MAX);
@@ -37,7 +38,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.41';
+my $VERSION     = '0.42';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -78,6 +79,11 @@ $fpth[$#fpth] plugin diff DIR                                    las filas que d
                                                           ficheros (rc=1 si difieren); no escribe
 $fpth[$#fpth] plugin build DIR                                   los ficheros del plugin desde sus descriptores
                                                           (sustituye a designer/gconf-proxy); no instala
+$fpth[$#fpth] plugin test DIR --device D [--metric SUBTIPO]... [--set PREFIJO=VALOR]...
+                                                          ejecuta sus metricas contra D (nombre.dominio o IP)
+                                                          como el crawler, sin instalar nada, y comprueba que
+                                                          dan lo que declara el descriptor; y su _check
+                                                          (rc=1 si hay algun problema)
 $fpth[$#fpth] -h  : Ayuda
 
   ENTRADA:  -f FICHERO.json                     estado: un objeto {"version": 1, "resources": [...]}
@@ -244,7 +250,7 @@ my %o=();
 # What cnm-control writes (runs, copies, outputs) is only for its user, whatever the umask of who
 # launches it (actionsd: 000; measured, cnm-11-8-test, 9-dic-2026, the copy of a delete with 0666)
 umask(077);
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','metric=s@','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -862,10 +868,12 @@ my ($plan,$origin,$phase,$extra)=@_;
 #----------------------------------------------------------------------------
 sub cmd_plugin {
 my ($what,$dir,@rest)=@_;
-	usage("plugin import|build|diff <directorio del plugin>") if ((! defined $what) || ($what !~ /^(import|build|diff)$/) || (! defined $dir) || @rest);
+	usage("plugin import|build|diff|test <directorio del plugin>") if ((! defined $what) || ($what !~ /^(import|build|diff|test)$/) || (! defined $dir) || @rest);
+	usage("--metric, --device y --set solo valen con plugin test") if (($o{metric} || (defined $o{device}) || $o{set}) && ($what ne 'test'));
 	$dir =~ s{/+$}{};
 	usage("plugin: $dir no es un directorio") if (! -d $dir);
 	(my $name = $dir) =~ s{.*/}{};
+	return cmd_plugin_test($dir,$name) if ($what eq 'test');
 	if ($what eq 'import') {
 		my ($r,$e) = CNMControl::Plugin::read_plugin($dir);
 		fail("plugin import $name: $e") if ($e);
@@ -904,6 +912,77 @@ my ($what,$dir,@rest)=@_;
 	fail("plugin build $name: los ficheros no dan las filas del descriptor (hay otros ficheros en Init/?):\n  ".join("\n  ", @$df)) if (@$df);
 	print "plugin build $name: ".scalar(@$w)." ficheros; dan las filas de sus descriptores. Para instalarlo: $dir/install\n";
 	return 0;
+}
+
+#----------------------------------------------------------------------------
+# plugin test DIR --device D: its metrics against D, as the crawler runs them (CNMControl::PluginTest)
+#----------------------------------------------------------------------------
+sub cmd_plugin_test {
+my ($dir,$name)=@_;
+	usage("plugin test: falta --device (nombre.dominio o IP)") if (! defined $o{device});
+	my ($ds,$le) = CNMControl::Plugin::load($dir);
+	fail("plugin test $name:\n  ".join("\n  ", split(/\n/,$le))) if ($le);
+	foreach my $d (@$ds) {
+		my (undef,undef,$e) = CNMControl::PluginTest::descs($d, $o{metric}, $o{set}, '');
+		fail("plugin test $name: $e") if ($e);
+		my $sf = "$dir/xagent/base/$d->{script}{name}";
+		fail("plugin test $name: no existe $sf (el script se prueba desde el plugin, sin instalar)") if (! -f $sf);
+		fail("plugin test $name: $sf no es ejecutable") if (! -x $sf);
+	}
+	my $ctx = context(); my $dbh=$ctx->{dbh};
+	# The device: its IP, as the crawler takes it (devices.ip); an IP that is not a device has no credentials
+	my ($ip,$who);
+	my $ids = CNMControl::Kind::Metric::_dev_ids($dbh, $o{device}, undef);
+	fail("plugin test $name: hay ".scalar(@$ids)." dispositivos que responden a '$o{device}'") if (@$ids > 1);
+	if (@$ids) {
+		my ($dn,$dm);
+		($ip,$dn,$dm) = $dbh->selectrow_array("SELECT ip,name,domain FROM devices WHERE id_dev=?", undef, $ids->[0]);
+		$who = "$dn.$dm ($ip)";
+	}
+	elsif ($o{device} =~ /^\d{1,3}(\.\d{1,3}){3}$/) { $ip = $o{device}; $who = "$ip (no es un dispositivo de CNM: sin credenciales)"; }
+	else { fail("plugin test $name: no hay ningun dispositivo '$o{device}'"); }
+	(my $cdir = $dir) =~ s{/[^/]+$}{}; $cdir = '.' if ($cdir eq $dir); $cdir .= '/_check';
+	my ($bad,$n)=(0,0);
+	foreach my $d (@$ds) {
+		my $sdir = "$dir/xagent/base";
+		my ($descs,$skip) = CNMControl::PluginTest::descs($d, $o{metric}, $o{set}, $ip);
+		print "plugin test $name: $d->{script}{name} contra $who\n";
+		print "  NO SE PRUEBA  $_\n" foreach (@$skip);
+		next if (! @$descs);
+		my ($x,$xe) = CNMControl::PluginTest::engine($sdir);
+		fail("plugin test $name: $xe") if ($xe);
+		foreach my $r (@{ CNMControl::PluginTest::run_xagent($x, $descs) }) {
+			my $m = $r->{desc}; $n++;
+			my $p = CNMControl::PluginTest::check_metric($m, $r);
+			my $t = CNMControl::PluginTest::tags($r->{stdout});
+			print "\n  $m->{subtype}  $m->{descr}\n";
+			print "    parametros: ".CNMControl::PluginTest::shown_params($m->{params}, $ip)."\n";
+			print "    script:     rc=".(($r->{exit} || 0) >> 8).', '.($r->{err_num} ? "error $r->{err_num}: $r->{err_str}" : 'sin error')."\n";
+			print "    etiquetas:  ".(%$t ? join('  ', map { "<$_> $t->{$_}" } sort keys %$t) : '(ninguna)')."\n";
+			print "    valores:    ".join('  ', map { defined $_ ? $_ : 'U' } @{$r->{values}})."   (items: $m->{items}; esp: $m->{esp})\n";
+			if (@$p) { $bad++; print "    PROBLEMA    $_\n" foreach (@$p); }
+			else { print "    BIEN\n"; }
+		}
+		# The checks of the assistant: one per range (myrange) of the tested metrics
+		my %tested = map { $_->{subtype}=>1 } @$descs;
+		my ($dc) = CNMControl::PluginTest::with_set($d, $o{set});
+		my %rg=();
+		foreach my $row (@{ CNMControl::Plugin::rows($dc)->{cfg_monitor_agent} }) {
+			next if ((! $tested{$row->{subtype}}) || ($row->{myrange} eq ''));
+			push @{$rg{$row->{myrange}}}, $row->{subtype};
+		}
+		foreach my $range (sort keys %rg) {
+			my $c = CNMControl::PluginTest::run_check($x, $range, $ip, $cdir);
+			(my $cn = $range) =~ s/,.*//s;
+			print "\n  _check $cn  (".CNMControl::PluginTest::shown_params($range, $ip)."; metricas ".join(', ', @{$rg{$range}}).")\n";
+			if ($c->{skipped}) { print "    NO SE PRUEBA  $c->{skipped}\n"; next; }
+			print "    script:     ".($c->{err_num} ? "error $c->{err_num}: $c->{err_str}" : 'sin error')."\n";
+			if (defined $c->{value}) { print "    da $c->{value}: el asistente ".($c->{value} ? '' : 'no ')."asignaria estas metricas al dispositivo\n"; }
+			else { $bad++; print "    PROBLEMA    su primera linea no es un numero (".(defined $c->{first} ? $c->{first} : 'no da salida').")\n"; }
+		}
+	}
+	print "\nplugin test $name: $n metricas probadas; ".($bad ? "$bad con problemas" : 'ningun problema')."\n";
+	return $bad ? 1 : 0;
 }
 
 #----------------------------------------------------------------------------

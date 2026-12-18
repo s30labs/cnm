@@ -1,0 +1,229 @@
+#####################################################################################################
+# Fichero: CNMControl/PluginTest.pm
+# Description:
+#	plugin test (PROY-CNM-Metricas-Nuevas-Plan, N2): run the metrics of a descriptor against a
+#	device, with the same code the crawler uses, before installing anything, and check what they
+#	give against what the descriptor declares.
+#
+#	The run (run_xagent) builds, for each metric, the description the crawler builds from
+#	work_xagent (Crawler/Store.pm, work_table_to_file), with the rows of the descriptor (the same
+#	that plugin build writes), and calls Crawler::Xagent::modules_supported, as do_task: the proxy
+#	from proxy_list, the parameters with _compose_params (the credentials of the device, its IP in
+#	the parameters of type ip), the script with execScript (sudo -E -u <proxy user> when the proxy
+#	is localhost), the values of each tag from its output (core_xagent_get) and the functions of
+#	esp (FXM). The only difference: the script is taken from <plugin>/xagent/base, not from
+#	/opt/data/mdata/scripts (where the crawler writes the installed one).
+#
+#	The checks (check_metric) are separate, so that they can be tested without the engine.
+# Set Tab=3
+#####################################################################################################
+package CNMControl::PluginTest;
+use strict;
+use warnings;
+use JSON ();
+use Digest::MD5 qw(md5_hex);
+use CNMControl::Plugin;
+use vars qw($VERSION $FILE_CONF);
+$VERSION = '0.1';
+$FILE_CONF = '/cfg/onm.conf';
+
+# The line of a tag in the output of a script, as core_xagent_get reads it (Crawler/Xagent.pm)
+my $TAG_RE = qr/^<(.*?)>.*?\=\s*(.*?)\s*$/;
+
+#----------------------------------------------------------------------------
+# descs($d, \@subtypes, \@set, $ip) -> (\@descs, \@skipped, $error)
+#	The description of each metric to test. \@set: PREFIX=VALUE, the value of that parameter in
+#	every metric (to try another port, say). A metric with instances (cfg 2) is not tested yet.
+#----------------------------------------------------------------------------
+sub descs {
+my ($d,$want,$set,$ip)=@_;
+	my ($dc,$e) = with_set($d,$set);
+	return (undef, undef, $e) if ($e);
+	my $r = CNMControl::Plugin::rows($dc);
+	my ($srow) = @{ $r->{cfg_monitor_agent_script} };
+	my @rows = @{ $r->{cfg_monitor_agent} };
+	if ($want && @$want) {
+		my %have = map { $_->{subtype}=>1 } @rows;
+		my @bad = grep { ! $have{$_} } @$want;
+		return (undef, undef, "--metric ".join(', ',@bad).": no es una metrica del descriptor (tiene ".join(', ', map { $_->{subtype} } @rows).")") if (@bad);
+		my %w = map { $_=>1 } @$want;
+		@rows = grep { $w{$_->{subtype}} } @rows;
+	}
+	my (@out,@skip)=();
+	foreach my $row (@rows) {
+		if ($row->{cfg} ne '1') { push @skip, "$row->{subtype}: metrica con instancias (cfg $row->{cfg}); esta version solo prueba las de cfg 1"; next; }
+		# The fields of work_xagent that the run uses (Crawler/Store.pm, work_table_to_file)
+		push @out, { host_ip=>$ip, name=>$row->{subtype}, subtype=>$row->{subtype}, descr=>$row->{description},
+						 class=>$row->{class}, items=>$row->{items}, module=>$row->{module}, nparams=>$row->{nparams},
+						 params=>$row->{params}, script=>$row->{script}, cfg=>$row->{cfg}, custom=>$row->{custom},
+						 severity=>$row->{severity}, mode=>$row->{mode}, mtype=>$row->{mtype}, get_iid=>$row->{get_iid},
+						 tag=>$row->{tag}, esp=>$row->{esp}, lapse=>$row->{lapse}, top_value=>$row->{top_value},
+						 timeout=>$srow->{timeout}, id_proxy=>'1', iid=>'ALL', file=>'', status=>'0', watch=>'0',
+						 md5par=>substr(md5_hex($row->{params}),0,8) };
+	}
+	return (\@out, \@skip, undef);
+}
+
+#----------------------------------------------------------------------------
+# with_set($d, \@set) -> ($copy, $error): a copy of the descriptor with the values of --set
+#	(PREFIX=VALUE) in every metric
+#----------------------------------------------------------------------------
+sub with_set {
+my ($d,$set)=@_;
+	my $dc = JSON->new->decode(JSON->new->encode($d));
+	my %ptype = map { $_->{prefix} => ($_->{type} || 'normal') } @{ $dc->{script}{params} || [] };
+	my %sv=();
+	foreach my $x (@{ $set || [] }) {
+		my ($k,$v) = ($x =~ /^([^=]+)=(.*)$/s);
+		return (undef, "--set $x: tiene que ser PREFIJO=VALOR (por ejemplo -p=443)") if (! defined $k);
+		return (undef, "--set $k: el script no tiene ese parametro (tiene ".join(', ', sort keys %ptype).")") if (! exists $ptype{$k});
+		return (undef, "--set $k: es la IP del dispositivo, que se toma de --device") if ($ptype{$k} eq 'ip');
+		$sv{$k}=$v;
+	}
+	foreach my $m (@{ $dc->{metrics} }) {
+		foreach my $k (keys %sv) {
+			$m->{values}{$k} = $sv{$k};
+			$m->{disabled} = [ grep { $_ ne $k } @{ $m->{disabled} } ] if (ref($m->{disabled}) eq 'ARRAY');
+			$m->{omit} = [ grep { $_ ne $k } @{ $m->{omit} } ] if (ref($m->{omit}) eq 'ARRAY');
+		}
+	}
+	return ($dc, undef);
+}
+
+#----------------------------------------------------------------------------
+# tags($stdout) -> { tag => raw value }, as core_xagent_get reads them
+#----------------------------------------------------------------------------
+sub tags {
+my ($out)=@_;
+	my %t=();
+	foreach my $l (split(/\n/, defined $out ? $out : '')) {
+		$t{$1} = $2 if ($l =~ $TAG_RE);
+	}
+	return \%t;
+}
+
+#----------------------------------------------------------------------------
+# check_metric($desc, $res) -> \@problems (empty: OK)
+#	$res: { values=>[...], stdout=>'...', err_num=>N, err_str=>'...' }, what the run gives
+#----------------------------------------------------------------------------
+sub check_metric {
+my ($desc,$res)=@_;
+	my @p=();
+	push @p, "el script da error ($res->{err_str})" if ($res->{err_num});
+	my $t = tags($res->{stdout});
+	my @tags = split(/\|/, $desc->{tag});
+	my @missing = grep { ! exists $t->{$_} } @tags;
+	push @p, "su salida no trae ".join(', ', map { "<$_>" } @missing).(%$t ? " (trae ".join(', ', map { "<$_>" } sort keys %$t).")" : " (no trae ninguna etiqueta)") if (@missing);
+	my @items = split(/\|/, $desc->{items}, -1);
+	my @v = @{ $res->{values} || [] };
+	push @p, "da ".scalar(@v)." valores y la metrica tiene ".scalar(@items)." items ($desc->{items})" if (@v != @items);
+	foreach my $i (0..$#v) {
+		my $x = defined $v[$i] ? $v[$i] : 'U';
+		my $n = 'v'.($i+1);
+		if (($x eq '-1') || ($x eq 'U')) { push @p, "$n sin dato ($x)"; }
+		elsif ($x !~ /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/) { push @p, "$n no es un numero ($x)"; }
+	}
+	# esp only MAP(value)(...): the value of the tag must be one of those it maps
+	my @fx = split(/\|/, $desc->{esp});
+	if (@fx && ! grep { $_ !~ /^MAP\((.*?)\)/ } @fx) {
+		my @keys = map { /^MAP\((.*?)\)/; $1 } @fx;
+		foreach my $tg (grep { exists $t->{$_} } @tags) {
+			push @p, "<$tg> da $t->{$tg}, que no es ninguno de los valores de esp (".join(', ',@keys).")" if (! grep { $_ eq $t->{$tg} } @keys);
+		}
+	}
+	return \@p;
+}
+
+#----------------------------------------------------------------------------
+# engine($script_dir) -> ($xagent, $error): Crawler::Xagent as the crawler prepares it for a run
+#	(do_task: the proxies of proxy_list; FXM for esp), against the database of the appliance.
+#	Needs the engine (/opt/crawler/bin).
+#----------------------------------------------------------------------------
+sub engine {
+my ($dir)=@_;
+	my $x = eval {
+		require ONMConfig; require Crawler::Xagent; require Crawler::FXM::Plugin;
+		my $rcfg = ONMConfig::conf_base($FILE_CONF);
+		die "no se puede leer $FILE_CONF\n" if (ref($rcfg) ne 'HASH');
+		my $o = Crawler::Xagent->new(name=>'cnm-control', store_path=>'/opt/data/rrd/', lapse=>300, cfg=>$rcfg, range=>0,
+											  log_level=>'info', mode_flag=>{ rrd=>0, alert=>0, db=>0, spool=>0 }, script_dir=>$dir);
+		my $store = $o->create_store();
+		my $dbh = $store->open_db();
+		die "no se puede conectar con la base de datos\n" if (! $dbh);
+		$o->dbh($dbh); $store->dbh($dbh);
+		$o->lang($o->core_i18n_global());
+		$o->proxies($store->get_proxy_list($dbh));
+		$o->fxm(Crawler::FXM::Plugin->new(log_level=>'info', 'xagent'=>$o));
+		$o;
+	};
+	return (undef, "no se puede preparar la ejecucion: ".($@ || 'error desconocido')) if (! $x);
+	return ($x, undef);
+}
+
+#----------------------------------------------------------------------------
+# run_xagent($xagent, \@descs) -> \@results
+#	Each metric as do_task runs it (modules_supported). Metrics with the same parameters run the
+#	script once (core_xagent_get keeps the values of each tag): what the script gave (output,
+#	error) is kept by parameters.
+#----------------------------------------------------------------------------
+sub run_xagent {
+my ($x,$descs)=@_;
+	my (@res,%by)=();
+	my %pos = map { $descs->[$_]{subtype} => $_ } 0..$#$descs;
+	foreach my $d (sort { ($a->{md5par} cmp $b->{md5par}) || ($pos{$a->{subtype}} <=> $pos{$b->{subtype}}) } @$descs) {
+		$x->fxm->subtype($d->{subtype});
+		$x->task_id("$d->{id_proxy}-$d->{host_ip}-$d->{script}-$d->{md5par}-$d->{tag}");
+		$x->stdout(''); $x->stderr(''); $x->exit_code(0);
+		my ($iids,$rv,$ev) = $x->modules_supported($d);
+		# Not the composed parameters: they carry the credentials of the device
+		$by{$d->{md5par}} ||= { stdout=>$x->stdout(), stderr=>$x->stderr(), err_num=>$x->err_num(), err_str=>$x->err_str(),
+										exit=>$x->exit_code() };
+		my $g = $by{$d->{md5par}};
+		push @res, { desc=>$d, values=>(ref($rv) eq 'ARRAY' ? [@$rv] : []), ev=>(ref($ev) eq 'ARRAY' ? [@$ev] : []), %$g };
+	}
+	@res = sort { $pos{$a->{desc}{subtype}} <=> $pos{$b->{desc}{subtype}} } @res;
+	return \@res;
+}
+
+#----------------------------------------------------------------------------
+# run_check($xagent, $myrange, $ip, $check_dir) -> { file, value, err_str, skipped }
+#	The check of the assistant for that range, as ProvisionLite::prov_device_app_metrics_xagent
+#	runs it: myrange is "<check>,<params>"; the script is <check_dir>/<check> (/opt/cnm-sp/_check);
+#	root on localhost; its first line, if it is a number, is the value (0: the device does not
+#	have it)
+#----------------------------------------------------------------------------
+sub run_check {
+my ($x,$range,$ip,$cdir)=@_;
+	my ($base,$params) = split(',', $range, 2);
+	$params = '' if (! defined $params);
+	my $file = ($base =~ m{/}) ? $base : "$cdir/$base";
+	return { file=>$file, skipped=>"no existe $file" } if (! -f $file);
+	my $cred = $x->store()->get_device_credentials($x->dbh(), { 'ip'=>$ip });
+	my %ev = ( 'file_script'=>$file, 'params'=>'', 'proxy_type'=>'', 'proxy_user'=>'root', 'proxy_pwd'=>'', 'proxy_passphrase'=>'',
+				  'proxy_host'=>'localhost', 'proxy_port'=>'', 'task_id'=>'', 'timeout'=>60 );
+	$x->exec_vector(\%ev);
+	$ev{'params'} = $x->_compose_params($params, $ip, $cred);
+	return { file=>$file, skipped=>"el dispositivo no tiene las credenciales que pide" } if ($ev{'params'} =~ /\$sec/);
+	$ev{'host_ip'} = $ip;
+	$ev{'task_id'} = $ip.'-'.$base.'-'.substr(md5_hex($ev{'params'}),0,8);
+	$x->exec_vector(\%ev);
+	my $out = $x->execScript();
+	my $v = ((ref($out) eq 'ARRAY') && (defined $out->[0]) && ($out->[0] =~ /^\d+$/)) ? $out->[0] : undef;
+	return { file=>$file, value=>$v, err_num=>$x->err_num(), err_str=>$x->err_str(), first=>((ref($out) eq 'ARRAY') ? $out->[0] : undef) };
+}
+
+#----------------------------------------------------------------------------
+# shown_params($params) -> text: the parameters of a metric to show; a secret is never shown,
+#	and the IP is the one of the device
+#----------------------------------------------------------------------------
+sub shown_params {
+my ($params,$ip)=@_;
+	my @o=();
+	while ($params =~ /\[(.*?);(.*?);(.*?);(.*?)\]/g) {
+		my ($pf,$v,$t)=($1,$3,$4);
+		push @o, "$pf ".(($t eq '1') ? '****' : ($t eq '2') ? $ip : $v);
+	}
+	return join(' ', @o);
+}
+
+1;

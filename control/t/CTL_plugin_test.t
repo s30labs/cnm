@@ -1,0 +1,154 @@
+#!/usr/bin/perl -w
+#------------------------------------------------------------------------------
+# Test of CNMControl::PluginTest and "cnm-control plugin test" (20261209-cnmcontrol-0010;
+# PROY-CNM-Metricas-Nuevas-Plan, N2): the metrics of a descriptor, run as the crawler runs them,
+# checked against what the descriptor declares. Without the engine: the descriptions, the checks
+# (each one, red), the run with a fake Crawler::Xagent, and the errors of the command that come
+# before the database. The run against the database is in the test of the patch (D11).
+#
+#   cd /opt/cnm/control && perl t/CTL_plugin_test.t
+#------------------------------------------------------------------------------
+use FindBin; use lib "$FindBin::Bin/../lib";
+use strict;
+use Test::More;
+use File::Temp qw(tempdir);
+use File::Path qw(make_path);
+use JSON;
+use CNMControl::Plugin;
+use CNMControl::PluginTest;
+
+sub dc { return JSON->new->decode(JSON->new->encode($_[0])); }
+my $SN = 'linux_metric_tcp_check.pl';
+my $D = {
+	version=>1, plugin=>'tcp-check', module=>'linux_metric_tcp_check',
+	script=>{ name=>$SN, timeout=>'20',
+				 params=>[ { prefix=>'-n', descr=>'IP', type=>'ip' }, { prefix=>'-p', descr=>'Puerto' }, { prefix=>'-t', descr=>'Timeout', default=>'2' },
+							  { prefix=>'-k', descr=>'Clave', type=>'secret', default=>'$sec.x.pwd' } ] },
+	defaults=>{ apptype=>'IPSERV.WWW', range=>'tcp-check' },
+	metrics=>[
+		{ subtype=>'xagt_004010', description=>'TIEMPO 80', items=>'T (segs)', values=>{ '-p'=>'80' } },
+		{ subtype=>'xagt_004011', description=>'ESTADO 80', tag=>'002', esp=>'MAP(1)(1,0,0)|MAP(2)(0,1,0)|MAP(3)(0,0,1)',
+		  items=>'Ok(1)|Unknown(2)|Nok(3)', values=>{ '-p'=>'80' } },
+		{ subtype=>'xagt_004012', description=>'TIEMPO 443', items=>'T (segs)', values=>{ '-p'=>'443' }, omit=>['-k'] },
+	] };
+is_deeply(CNMControl::Plugin::validate($D), [], 'el descriptor de la prueba es valido');
+
+#=== descs =========================================================================
+my ($ds,$sk,$e) = CNMControl::PluginTest::descs($D, [], [], '10.0.0.1');
+is($e, undef, 'descs: sin error');
+is(scalar(@$ds), 3, 'descs: las 3 metricas');
+is_deeply($sk, [], 'descs: ninguna sin probar');
+my %d0 = %{$ds->[0]};
+is_deeply([ @d0{qw(host_ip subtype tag items esp cfg iid id_proxy module timeout)} ],
+			 [ '10.0.0.1', 'xagt_004010', '001', 'T (segs)', 'o1', '1', 'ALL', '1', 'mod_xagent_get', '20' ],
+			 'descs: los campos que usa la ejecucion (como work_xagent), con el timeout del script');
+is($ds->[0]{params}, '[-n;IP;;2]:[-p;Puerto;80;0]:[-t;Timeout;2;0]:[-k;Clave;$sec.x.pwd;1]', 'descs: los parametros, como build');
+is($ds->[0]{md5par}, $ds->[1]{md5par}, 'descs: dos metricas con los mismos parametros, el mismo md5par');
+isnt($ds->[0]{md5par}, $ds->[2]{md5par}, 'descs: otros parametros, otro md5par');
+($ds) = CNMControl::PluginTest::descs($D, ['xagt_004011'], [], '10.0.0.1');
+is_deeply([ map { $_->{subtype} } @$ds ], ['xagt_004011'], 'descs --metric: solo esa');
+(undef,undef,$e) = CNMControl::PluginTest::descs($D, ['xagt_009999'], [], '10.0.0.1');
+like($e, qr/--metric xagt_009999: no es una metrica del descriptor \(tiene xagt_004010, xagt_004011, xagt_004012\)/, 'descs --metric: una que no existe, error');
+($ds) = CNMControl::PluginTest::descs($D, [], ['-p=8080'], '10.0.0.1');
+is_deeply([ map { $_->{params} =~ /\[-p;Puerto;(\d+);0\]/ ? $1 : 'x' } @$ds ], ['8080','8080','8080'], 'descs --set -p=8080: en todas');
+(undef,undef,$e) = CNMControl::PluginTest::descs($D, [], ['-x=1'], '10.0.0.1');
+like($e, qr/--set -x: el script no tiene ese parametro \(tiene -k, -n, -p, -t\)/, '--set de un parametro que no existe, error');
+(undef,undef,$e) = CNMControl::PluginTest::descs($D, [], ['-n=1.2.3.4'], '10.0.0.1');
+like($e, qr/--set -n: es la IP del dispositivo/, '--set de la IP, error');
+(undef,undef,$e) = CNMControl::PluginTest::descs($D, [], ['-p'], '10.0.0.1');
+like($e, qr/--set -p: tiene que ser PREFIJO=VALOR/, '--set sin =, error');
+{ my $d = dc($D); $d->{metrics}[2]{disabled} = ['-t'];
+  my ($x) = CNMControl::PluginTest::descs($d, ['xagt_004012'], ['-t=5'], '10.0.0.1');
+  like($x->[0]{params}, qr/\[-t;Timeout;5;0\]/, '--set de un parametro desactivado en una metrica: se activa para la prueba'); }
+{ my $d = dc($D); $d->{metrics}[1]{cfg} = '2';
+  my ($x,$s) = CNMControl::PluginTest::descs($d, [], [], '10.0.0.1');
+  is(scalar(@$x), 2, 'una metrica con instancias (cfg 2) no se prueba');
+  like($s->[0], qr/xagt_004011: metrica con instancias \(cfg 2\)/, 'y se dice'); }
+is_deeply(dc($D), $D, 'descs no cambia el descriptor');
+
+#=== tags ==========================================================================
+is_deeply(CNMControl::PluginTest::tags("<001> TCP Port (80) Latency = 0.002\n<002> TCP Port (80) Status = 1\n[001][x]evento\nbasura\n"),
+			 { '001'=>'0.002', '002'=>'1' }, 'tags: las lineas <tag> ... = valor; no las de evento ni otras');
+is_deeply(CNMControl::PluginTest::tags("<001> Vacio = \n"), { '001'=>'' }, 'tags: un valor vacio');
+is_deeply(CNMControl::PluginTest::tags(undef), {}, 'tags: sin salida');
+
+#=== check_metric ==================================================================
+($ds) = CNMControl::PluginTest::descs($D, [], [], '10.0.0.1');
+my ($m1,$m2) = @$ds;
+my $OUT = "<001> Latency = 0.002\n<002> Status = 1\n";
+sub chk { my ($m,$r)=@_; return join(' | ', @{ CNMControl::PluginTest::check_metric($m, { err_num=>0, err_str=>'[OK]', stdout=>$OUT, values=>['0.002'], %$r }) }); }
+is(chk($m1, {}), '', 'check: todo bien, ningun problema');
+is(chk($m2, { values=>[1,0,0] }), '', 'check: MAP bien (3 items, 3 valores)');
+like(chk($m1, { err_num=>100, err_str=>'por STDERR RC=fallo' }), qr/el script da error \(por STDERR RC=fallo\)/, 'check rojo: el script da error');
+like(chk($m1, { stdout=>"<002> Status = 1\n" }), qr/su salida no trae <001> \(trae <002>\)/, 'check rojo: falta su etiqueta');
+like(chk($m1, { stdout=>"nada\n" }), qr/su salida no trae <001> \(no trae ninguna etiqueta\)/, 'check rojo: ninguna etiqueta');
+like(chk($m2, { values=>[1,0] }), qr/da 2 valores y la metrica tiene 3 items/, 'check rojo: menos valores que items');
+like(chk($m1, { values=>[] }), qr/da 0 valores y la metrica tiene 1 items/, 'check rojo: sin valores');
+like(chk($m1, { values=>['-1'] }), qr/v1 sin dato \(-1\)/, 'check rojo: -1 (valor vacio en la salida)');
+like(chk($m1, { values=>['U'] }), qr/v1 sin dato \(U\)/, 'check rojo: U');
+like(chk($m1, { values=>['abc'] }), qr/v1 no es un numero \(abc\)/, 'check rojo: no es un numero');
+is(chk($m1, { values=>['1.5e-3'] }), '', 'check: notacion cientifica vale');
+like(chk($m2, { values=>[0,0,0], stdout=>"<002> Status = 7\n" }), qr/<002> da 7, que no es ninguno de los valores de esp \(1, 2, 3\)/, 'check rojo: un valor que MAP no tiene');
+{ my %m = %$m2; $m{esp} = 'MAP(1)(1,0,0)|o2';
+  is(chk(\%m, { values=>[1,0,0], stdout=>"<002> Status = 7\n" }), '', 'check: esp que no es solo MAP, no se mira el valor'); }
+{ my %m = %$m1; $m{tag}='001|003'; $m{items}='a|b';
+  like(chk(\%m, { values=>[1,2] }), qr/su salida no trae <003>/, 'check rojo: una metrica de varias etiquetas, falta una'); }
+
+#=== shown_params ==================================================================
+is(CNMControl::PluginTest::shown_params($m1->{params}, '10.0.0.1'), '-n 10.0.0.1 -p 80 -t 2 -k ****', 'shown_params: la IP del dispositivo; un secreto, nunca');
+is(CNMControl::PluginTest::shown_params('tcp-check,[-n;IP;;2]:[-p;Puerto;80;0]', '10.0.0.1'), '-n 10.0.0.1 -p 80', 'shown_params: de un myrange');
+
+#=== run_xagent con un Crawler::Xagent falso ======================================
+{
+	package FakeX;
+	sub new { my ($c,%a)=@_; return bless { %a, runs=>[], st=>'', se=>'', ex=>0, en=>0, es=>'[OK]' }, $c; }
+	sub fxm { return $_[0]; } sub subtype { $_[0]{sub}=$_[1]; }
+	sub task_id { $_[0]{tid}=$_[1]; }
+	sub stdout { $_[0]{st}=$_[1] if (@_>1); return $_[0]{st}; }
+	sub stderr { $_[0]{se}=$_[1] if (@_>1); return $_[0]{se}; }
+	sub exit_code { $_[0]{ex}=$_[1] if (@_>1); return $_[0]{ex}; }
+	sub err_num { return $_[0]{en}; } sub err_str { return $_[0]{es}; }
+	# As core_xagent_get: the script runs once by parameters; the second one comes from its cache
+	sub modules_supported { my ($s,$d)=@_; $s->{en}=0; $s->{es}='[OK]';
+		if (! $s->{seen}{$d->{md5par}}++) { push @{$s->{runs}}, $d->{subtype}; $s->{st} = $s->{out}{$d->{md5par}}; $s->{en} = $s->{err}{$d->{md5par}} || 0; $s->{es} = $s->{en} ? 'fallo' : '[OK]'; }
+		return (['ALL'], $s->{val}{$d->{subtype}}, ['ev']); }
+}
+($ds) = CNMControl::PluginTest::descs($D, [], [], '10.0.0.1');
+my $x = FakeX->new(out=>{ $ds->[0]{md5par}=>"<001> L = 0.1\n<002> S = 1\n", $ds->[2]{md5par}=>"<001> L = 0.2\n<002> S = 3\n" },
+						 err=>{ $ds->[2]{md5par}=>100 }, val=>{ xagt_004010=>['0.1'], xagt_004011=>[1,0,0], xagt_004012=>['0.2'] });
+my $res = CNMControl::PluginTest::run_xagent($x, $ds);
+is_deeply([ map { $_->{desc}{subtype} } @$res ], ['xagt_004010','xagt_004011','xagt_004012'], 'run_xagent: los resultados en el orden del descriptor');
+is(scalar(@{$x->{runs}}), 2, 'run_xagent: el script se ejecuta una vez por parametros');
+is($res->[1]{stdout}, "<001> L = 0.1\n<002> S = 1\n", 'run_xagent: la metrica que sale de la cache lleva la salida del script de sus parametros');
+is_deeply($res->[1]{values}, [1,0,0], 'run_xagent: y sus valores');
+is($res->[2]{err_num}, 100, 'run_xagent: el error del script, en las metricas de sus parametros');
+is($res->[0]{err_num}, 0, 'run_xagent: y no en las otras');
+is(join(' | ', @{ CNMControl::PluginTest::check_metric($res->[2]{desc}, $res->[2]) }), 'el script da error (fallo)', 'run_xagent + check: el error sale como problema');
+{ my $y = FakeX->new(out=>$x->{out}, err=>{}, val=>$x->{val});
+  my $r2 = CNMControl::PluginTest::run_xagent($y, [ $ds->[0], $ds->[2], $ds->[1] ]);
+  is_deeply([ map { $_->{desc}{subtype} } @$r2 ], ['xagt_004010','xagt_004012','xagt_004011'], 'run_xagent: el orden de entrada, aunque se agrupe por parametros'); }
+
+#=== el comando, hasta la base de datos ===========================================
+SKIP: {
+	my $cc = "$FindBin::Bin/../bin/cnm-control";
+	my $libok = (-f '/opt/crawler/bin/SupportDir.pm') || grep { -f "$_/SupportDir.pm" } split(/:/, $ENV{PERL5LIB} || '');
+	skip('sin /opt/crawler/bin (SupportDir.pm): el comando no arranca', 9) if (! $libok);
+	my $tmp = tempdir(CLEANUP=>1);
+	my $pd = "$tmp/tcp-check"; make_path("$pd/xagent/base");
+	open(my $fh, '>', "$pd/linux_metric_tcp_check.json") or die; print $fh CNMControl::Plugin::descriptor_json($D); close($fh);
+	sub run { my $out = `$_[0] 2>&1`; return ($? >> 8, $out); }
+	my ($rc,$out) = run("$cc plugin test $pd");
+	is($rc, 2, 'plugin test sin --device: rc 2'); like($out, qr/falta --device/, 'y lo dice');
+	($rc,$out) = run("$cc plugin build $pd --metric xagt_004010");
+	is($rc, 2, '--metric con build: rc 2');
+	($rc,$out) = run("$cc plugin test $pd --device 10.0.0.1");
+	is($rc, 1, 'sin el script en xagent/base: rc 1'); like($out, qr/no existe .*xagent\/base\/linux_metric_tcp_check\.pl/, 'y lo dice');
+	open($fh, '>', "$pd/xagent/base/$SN") or die; print $fh "#!/usr/bin/perl\n"; close($fh); chmod(0644, "$pd/xagent/base/$SN");
+	($rc,$out) = run("$cc plugin test $pd --device 10.0.0.1");
+	is($rc, 1, 'el script no es ejecutable: rc 1'); like($out, qr/no es ejecutable/, 'y lo dice');
+	chmod(0755, "$pd/xagent/base/$SN");
+	($rc,$out) = run("$cc plugin test $pd --device 10.0.0.1 --set -x=1");
+	is($rc, 1, '--set de un parametro que no existe: rc 1 (antes de ir a la base)'); like($out, qr/--set -x: el script no tiene ese parametro/, 'y lo dice');
+}
+
+done_testing();

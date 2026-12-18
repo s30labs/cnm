@@ -559,6 +559,33 @@ cnm-control plugin build  /opt/cnm-sp/tcp-check   # los ficheros desde el descri
 - **Versión 1**: scripts y métricas xagent. Las aplicaciones, SNMP y las alertas remotas, más
   adelante; `import` las rechaza. Los ficheros tienen que estar en UTF-8.
 
+### Probar las métricas antes de instalarlas (`plugin test`)
+
+```
+cnm-control plugin test /opt/cnm-sp/tcp-check --device servidor.dominio
+cnm-control plugin test DIR --device 10.1.1.1 --metric xagt_004011 --set -p=8080
+```
+
+- **Como el crawler**: cada métrica se ejecuta con `Crawler::Xagent` (`modules_supported`, como
+  `do_task`), con las filas que da el descriptor: el proxy de `proxy_list`, los parámetros con
+  las credenciales del dispositivo y su IP, el script con `sudo -E -u <usuario del proxy>`, los
+  valores de cada etiqueta y las funciones de `esp`. Lo único distinto: el script se toma de
+  `DIR/xagent/base`, sin instalar nada.
+- **Qué comprueba**, en cada métrica: que el script no dé error (lo que el motor cuenta como
+  error: salida por stderr o tiempo agotado); que su salida traiga las etiquetas de su `tag`;
+  tantos valores como `items`; ninguno sin dato (`-1`, `U`) ni que no sea un número; y, si `esp`
+  es solo `MAP(...)`, que el valor de la etiqueta sea uno de los que mapea.
+- **El `_check` del asistente**: uno por `range` de las métricas probadas, ejecutado como lo hace
+  el asistente (`_check/<range>` junto al plugin, con los parámetros de `myrange`, como root en
+  localhost). Enseña lo que da (0: el asistente no asignaría esas métricas) y es un problema si su
+  primera línea no es un número.
+- `--device`: un dispositivo de CNM (nombre.dominio o IP), o una IP que no lo es (entonces, sin
+  credenciales). `--metric` (se repite): solo esas. `--set PREFIJO=VALOR` (se repite): ese valor
+  en todas, para probar otro puerto, por ejemplo; la IP no, que es la de `--device`. Un parámetro
+  secreto nunca se escribe en la salida.
+- rc=0 sin problemas, 1 con alguno, 2 si la orden está mal. Las métricas con instancias
+  (`cfg` 2) aún no se prueban: se dice.
+
 ## Pruebas
 
 ```
