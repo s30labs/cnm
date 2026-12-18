@@ -38,7 +38,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.42';
+my $VERSION     = '0.43';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -879,6 +879,8 @@ my ($what,$dir,@rest)=@_;
 		fail("plugin import $name: $e") if ($e);
 		my ($ds,$ie) = CNMControl::Plugin::import_rows($r,$name);
 		fail("plugin import $name: $ie") if ($ie);
+		my @ve = map { my $d=$_; map { "$d->{module}: $_" } @{ CNMControl::Plugin::validate($d) } } @$ds;
+		fail("plugin import $name: el descriptor que sale de sus ficheros no es valido:\n  ".join("\n  ", @ve)) if (@ve);
 		my @exist = grep { -e "$dir/$_->{module}.json" } @$ds;
 		fail("plugin import $name: ya existe ".join(', ', map { "$_->{module}.json" } @exist)." (con --force se sustituye)") if (@exist && ! $o{force});
 		my $df = CNMControl::Plugin::compare(CNMControl::Plugin::all_rows($ds), $r);
@@ -888,13 +890,16 @@ my ($what,$dir,@rest)=@_;
 			open(my $fh, '>:raw', "$f.tmp$$") or fail("$f: $!");
 			print $fh CNMControl::Plugin::descriptor_json($d); close($fh) or fail("$f: $!");
 			chmod(0644, "$f.tmp$$"); rename("$f.tmp$$", $f) or fail("$f: $!");
-			my $nm = scalar(@{$d->{metrics}}); my $na = 0; $na += scalar(@{ $_->{monitors} || [] }) foreach (@{$d->{metrics}});
-			print "plugin import $name: $f ($d->{script}{name}: ".scalar(@{ $d->{script}{params} || [] })." parametros, $nm metricas, $na monitores); da las mismas filas que sus ficheros\n";
+			my $nm = scalar(@{ $d->{metrics} || [] }); my $na = 0; $na += scalar(@{ $_->{monitors} || [] }) foreach (@{ $d->{metrics} || [] });
+			my $np = scalar(@{ $d->{apps} || [] });
+			print "plugin import $name: $f ($d->{script}{name}: ".scalar(@{ $d->{script}{params} || [] })." parametros, $nm metricas, $na monitores".($np ? ", $np aplicaciones" : '')."); da las mismas filas que sus ficheros\n";
 		}
+		plugin_warnings('import',$name,$ds);
 		return 0;
 	}
 	my ($ds,$le) = CNMControl::Plugin::load($dir);
 	fail("plugin $what $name:\n  ".join("\n  ", split(/\n/,$le))) if ($le);
+	plugin_warnings($what,$name,$ds);
 	if ($what eq 'diff') {
 		my ($r,$e) = CNMControl::Plugin::read_plugin($dir);
 		fail("plugin diff $name: $e") if ($e);
@@ -914,6 +919,12 @@ my ($what,$dir,@rest)=@_;
 	return 0;
 }
 
+# The warnings of some descriptors (what is allowed and should be looked at)
+sub plugin_warnings {
+my ($what,$name,$ds)=@_;
+	foreach my $d (@$ds) { print "plugin $what $name: AVISO $d->{module}: $_\n" foreach (@{ CNMControl::Plugin::warnings($d) }); }
+}
+
 #----------------------------------------------------------------------------
 # plugin test DIR --device D: its metrics against D, as the crawler runs them (CNMControl::PluginTest)
 #----------------------------------------------------------------------------
@@ -922,6 +933,9 @@ my ($dir,$name)=@_;
 	usage("plugin test: falta --device (nombre.dominio o IP)") if (! defined $o{device});
 	my ($ds,$le) = CNMControl::Plugin::load($dir);
 	fail("plugin test $name:\n  ".join("\n  ", split(/\n/,$le))) if ($le);
+	plugin_warnings('test',$name,$ds);
+	my $me = CNMControl::PluginTest::check_metrics($ds, $o{metric});
+	fail("plugin test $name: $me") if ($me);
 	foreach my $d (@$ds) {
 		my (undef,undef,$e) = CNMControl::PluginTest::descs($d, $o{metric}, $o{set}, '');
 		fail("plugin test $name: $e") if ($e);
@@ -946,11 +960,14 @@ my ($dir,$name)=@_;
 	foreach my $d (@$ds) {
 		my $sdir = "$dir/xagent/base";
 		my ($descs,$skip) = CNMControl::PluginTest::descs($d, $o{metric}, $o{set}, $ip);
+		next if ((! @$descs) && (! @$skip));
 		print "plugin test $name: $d->{script}{name} contra $who\n";
 		print "  NO SE PRUEBA  $_\n" foreach (@$skip);
 		next if (! @$descs);
 		my ($x,$xe) = CNMControl::PluginTest::engine($sdir);
 		fail("plugin test $name: $xe") if ($xe);
+		# The passwords of the device and of the proxies never reach the log (Xagent logs the CMD)
+		CNMControl::PluginTest::protect($x, $ip);
 		foreach my $r (@{ CNMControl::PluginTest::run_xagent($x, $descs) }) {
 			my $m = $r->{desc}; $n++;
 			my $p = CNMControl::PluginTest::check_metric($m, $r);

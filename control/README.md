@@ -519,8 +519,8 @@ sustituye un perfil que ya existe sin `--force`.
 
 ## Plugins de `/opt/cnm-sp`: el descriptor (`plugin`)
 
-Un plugin de métricas xagent se describe con un fichero JSON corto, `<plugin>/<módulo>.json`,
-junto a su script, y de él salen sus ficheros (`update/db/Init/…`, `install`). Sustituye a
+Un plugin de métricas y aplicaciones xagent se describe con un fichero JSON corto por script,
+`<plugin>/<módulo>.json`, junto a su script, y de él salen sus ficheros (`update/db/Init/…`, `install`). Sustituye a
 `designer/gconf-proxy` (PROY-CNM-Metricas-Nuevas-Plan). No toca la base de datos: el plugin se
 instala como siempre, con su `install`.
 
@@ -556,8 +556,30 @@ cnm-control plugin build  /opt/cnm-sp/tcp-check   # los ficheros desde el descri
 - **Errores**: una clave desconocida (un nombre mal escrito), un subtipo o un monitor repetido,
   un monitor con un valor (`v4`) que la métrica no tiene en sus `items`, un valor de un parámetro
   que el script no tiene… Cada uno, con su fichero y su métrica.
-- **Versión 1**: scripts y métricas xagent. Las aplicaciones, SNMP y las alertas remotas, más
-  adelante; `import` las rechaza. Los ficheros tienen que estar en UTF-8.
+- **El `_check` del asistente**: `range` es su nombre, y `myrange` lleva los parámetros
+  activos. Si el `_check` no los acepta todos, `range_params` dice cuáles recibe (por ejemplo
+  `["-n","-u","-p"]` en `wmi-services`: `_check/wmi-check` no acepta `-f`). Vale en la métrica,
+  en `defaults` y en la aplicación.
+- **Credenciales**: un parámetro `"type": "secret"` tiene como valor `$sec.<tipo>.user` o
+  `$sec.<tipo>.pwd`, o ninguno, en el script, en `defaults` y en cada métrica y aplicación,
+  también si está desactivado. Otro valor es un error: una clave no se escribe en un plugin.
+- **Aviso**: un script con métricas o aplicaciones y sin parámetro `"type": "ip"` no se puede
+  asociar a dispositivos desde la consola (puede llevar uno ficticio). Sale como `AVISO`, en
+  `import`, `diff`, `build` y `test`; no es un error.
+- **Versión 2: aplicaciones xagent** (`cfg_monitor_apps`, `cfg_app_param` y su ayuda), en
+  `"apps"`, con `"version": 2`. Cada una lleva `aname` y `name`; lo demás, como las métricas:
+  `values`, `disabled`, `omit`, `range`, `range_params`, `tip`, y sus campos si no son los de
+  siempre (`platform` `*`, `iptab` según tenga parámetro ip, `ready` 1, `format` 1…):
+
+  ```json
+  { "version": 2, "plugin": "wmi-services", "module": "linux_app_wmi_services",
+    "script": { "name": "linux_app_wmi_services.pl", "params": [ ... ] },
+    "apps": [ { "aname": "app_get_services", "name": "OBTENER LOS SERVICIOS WINDOWS",
+                "subtype": "Win", "apptype": "SO.WINDOWS", "platform": "win", "range": "wmi-check" } ] }
+  ```
+- **Lo que aún no sabe**: aplicaciones SNMP y de latencia, métricas SNMP (`designer/gconf`),
+  alertas remotas; `import` las rechaza. Los textos de `lang/<idioma>/` no se leen ni se
+  escriben: se mantienen a mano. Los ficheros tienen que estar en UTF-8.
 
 ### Probar las métricas antes de instalarlas (`plugin test`)
 
@@ -581,10 +603,17 @@ cnm-control plugin test DIR --device 10.1.1.1 --metric xagt_004011 --set -p=8080
   primera línea no es un número.
 - `--device`: un dispositivo de CNM (nombre.dominio o IP), o una IP que no lo es (entonces, sin
   credenciales). `--metric` (se repite): solo esas. `--set PREFIJO=VALOR` (se repite): ese valor
-  en todas, para probar otro puerto, por ejemplo; la IP no, que es la de `--device`. Un parámetro
-  secreto nunca se escribe en la salida.
-- rc=0 sin problemas, 1 con alguno, 2 si la orden está mal. Las métricas con instancias
-  (`cfg` 2) aún no se prueban: se dice.
+  en todas, para probar otro puerto o servicio, por ejemplo; la IP no, que es la de `--device`, y
+  una credencial solo con `$sec.<tipo>.user` o `.pwd`. Un parámetro secreto nunca se escribe en
+  la salida.
+- **Las claves no llegan al log**: antes de ejecutar, las del dispositivo y las de los proxies
+  se registran con `log_secret`, y el log del motor (la orden de `SCRIPT_START`) las escribe como
+  `****`. El usuario queda visible, como en `actionsd`.
+- rc=0 sin problemas, 1 con alguno, 2 si la orden está mal. No se prueban, y se dice: las
+  métricas con instancias (`cfg` 2), las `COUNTER` con un `esp` que no es solo `oN` (el motor
+  necesita la lectura anterior) y las aplicaciones.
+- **Qué hace paso a paso**, qué toca en el appliance y su riesgo:
+  `PROC-CNM-cnm-control-Recetas` §3.20 (cnm-docs).
 
 ## Pruebas
 

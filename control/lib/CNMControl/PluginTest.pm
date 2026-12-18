@@ -23,9 +23,11 @@ use warnings;
 use JSON ();
 use Digest::MD5 qw(md5_hex);
 use CNMControl::Plugin;
-use vars qw($VERSION $FILE_CONF);
-$VERSION = '0.1';
+use vars qw($VERSION $FILE_CONF $LOG_MODE);
+$VERSION = '0.2';
 $FILE_CONF = '/cfg/onm.conf';
+# The log of the engine: syslog (Crawler LOG_SYSLOG); the tests set 2 (its standard output)
+$LOG_MODE = 1;
 
 # The line of a tag in the output of a script, as core_xagent_get reads it (Crawler/Xagent.pm)
 my $TAG_RE = qr/^<(.*?)>.*?\=\s*(.*?)\s*$/;
@@ -43,15 +45,16 @@ my ($d,$want,$set,$ip)=@_;
 	my ($srow) = @{ $r->{cfg_monitor_agent_script} };
 	my @rows = @{ $r->{cfg_monitor_agent} };
 	if ($want && @$want) {
-		my %have = map { $_->{subtype}=>1 } @rows;
-		my @bad = grep { ! $have{$_} } @$want;
-		return (undef, undef, "--metric ".join(', ',@bad).": no es una metrica del descriptor (tiene ".join(', ', map { $_->{subtype} } @rows).")") if (@bad);
 		my %w = map { $_=>1 } @$want;
 		@rows = grep { $w{$_->{subtype}} } @rows;
 	}
 	my (@out,@skip)=();
+	push @skip, map { "aplicacion $_->{aname}: las aplicaciones no se prueban en esta version" } @{ $r->{cfg_monitor_apps} || [] } if (! ($want && @$want));
 	foreach my $row (@rows) {
 		if ($row->{cfg} ne '1') { push @skip, "$row->{subtype}: metrica con instancias (cfg $row->{cfg}); esta version solo prueba las de cfg 1"; next; }
+		# COUNTER with an esp that is not only oN: the engine needs the previous reading
+		# (/opt/data/mdata/counter/<file>, Crawler/Store.pm get_delta_from_file)
+		if (($row->{mode} =~ /counter/i) && grep { $_ !~ /^o\d+$/ } split(/\|/, $row->{esp})) { push @skip, "$row->{subtype}: COUNTER con esp $row->{esp}: el motor necesita la lectura anterior; no se prueba"; next; }
 		# The fields of work_xagent that the run uses (Crawler/Store.pm, work_table_to_file)
 		push @out, { host_ip=>$ip, name=>$row->{subtype}, subtype=>$row->{subtype}, descr=>$row->{description},
 						 class=>$row->{class}, items=>$row->{items}, module=>$row->{module}, nparams=>$row->{nparams},
@@ -62,6 +65,20 @@ my ($d,$want,$set,$ip)=@_;
 						 md5par=>substr(md5_hex($row->{params}),0,8) };
 	}
 	return (\@out, \@skip, undef);
+}
+
+#----------------------------------------------------------------------------
+# check_metrics(\@descriptors, \@subtypes) -> $error: each one of --metric has to be a metric of one
+#	of the descriptors of the plugin (a plugin can have several: one per script)
+#----------------------------------------------------------------------------
+sub check_metrics {
+my ($ds,$want)=@_;
+	return undef if (! ($want && @$want));
+	my @have = map { CNMControl::Plugin::subtype_of($_->[0],$_->[1]) } map { my $d=$_; map { [ $d, $_ ] } @{ $d->{metrics} || [] } } @$ds;
+	my %h = map { $_=>1 } @have;
+	my @bad = grep { ! $h{$_} } @$want;
+	return "--metric ".join(', ',@bad).": no es una metrica del plugin (tiene ".(@have ? join(', ', @have) : 'ninguna').")" if (@bad);
+	return undef;
 }
 
 #----------------------------------------------------------------------------
@@ -78,9 +95,10 @@ my ($d,$set)=@_;
 		return (undef, "--set $x: tiene que ser PREFIJO=VALOR (por ejemplo -p=443)") if (! defined $k);
 		return (undef, "--set $k: el script no tiene ese parametro (tiene ".join(', ', sort keys %ptype).")") if (! exists $ptype{$k});
 		return (undef, "--set $k: es la IP del dispositivo, que se toma de --device") if ($ptype{$k} eq 'ip');
+		return (undef, "--set $k: es una credencial; su valor tiene que ser \$sec.<tipo>.user o \$sec.<tipo>.pwd, que el motor cambia por la del dispositivo (una clave no se escribe en la orden)") if (($ptype{$k} eq 'secret') && ($v !~ /^\$sec\.[\w\-]+\.(user|pwd)$/));
 		$sv{$k}=$v;
 	}
-	foreach my $m (@{ $dc->{metrics} }) {
+	foreach my $m (@{ $dc->{metrics} || [] }) {
 		foreach my $k (keys %sv) {
 			$m->{values}{$k} = $sv{$k};
 			$m->{disabled} = [ grep { $_ ne $k } @{ $m->{disabled} } ] if (ref($m->{disabled}) eq 'ARRAY');
@@ -146,7 +164,7 @@ my ($dir)=@_;
 		my $rcfg = ONMConfig::conf_base($FILE_CONF);
 		die "no se puede leer $FILE_CONF\n" if (ref($rcfg) ne 'HASH');
 		my $o = Crawler::Xagent->new(name=>'cnm-control', store_path=>'/opt/data/rrd/', lapse=>300, cfg=>$rcfg, range=>0,
-											  log_level=>'info', mode_flag=>{ rrd=>0, alert=>0, db=>0, spool=>0 }, script_dir=>$dir);
+											  log_level=>'info', log_mode=>$LOG_MODE, mode_flag=>{ rrd=>0, alert=>0, db=>0, spool=>0 }, script_dir=>$dir);
 		my $store = $o->create_store();
 		my $dbh = $store->open_db();
 		die "no se puede conectar con la base de datos\n" if (! $dbh);
@@ -158,6 +176,21 @@ my ($dir)=@_;
 	};
 	return (undef, "no se puede preparar la ejecucion: ".($@ || 'error desconocido')) if (! $x);
 	return ($x, undef);
+}
+
+#----------------------------------------------------------------------------
+# protect($xagent, $ip) -> number of values: the passwords of the device and those of the proxies,
+#	registered so that they never reach the log, at any level (Crawler::log_secret; as
+#	Crawler/Actions.pm does): execScript logs the command with the credentials in it
+#----------------------------------------------------------------------------
+sub protect {
+my ($x,$ip)=@_;
+	my $n=0;
+	my $c = $x->store()->get_device_credentials($x->dbh(), { 'ip'=>$ip });
+	foreach my $i (keys %{ $c || {} }) { $n += $x->log_secret(map { $c->{$i}{$_} } grep { /pwd/ } keys %{ $c->{$i} }); }
+	my $p = $x->proxies() || {};
+	$n += $x->log_secret(map { ($_->{proxy_pwd}, $_->{proxy_passphrase}) } values %$p);
+	return $n;
 }
 
 #----------------------------------------------------------------------------

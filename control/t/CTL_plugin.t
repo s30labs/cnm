@@ -52,7 +52,7 @@ err(sub { $_[0]{script}{params}[1]{type} = 'numero'; }, qr/"type" es normal, sec
 err(sub { $_[0]{script}{params}[1]{prefix} = '-n'; }, qr/el prefijo "-n" se repite/, 'prefijo repetido');
 err(sub { delete $_[0]{metrics}[0]{subtype}; }, qr/falta "subtype" o "key"/, 'sin subtype ni key');
 err(sub { $_[0]{metrics}[0]{tag} = ''; }, qr/"tag" vacio/, 'tag vacio');
-err(sub { $_[0]{version} = 2; }, qr/"version": 1/, 'version');
+err(sub { $_[0]{version} = 3; }, qr/"version": 1 o 2/, 'version');
 err(sub { $_[0]{plugin} = '../x'; }, qr/"plugin": falta, o no es un nombre/, 'plugin con una ruta');
 err(sub { delete $_[0]{script}; }, qr/"script": falta/, 'sin script');
 is_deeply(CNMControl::Plugin::validate([]), [ 'el descriptor no es un objeto JSON' ], 'no es un objeto');
@@ -123,9 +123,9 @@ is(scalar(@{$R->{tips}}), 3, 'tips: los que tienen tip (el script, una metrica y
 	$r2 = dc($R); $r2->{cfg_monitor_param} = [ grep { ! ($_->{subtype} eq 'xagt_004011' && $_->{hparam} eq substr(md5_hex("${SN}2"),0,8)) } @{$r2->{cfg_monitor_param}} ];
 	($ds,$e) = CNMControl::Plugin::import_rows($r2,'tcp-check');
 	is_deeply($ds->[0]{metrics}[1]{omit}, ['-t'], 'import: sin la fila de un parametro, omit');
-	$r2 = dc($R); $r2->{cfg_monitor_apps} = [ { aname=>'x' } ];
+	$r2 = dc($R); $r2->{cfg_monitor_apps} = [ { aname=>'x', type=>'snmp', script=>'' } ];
 	(undef,$e) = CNMControl::Plugin::import_rows($r2,'tcp-check');
-	like($e, qr/cfg_monitor_apps: la version 1 solo sabe de metricas xagent/, 'aplicaciones: todavia no');
+	like($e, qr/tiene aplicaciones que no son xagent \(x \(snmp\)\): el descriptor solo sabe de las xagent/, 'aplicaciones snmp: todavia no');
 	$r2 = dc($R); $r2->{plugin_base} = [ { a=>1 } ];
 	(undef,$e) = CNMControl::Plugin::import_rows($r2,'tcp-check');
 	like($e, qr/tablas que no conoce: plugin_base/, 'una tabla que no conoce: error');

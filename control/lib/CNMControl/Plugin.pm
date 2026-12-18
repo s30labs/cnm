@@ -4,6 +4,8 @@
 #	The plugins of /opt/cnm-sp from a short descriptor (PROY-CNM-Metricas-Nuevas-Plan, N1; it
 #	replaces designer/gconf-proxy and, later, designer/gconf). Version 1: xagent metrics (a script,
 #	its parameters, its metrics with their parameter values, their monitors and their tips).
+#	Version 2 adds xagent applications ("apps": cfg_monitor_apps, cfg_app_param and their tips).
+#	The texts of lang/<language>/ are not read nor written.
 #
 #	A plugin is <dir>/update/db/Init/<table>/*.php: each file defines rows of the array whose name
 #	is the table in capitals (update/db/db-manage.php:338-346); <dir>/install calls db-manage.php
@@ -27,7 +29,9 @@
 #	(params, nparams, iptab, myrange, script, proxy_type...) is computed, and only a value that
 #	differs is written. A metric without "subtype" takes xagt_<md5(plugin/key)[0..5]>, with "key";
 #	a monitor without "monitor", s_<subtype>-<md5(subtype/cause)[0..7]>; a parameter without
-#	"hparam", md5(script.position)[0..7], as gconf-proxy.
+#	"hparam", md5(script.position)[0..7], as gconf-proxy. A parameter of type secret (a credential)
+#	has a value $sec.<type>.user or $sec.<type>.pwd (or none); a script without a parameter of type
+#	ip cannot be associated to devices from the console (a warning: it can have a dummy one).
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Plugin;
@@ -49,18 +53,21 @@ my %FILE = (
 	cfg_monitor_agent        => 'Init-metric',
 	cfg_monitor_param        => 'Init-metric-param',
 	alert_type               => 'Init-monitor',
+	cfg_monitor_apps         => 'Init-apps',
+	cfg_app_param            => 'Init-apps-param',
 );
-# tips: three files, by tip_type
-my %TIPFILE = ( script => 'Init-script-tips', agent => 'Init-metric-tips', id_alert_type => 'Init-monitor-tips' );
+# tips: four files, by tip_type
+my %TIPFILE = ( script => 'Init-script-tips', agent => 'Init-metric-tips', id_alert_type => 'Init-monitor-tips', app => 'Init-apps-tips' );
 my @TABLES = (sort(keys %FILE), 'tips');
-# Tables that version 1 does not know: a plugin with them is not imported
-my @UNKNOWN = qw(cfg_monitor_apps cfg_app_param attr2db cfg_monitor_snmp cfg_remote_alerts cfg_monitor);
+# Tables that the descriptor does not know: a plugin with them is not imported
+my @UNKNOWN = qw(attr2db cfg_monitor_snmp cfg_remote_alerts cfg_monitor);
 
 # The fields of each row, in the order they are written
 my @SFIELDS = qw(script exec_mode timeout out_files description proxy_type cfg custom proxy_user proxy_pwd);
 my @MFIELDS = qw(subtype class description apptype itil_type tag esp iptab items vlabel mode mtype top_value module
 					  nparams params params_descr script severity cfg custom get_iid proxy proxy_type info lapse include myrange);
 my @AFIELDS = qw(monitor cause hide expr params severity mname type subtype wsize class);
+my @PFIELDS = qw(type subtype name descr cmd params iptab ready myrange enterprise cfg platform script format custom aname res ipparam apptype itil_type);
 # What a metric has if neither it nor "defaults" say it (as the published plugins)
 my %MDEF = ( class=>'proxy-linux', apptype=>'', itil_type=>'1', tag=>'001', esp=>'o1', items=>'', vlabel=>'', mode=>'GAUGE',
 				 mtype=>'STD_AREA', top_value=>'1', module=>'mod_xagent_get', params_descr=>'', severity=>'1', cfg=>'1', custom=>'0',
@@ -69,14 +76,20 @@ my %MDEF = ( class=>'proxy-linux', apptype=>'', itil_type=>'1', tag=>'001', esp=
 my %DERIVED = map { $_=>1 } qw(subtype script nparams params iptab myrange proxy_type);
 my %SDEF = ( exec_mode=>'1', timeout=>'30', description=>'', cfg=>'0', custom=>'0' );
 my %ADEF = ( hide=>'0', params=>'', severity=>'1', type=>'xagent', wsize=>'0' );
+# What an application has if it does not say it (as most of the published xagent ones)
+my %PDEF = ( type=>'xagent', subtype=>'', descr=>'', cmd=>'', params=>'', ready=>'1', enterprise=>'0', cfg=>'0', platform=>'*',
+				 format=>'1', custom=>'0', res=>'1', ipparam=>'', apptype=>'', itil_type=>'1' );
+my %PDERIVED = map { $_=>1 } qw(script myrange iptab);
+my $SEC_RE = qr/^\$sec\.[\w\-]+\.(user|pwd)$/;
 my %PTYPE = ( normal=>'0', secret=>'1', ip=>'2' );
 my %PTYPE_NAME = reverse %PTYPE;
 # The keys a descriptor can have (an unknown one is an error: it is a mistyped name)
-my %DKEYS = map { $_=>1 } qw(version plugin module script defaults metrics);
+my %DKEYS = map { $_=>1 } qw(version plugin module script defaults metrics apps);
 my %SKEYS = map { $_=>1 } (@SFIELDS, qw(name tip params));
 my %PKEYS = map { $_=>1 } qw(prefix descr type value default hparam);
-my %MKEYS = map { $_=>1 } (@MFIELDS, qw(key range values disabled omit tip monitors));
+my %MKEYS = map { $_=>1 } (@MFIELDS, qw(key range range_params values disabled omit tip monitors));
 my %AKEYS = map { $_=>1 } (@AFIELDS, qw(tip));
+my %APKEYS = map { $_=>1 } (grep { $_ ne 'type' } @PFIELDS, qw(range range_params values disabled omit tip));
 
 sub _s { my $v=shift; return defined($v) ? "$v" : ''; }
 
@@ -109,7 +122,7 @@ PHPCODE
 	return (undef, "$PHP: $!") if (! $ok);
 	my $err = ''; if (open(my $eh,'<',"$tmp/err")) { local $/; $err = <$eh> // ''; close($eh); }
 	$err =~ s/\s+$//; $err =~ s/\s*\n\s*/; /g;
-	return (undef, "sus ficheros tienen texto que no es UTF-8 (Latin-1?): la version 1 solo los lee en UTF-8") if (($? >> 8) == 3);
+	return (undef, "sus ficheros tienen texto que no es UTF-8 (Latin-1?): el descriptor solo los lee en UTF-8") if (($? >> 8) == 3);
 	return (undef, "$PHP no ha podido leer los ficheros de $dir (rc=".($? >> 8).($err ne '' ? ": $err" : '').")") if ($?);
 	my $r = eval { JSON->new->utf8->decode($json) };
 	return (undef, "$PHP: salida no valida ($@)") if (! $r);
@@ -128,7 +141,8 @@ my ($d)=@_;
 	my @e=();
 	return [ 'el descriptor no es un objeto JSON' ] if (ref($d) ne 'HASH');
 	push @e, "clave desconocida \"$_\"" foreach (grep { ! $DKEYS{$_} } sort keys %$d);
-	push @e, '"version": 1' if (_s($d->{version}) ne '1');
+	push @e, '"version": 1 o 2' if (_s($d->{version}) !~ /^[12]$/);
+	push @e, '"apps" necesita "version": 2' if ((_s($d->{version}) eq '1') && exists $d->{apps});
 	push @e, '"plugin": falta, o no es un nombre de directorio' if (_s($d->{plugin}) !~ /^[\w][\w.\-]*$/);
 	push @e, '"module": falta, o no es un nombre' if (_s($d->{module}) !~ /^\w+$/);
 	my $s = $d->{script};
@@ -150,6 +164,10 @@ my ($d)=@_;
 	my $D = ref($d->{defaults}) eq 'HASH' ? $d->{defaults} : {};
 	push @e, '"defaults" tiene que ser un objeto' if (defined($d->{defaults}) && (ref($d->{defaults}) ne 'HASH'));
 	push @e, "defaults: clave desconocida \"$_\"" foreach (grep { (! $MKEYS{$_}) || ($_ =~ /^(subtype|key|description|values|tip|monitors)$/) } sort keys %$D);
+	if (exists $D->{range_params}) {
+		if (ref($D->{range_params}) ne 'ARRAY') { push @e, 'defaults: "range_params" tiene que ser una lista'; }
+		else { foreach my $k (@{$D->{range_params}}) { push @e, "defaults: \"range_params\": el script no tiene el parametro \"$k\"" if (! exists $prefix{$k}); } }
+	}
 	my @m = @{ ref($d->{metrics}) eq 'ARRAY' ? $d->{metrics} : [] };
 	push @e, '"metrics" tiene que ser una lista' if (defined($d->{metrics}) && (ref($d->{metrics}) ne 'ARRAY'));
 	my (%sub,%mon)=();
@@ -168,7 +186,7 @@ my ($d)=@_;
 		my $v = $x->{values};
 		if (defined($v) && (ref($v) ne 'HASH')) { push @e, "$w: \"values\" tiene que ser un objeto"; }
 		elsif ($v) { push @e, "$w: \"values\": el script no tiene el parametro \"$_\"" foreach (grep { ! exists $prefix{$_} } sort keys %$v); }
-		foreach my $o (qw(disabled omit)) {
+		foreach my $o (qw(disabled omit range_params)) {
 			push @e, "$w: \"$o\" tiene que ser una lista" if (defined($x->{$o}) && (ref($x->{$o}) ne 'ARRAY'));
 			foreach my $k (@{ ref($x->{$o}) eq 'ARRAY' ? $x->{$o} : [] }) { push @e, "$w: \"$o\": el script no tiene el parametro \"$k\"" if (! exists $prefix{$k}); }
 		}
@@ -186,7 +204,51 @@ my ($d)=@_;
 		}
 		push @e, "$w: \"monitors\" tiene que ser una lista" if (defined($x->{monitors}) && (ref($x->{monitors}) ne 'ARRAY'));
 	}
+	my @ap = @{ ref($d->{apps}) eq 'ARRAY' ? $d->{apps} : [] };
+	push @e, '"apps" tiene que ser una lista' if (defined($d->{apps}) && (ref($d->{apps}) ne 'ARRAY'));
+	my %an=();
+	foreach my $i (0..$#ap) {
+		my $x=$ap[$i];
+		if (ref($x) ne 'HASH') { push @e, "aplicacion ".($i+1).": no es un objeto"; next; }
+		my $w = "aplicacion ".($i+1).(defined($x->{aname}) ? " ($x->{aname})" : '');
+		push @e, "$w: clave desconocida \"$_\"" foreach (grep { ! $APKEYS{$_} } sort keys %$x);
+		push @e, "$w: falta \"aname\", o no es un nombre" if (_s($x->{aname}) !~ /^[\w\-.]{1,50}$/);
+		push @e, "$w: falta \"name\"" if (_s($x->{name}) eq '');
+		push @e, "$w: el aname $x->{aname} se repite" if ((_s($x->{aname}) ne '') && $an{$x->{aname}}++);
+		my $v = $x->{values};
+		if (defined($v) && (ref($v) ne 'HASH')) { push @e, "$w: \"values\" tiene que ser un objeto"; }
+		elsif ($v) { push @e, "$w: \"values\": el script no tiene el parametro \"$_\"" foreach (grep { ! exists $prefix{$_} } sort keys %$v); }
+		foreach my $o (qw(disabled omit range_params)) {
+			push @e, "$w: \"$o\" tiene que ser una lista" if (defined($x->{$o}) && (ref($x->{$o}) ne 'ARRAY'));
+			foreach my $k (@{ ref($x->{$o}) eq 'ARRAY' ? $x->{$o} : [] }) { push @e, "$w: \"$o\": el script no tiene el parametro \"$k\"" if (! exists $prefix{$k}); }
+		}
+	}
+	# A credential (type secret) has a value $sec.<type>.user or $sec.<type>.pwd, or none
+	if (! @e) {
+		my $pp = _params($d);
+		foreach my $x (grep { _s($_->{type}) eq 'secret' } @$pp) {
+			foreach my $v (_s($x->{value}), _s($x->{default})) { push @e, "script, parametro $x->{prefix}: es una credencial (type secret) y su valor \"$v\" no es \$sec.<tipo>.user ni \$sec.<tipo>.pwd" if (($v ne '') && ($v !~ $SEC_RE)); }
+		}
+		foreach my $o ((map { [ "metrica ".subtype_of($d,$_), $_ ] } @m), (map { [ "aplicacion $_->{aname}", $_ ] } @ap)) {
+			foreach my $mv (@{ _mvalues($pp, $o->[1]) }) {
+				next if (($mv->[0]{tcode} ne '1') || ($mv->[2] eq '') || ($mv->[2] =~ $SEC_RE));
+				push @e, "$o->[0]: el parametro $mv->[0]{prefix} es una credencial (type secret) y su valor \"$mv->[2]\" no es \$sec.<tipo>.user ni \$sec.<tipo>.pwd";
+			}
+		}
+	}
 	return \@e;
+}
+
+#----------------------------------------------------------------------------
+# warnings($d) -> \@warnings: what is allowed and should be looked at (the descriptor is valid)
+#----------------------------------------------------------------------------
+sub warnings {
+my ($d)=@_;
+	my @w=();
+	my $n = scalar(@{ $d->{metrics} || [] }) + scalar(@{ $d->{apps} || [] });
+	push @w, "el script $d->{script}{name} no tiene ningun parametro de tipo ip: sus metricas y aplicaciones no se pueden asociar a dispositivos desde la consola (si hace falta, un parametro ip ficticio)"
+		if ($n && ! grep { _s($_->{type}) eq 'ip' } @{ $d->{script}{params} || [] });
+	return \@w;
 }
 
 sub subtype_of { my ($d,$m)=@_; return (_s($m->{subtype}) ne '') ? $m->{subtype} : 'xagt_'.substr(md5_hex(_s($d->{plugin}).'/'._s($m->{key})),0,6); }
@@ -201,6 +263,16 @@ my ($d)=@_;
 		$i++;
 	}
 	return \@p;
+}
+
+# myrange: "<range>,<params>", with the enabled parameters, or only those of "range_params" (the
+# check of the assistant may not accept all the parameters of the script)
+sub _myrange {
+my ($range,$rp,$mv)=@_;
+	return '' if ($range eq '');
+	my %w = map { $_=>1 } @{ $rp || [] };
+	my @x = grep { $_->[1] eq '1' && ((! $rp) || $w{$_->[0]{prefix}}) } @$mv;
+	return "$range,".join(':', map { '['.join(';', _s($_->[0]{prefix}), _s($_->[0]{descr}), $_->[2], $_->[0]{tcode}).']' } @x);
 }
 
 # The values of a metric: [ param, enable, value ]
@@ -223,14 +295,15 @@ my ($d)=@_;
 	my $p = _params($d);
 	push @{$r{cfg_script_param}}, { hparam=>$_->{hparam}, position=>_s($_->{position}), param_type=>$_->{tcode}, script=>$sn, prefix=>_s($_->{prefix}), descr=>_s($_->{descr}), value=>_s($_->{value}) } foreach (@$p);
 	push @{$r{tips}}, { id_ref=>$sn, tip_type=>'script', url=>'', date=>'', tip_class=>'1', name=>'Descripcion', descr=>_s($s->{tip}) } if (exists $s->{tip});
-	foreach my $m (@{$d->{metrics}}) {
+	foreach my $m (@{ $d->{metrics} || [] }) {
 		my $st = subtype_of($d,$m);
 		my $mv = _mvalues($p,$m);
 		my $params = join(':', map { '['.join(';', _s($_->[0]{prefix}), _s($_->[0]{descr}), $_->[2], $_->[0]{tcode}).']' } grep { $_->[1] eq '1' } @$mv);
 		my $range = exists $m->{range} ? _s($m->{range}) : _s($D->{range});
+		my $rp = exists $m->{range_params} ? $m->{range_params} : $D->{range_params};
 		my %der = ( subtype=>$st, script=>$sn, params=>$params, nparams=>scalar(grep { $_->[1] eq '1' } @$mv),
 						iptab=>(grep { $_->[1] eq '1' && $_->[0]{tcode} eq '2' } @$mv) ? '1' : '0',
-						myrange=>($range ne '') ? "$range,$params" : '', proxy_type=>_s($s->{proxy_type}) );
+						myrange=>_myrange($range,$rp,$mv), proxy_type=>_s($s->{proxy_type}) );
 		my %row = ();
 		foreach my $f (@MFIELDS) {
 			$row{$f} = exists $m->{$f} ? _s($m->{$f}) : exists $D->{$f} ? _s($D->{$f}) : exists $der{$f} ? _s($der{$f}) : _s($MDEF{$f});
@@ -247,6 +320,17 @@ my ($d)=@_;
 			push @{$r{tips}}, { id_ref=>$id, tip_type=>'id_alert_type', url=>'', date=>'', tip_class=>'1', name=>'Descripcion', descr=>_s($a->{tip}) } if (exists $a->{tip});
 		}
 	}
+	foreach my $a (@{ $d->{apps} || [] }) {
+		my $mv = _mvalues($p,$a);
+		my $params = join(':', map { '['.join(';', _s($_->[0]{prefix}), _s($_->[0]{descr}), $_->[2], $_->[0]{tcode}).']' } grep { $_->[1] eq '1' } @$mv);
+		my $range = _s($a->{range});
+		my %der = ( script=>$sn, myrange=>_myrange($range,$a->{range_params},$mv),
+						iptab=>(grep { $_->[1] eq '1' && $_->[0]{tcode} eq '2' } @$mv) ? '1' : '0' );
+		my %row = map { ($_ => exists $a->{$_} ? _s($a->{$_}) : exists $der{$_} ? $der{$_} : _s($PDEF{$_})) } @PFIELDS;
+		push @{$r{cfg_monitor_apps}}, \%row;
+		push @{$r{cfg_app_param}}, { aname=>$row{aname}, hparam=>$_->[0]{hparam}, type=>'xagent', enable=>$_->[1], value=>$_->[2], script=>$sn } foreach (@$mv);
+		push @{$r{tips}}, { id_ref=>$row{aname}, tip_type=>'app', url=>'', date=>'', tip_class=>'1', name=>'Descripcion', descr=>_s($a->{tip}) } if (exists $a->{tip});
+	}
 	return \%r;
 }
 
@@ -256,7 +340,11 @@ my ($d)=@_;
 sub import_rows {
 my ($r,$plugin)=@_;
 	my @un = grep { @{ $r->{$_} || [] } } @UNKNOWN;
-	return (undef, "tiene filas de ".join(', ',@un).": la version 1 solo sabe de metricas xagent") if (@un);
+	return (undef, "tiene filas de ".join(', ',@un).": el descriptor solo sabe de metricas y aplicaciones xagent") if (@un);
+	my @na = grep { _s($_->{type}) ne 'xagent' } @{ $r->{cfg_monitor_apps} || [] };
+	return (undef, "tiene aplicaciones que no son xagent (".join(', ', map { "$_->{aname} ($_->{type})" } @na[0..($#na < 2 ? $#na : 2)])."): el descriptor solo sabe de las xagent") if (@na);
+	my @nap = grep { _s($_->{type}) ne 'xagent' } @{ $r->{cfg_app_param} || [] };
+	return (undef, "tiene parametros de aplicaciones que no son xagent: el descriptor solo sabe de las xagent") if (@nap);
 	my @other = grep { my $t=$_; @{ $r->{$t} || [] } && ! grep { $_ eq $t } @TABLES } sort keys %$r;
 	return (undef, "tiene filas de tablas que no conoce: ".join(', ',@other)) if (@other);
 	my @out=();
@@ -269,7 +357,11 @@ my ($r,$plugin)=@_;
 		my @sp = sort { $a->{position} <=> $b->{position} } grep { $_->{script} eq $sn } @{ $r->{cfg_script_param} || [] };
 		my @ms = grep { $_->{script} eq $sn } @{ $r->{cfg_monitor_agent} || [] };
 		my %mp = (); push @{$mp{$_->{subtype}}}, $_ foreach (grep { $_->{script} eq $sn } @{ $r->{cfg_monitor_param} || [] });
-		# Parameters: a value that all the metrics share is its "default"
+		my @as = grep { $_->{script} eq $sn } @{ $r->{cfg_monitor_apps} || [] };
+		my %apv = (); push @{$apv{$_->{aname}}}, $_ foreach (grep { $_->{script} eq $sn } @{ $r->{cfg_app_param} || [] });
+		# The values of a parameter (by hparam) in each metric and application ("\0": it has none)
+		my @holders = ((map { $mp{$_->{subtype}} || [] } @ms), (map { $apv{$_->{aname}} || [] } @as));
+		# Parameters: a value that all the metrics and applications share is its "default"
 		my @p = ();
 		foreach my $i (0..$#sp) {
 			my $x = $sp[$i];
@@ -278,14 +370,14 @@ my ($r,$plugin)=@_;
 			$x{value} = $x->{value} if ($x->{value} ne '');
 			$x{hparam} = $x->{hparam} if ($x->{hparam} ne substr(md5_hex($sn.$i),0,8));
 			return (undef, "$sn: el parametro $x->{prefix} tiene la posicion $x->{position}, no $i") if ($x->{position} ne "$i");
-			my %vals = map { ((grep { $_->{hparam} eq $x->{hparam} } @{ $mp{$_->{subtype}} || [] })[0] || {})->{value} // "\0" => 1 } @ms;
+			my %vals = map { my $h=$_; ((grep { $_->{hparam} eq $x->{hparam} } @$h)[0] || {})->{value} // "\0" => 1 } @holders;
 			$x{default} = (keys %vals)[0] if ((keys %vals == 1) && ((keys %vals)[0] ne "\0") && ((keys %vals)[0] ne ''));
 			push @p, \%x;
 		}
 		$s{params} = \@p if (@p);
 		my ($tip) = grep { $_->{tip_type} eq 'script' && $_->{id_ref} eq $sn } @{ $r->{tips} || [] };
 		if ($tip) { $s{tip} = $tip->{descr}; $used{tips}{"script/$sn"}=1; }
-		my $d = { version=>1, plugin=>$plugin, module=>$module, script=>\%s, metrics=>[] };
+		my $d = { version=>(@as ? 2 : 1), plugin=>$plugin, module=>$module, script=>\%s, metrics=>[] };
 		my $pp = _params($d);
 		# Metrics: first without defaults, to know what each one derives
 		my (@m,%com)=();
@@ -303,8 +395,13 @@ my ($r,$plugin)=@_;
 			$m{values} = \%v if (%v);
 			$m{disabled} = \@off if (@off);
 			$m{omit} = \@omit if (@omit);
-			# myrange: "<range>,<params>"
-			if ($row->{myrange} =~ /^([^,]*),/) { $m{range} = $1; }
+			# myrange: "<range>,<params>"; with only some of the enabled parameters, range_params
+			if ($row->{myrange} =~ /^([^,]*),(.*)$/s) {
+				$m{range} = $1; my $rest = $2;
+				my @rp = ($rest =~ /\[(.*?);/g);
+				my @on = map { $_->{prefix} } grep { my $x=$_; my ($pv) = grep { $_->{hparam} eq $x->{hparam} } @{ $mp{$st} || [] }; $pv && $pv->{enable} eq '1' } @$pp;
+				$m{range_params} = \@rp if (join("\0",@rp) ne join("\0",@on));
+			}
 			push @m, [ \%m, $row ];
 		}
 		# defaults: the fields (not derived) that all the metrics share and differ from %MDEF
@@ -317,6 +414,9 @@ my ($r,$plugin)=@_;
 			$com{$f} = $v if (($f eq 'range') || (! exists $MDEF{$f}) || ($v ne $MDEF{$f}));
 		}
 		delete $_->[0]{range} foreach (grep { exists $com{range} } @m);
+		# range_params that all the metrics share, to defaults
+		my %rps = map { (exists $_->[0]{range_params} ? join("\0", @{$_->[0]{range_params}}) : "\1") => 1 } @m;
+		if (@m && (keys %rps == 1) && ((keys %rps)[0] ne "\1")) { $com{range_params} = $m[0][0]{range_params}; delete $_->[0]{range_params} foreach (@m); }
 		$d->{defaults} = \%com if (%com);
 		foreach my $x (@m) {
 			my ($mm,$row) = @$x;
@@ -337,14 +437,49 @@ my ($r,$plugin)=@_;
 				push @{$mm->{monitors}}, \%a;
 			}
 		}
+		delete $d->{metrics} if ((! @{$d->{metrics}}) && @as);
+		# Applications: as the metrics, the fields that differ from what they would derive
+		my %hp = map { $_->{hparam}=>1 } @$pp;
+		foreach my $row (@as) {
+			my $an = $row->{aname};
+			return (undef, "aplicacion $an: tiene en cfg_app_param parametros que el script no tiene") if (grep { ! $hp{$_->{hparam}} } @{ $apv{$an} || [] });
+			my %a = ( aname=>$an, name=>$row->{name} );
+			my %v=(); my @off=(); my @omit=();
+			foreach my $x (@$pp) {
+				my ($pv) = grep { $_->{hparam} eq $x->{hparam} } @{ $apv{$an} || [] };
+				if (! $pv) { push @omit, $x->{prefix}; next; }
+				push @off, $x->{prefix} if ($pv->{enable} eq '0');
+				$v{$x->{prefix}} = $pv->{value} if ($pv->{value} ne _s($x->{default}));
+			}
+			$a{values} = \%v if (%v);
+			$a{disabled} = \@off if (@off);
+			$a{omit} = \@omit if (@omit);
+			if ($row->{myrange} =~ /^([^,]*),(.*)$/s) {
+				$a{range} = $1; my $rest = $2;
+				my @rp = ($rest =~ /\[(.*?);/g);
+				my @on = map { $_->{prefix} } grep { my $x=$_; my ($pv) = grep { $_->{hparam} eq $x->{hparam} } @{ $apv{$an} || [] }; $pv && $pv->{enable} eq '1' } @$pp;
+				$a{range_params} = \@rp if (join("\0",@rp) ne join("\0",@on));
+			}
+			push @{$d->{apps}}, \%a;
+			my $g = (rows($d)->{cfg_monitor_apps})[0][-1];
+			foreach my $f (@PFIELDS) { next if ($f eq 'type'); $a{$f} = $row->{$f} if (_s($g->{$f}) ne _s($row->{$f})); }
+			my ($t) = grep { $_->{tip_type} eq 'app' && $_->{id_ref} eq $an } @{ $r->{tips} || [] };
+			if ($t) { $a{tip} = $t->{descr}; $used{tips}{"app/$an"}=1; }
+		}
 		push @out, $d;
 	}
 	return (undef, 'no tiene ningun script (cfg_monitor_agent_script)') if (! @out);
 	my @left = grep { ! $used{tips}{"$_->{tip_type}/$_->{id_ref}"} } @{ $r->{tips} || [] };
 	return (undef, scalar(@left)." filas de tips no son de su script, sus metricas ni sus monitores (".join(', ', map { "$_->{tip_type} $_->{id_ref}" } @left[0..($#left < 2 ? $#left : 2)]).")") if (@left);
-	my %sub = map { $_->{subtype}=>1 } map { @{$_->{metrics}} } @out;
+	my %sub = map { $_->{subtype}=>1 } map { @{ $_->{metrics} || [] } } @out;
 	my @ma = grep { ! $sub{$_->{subtype}} } @{ $r->{alert_type} || [] };
 	return (undef, scalar(@ma)." monitores no son de sus metricas") if (@ma);
+	my %scr = map { $_->{script}{name}=>1 } @out;
+	my @aa = grep { ! $scr{$_->{script}} } @{ $r->{cfg_monitor_apps} || [] };
+	return (undef, scalar(@aa)." aplicaciones son de scripts que el plugin no tiene (".join(', ', map { "$_->{aname}: $_->{script}" } @aa[0..($#aa < 2 ? $#aa : 2)]).")") if (@aa);
+	my %anames = map { $_->{aname}=>$_->{script} } @{ $r->{cfg_monitor_apps} || [] };
+	my @ap = grep { (! exists $anames{$_->{aname}}) || ($anames{$_->{aname}} ne $_->{script}) } @{ $r->{cfg_app_param} || [] };
+	return (undef, scalar(@ap)." filas de cfg_app_param no son de sus aplicaciones") if (@ap);
 	return (\@out, undef);
 }
 
@@ -391,7 +526,8 @@ sub files {
 my ($d)=@_;
 	my $r = rows($d); my $m = $d->{module}; my %f=();
 	my %fields = ( cfg_monitor_agent_script=>\@SFIELDS, cfg_script_param=>[qw(hparam position param_type script prefix descr value)],
-						cfg_monitor_agent=>\@MFIELDS, cfg_monitor_param=>[qw(subtype hparam type enable value script)], alert_type=>\@AFIELDS );
+						cfg_monitor_agent=>\@MFIELDS, cfg_monitor_param=>[qw(subtype hparam type enable value script)], alert_type=>\@AFIELDS,
+						cfg_monitor_apps=>\@PFIELDS, cfg_app_param=>[qw(aname hparam type enable value script)] );
 	foreach my $t (sort keys %FILE) {
 		next if (! @{$r->{$t}});
 		$f{"update/db/Init/$t/$m-$FILE{$t}.php"} = php_file(uc($t), $r->{$t}, $fields{$t});
@@ -475,8 +611,8 @@ sub all_rows { my ($ds)=@_; my %r = map { $_=>[] } @TABLES; foreach my $d (@$ds)
 # The JSON of a descriptor, readable: keys in a fixed order
 sub descriptor_json {
 my ($d)=@_;
-	my @order = (qw(version plugin module script defaults metrics name subtype key monitor cause expr description timeout exec_mode proxy_type proxy_user proxy_pwd
-					  params prefix descr type value default hparam), @MFIELDS, qw(range values disabled omit monitors), @AFIELDS, 'tip');
+	my @order = (qw(version plugin module script defaults metrics apps aname name subtype key monitor cause expr description timeout exec_mode proxy_type proxy_user proxy_pwd
+					  params prefix descr type value default hparam), @MFIELDS, @PFIELDS, qw(range range_params values disabled omit monitors), @AFIELDS, 'tip');
 	my %rank; my $i=0; $rank{$_} //= $i++ foreach (@order);
 	my $J = JSON::PP->new->utf8->pretty->indent_length(2)->sort_by(sub { ($rank{$JSON::PP::a} // 999) <=> ($rank{$JSON::PP::b} // 999) || $JSON::PP::a cmp $JSON::PP::b });
 	return $J->encode($d);

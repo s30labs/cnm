@@ -1,6 +1,6 @@
 #!/usr/bin/perl -w
 #------------------------------------------------------------------------------
-# Test of CNMControl::PluginTest and "cnm-control plugin test" (20261209-cnmcontrol-0010;
+# Test of CNMControl::PluginTest and "cnm-control plugin test" (20261209-cnmcontrol-0010 and 0011;
 # PROY-CNM-Metricas-Nuevas-Plan, N2): the metrics of a descriptor, run as the crawler runs them,
 # checked against what the descriptor declares. Without the engine: the descriptions, the checks
 # (each one, red), the run with a fake Crawler::Xagent, and the errors of the command that come
@@ -47,8 +47,13 @@ is($ds->[0]{md5par}, $ds->[1]{md5par}, 'descs: dos metricas con los mismos param
 isnt($ds->[0]{md5par}, $ds->[2]{md5par}, 'descs: otros parametros, otro md5par');
 ($ds) = CNMControl::PluginTest::descs($D, ['xagt_004011'], [], '10.0.0.1');
 is_deeply([ map { $_->{subtype} } @$ds ], ['xagt_004011'], 'descs --metric: solo esa');
-(undef,undef,$e) = CNMControl::PluginTest::descs($D, ['xagt_009999'], [], '10.0.0.1');
-like($e, qr/--metric xagt_009999: no es una metrica del descriptor \(tiene xagt_004010, xagt_004011, xagt_004012\)/, 'descs --metric: una que no existe, error');
+like(CNMControl::PluginTest::check_metrics([ $D ], ['xagt_009999']), qr/--metric xagt_009999: no es una metrica del plugin \(tiene xagt_004010, xagt_004011, xagt_004012\)/, 'check_metrics: una que no existe, error');
+{ my $A = { version=>2, plugin=>'tcp-check', module=>'linux_app_x', script=>{ name=>'x.pl', params=>[] }, apps=>[ { aname=>'a', name=>'A' } ] };
+  is(CNMControl::PluginTest::check_metrics([ $A, $D ], ['xagt_004011']), undef, 'check_metrics: con dos descriptores, la metrica de uno vale (el otro solo tiene aplicaciones)');
+  like(CNMControl::PluginTest::check_metrics([ $A ], ['xagt_004011']), qr/no es una metrica del plugin \(tiene ninguna\)/, 'check_metrics: un plugin sin metricas');
+  is(CNMControl::PluginTest::check_metrics([ $D ], []), undef, 'check_metrics: sin --metric, nada');
+  my ($x) = CNMControl::PluginTest::descs($A, ['xagt_004011'], [], '10.0.0.1');
+  is_deeply($x, [], 'descs: --metric de otro descriptor, ninguna en este'); }
 ($ds) = CNMControl::PluginTest::descs($D, [], ['-p=8080'], '10.0.0.1');
 is_deeply([ map { $_->{params} =~ /\[-p;Puerto;(\d+);0\]/ ? $1 : 'x' } @$ds ], ['8080','8080','8080'], 'descs --set -p=8080: en todas');
 (undef,undef,$e) = CNMControl::PluginTest::descs($D, [], ['-x=1'], '10.0.0.1');
@@ -65,6 +70,24 @@ like($e, qr/--set -p: tiene que ser PREFIJO=VALOR/, '--set sin =, error');
   is(scalar(@$x), 2, 'una metrica con instancias (cfg 2) no se prueba');
   like($s->[0], qr/xagt_004011: metrica con instancias \(cfg 2\)/, 'y se dice'); }
 is_deeply(dc($D), $D, 'descs no cambia el descriptor');
+
+{ my ($x,$s2,$e2) = CNMControl::PluginTest::descs($D, [], ['-k=miclave'], '10.0.0.1');
+  like($e2, qr/--set -k: es una credencial; su valor tiene que ser \$sec\.<tipo>\.user o \$sec\.<tipo>\.pwd/, '--set de una credencial con una clave: error (no se escribe en la orden)');
+  ($x,$s2,$e2) = CNMControl::PluginTest::descs($D, [], ['-k=$sec.ssh.pwd'], '10.0.0.1');
+  is($e2, undef, '--set de una credencial con $sec: vale'); }
+{ my $d = dc($D); $d->{metrics}[0]{mode}='COUNTER'; $d->{metrics}[0]{esp}='o1*8';
+  my ($x,$s2) = CNMControl::PluginTest::descs($d, [], [], '10.0.0.1');
+  is(scalar(@$x), 2, 'COUNTER con esp que no es solo oN: no se prueba');
+  like($s2->[0], qr/xagt_004010: COUNTER con esp o1\*8: el motor necesita la lectura anterior/, 'y se dice');
+  $d->{metrics}[0]{esp}='o1';
+  ($x,$s2) = CNMControl::PluginTest::descs($d, [], [], '10.0.0.1');
+  is(scalar(@$x), 3, 'COUNTER con esp o1: si se prueba (el motor no usa la lectura anterior)'); }
+{ my $d = dc($D); $d->{version}=2; $d->{apps}=[ { aname=>'app_x', name=>'X' } ];
+  my ($x,$s2) = CNMControl::PluginTest::descs($d, [], [], '10.0.0.1');
+  is(scalar(@$x), 3, 'con una aplicacion: las metricas se prueban');
+  like(join(' | ', @$s2), qr/aplicacion app_x: las aplicaciones no se prueban en esta version/, 'y la aplicacion se dice que no');
+  ($x,$s2) = CNMControl::PluginTest::descs($d, ['xagt_004010'], [], '10.0.0.1');
+  is_deeply($s2, [], 'con --metric, no se habla de las aplicaciones'); }
 
 #=== tags ==========================================================================
 is_deeply(CNMControl::PluginTest::tags("<001> TCP Port (80) Latency = 0.002\n<002> TCP Port (80) Status = 1\n[001][x]evento\nbasura\n"),
@@ -127,6 +150,24 @@ is(join(' | ', @{ CNMControl::PluginTest::check_metric($res->[2]{desc}, $res->[2
 { my $y = FakeX->new(out=>$x->{out}, err=>{}, val=>$x->{val});
   my $r2 = CNMControl::PluginTest::run_xagent($y, [ $ds->[0], $ds->[2], $ds->[1] ]);
   is_deeply([ map { $_->{desc}{subtype} } @$r2 ], ['xagt_004010','xagt_004012','xagt_004011'], 'run_xagent: el orden de entrada, aunque se agrupe por parametros'); }
+
+#=== protect: las claves del dispositivo y del proxy, al log_secret =================
+{
+	package FakeP;
+	sub new { my ($c,%a)=@_; return bless { %a, sec=>[] }, $c; }
+	sub store { return $_[0]; } sub dbh { return 'DBH'; }
+	sub get_device_credentials { my ($s,$dbh,$d)=@_; $s->{asked}=$d->{ip}; return $s->{cred}; }
+	sub proxies { return $_[0]{prox}; }
+	sub log_secret { my ($s,@v)=@_; my @x = grep { defined($_) && $_ ne '' } @v; push @{$s->{sec}}, @x; return scalar(@x); }
+}
+{ my $p = FakeP->new(cred=>{ '10.0.0.1'=>{ '$sec.wmi.user'=>'usuario', '$sec.wmi.pwd'=>'clave1', '$sec.wmi.port'=>'', '$sec.ssh.pwd'=>'clave2' } },
+						prox=>{ 1=>{ proxy_pwd=>'pp', proxy_passphrase=>'' }, 2=>{ proxy_pwd=>'', proxy_passphrase=>'frase' } });
+  my $n = CNMControl::PluginTest::protect($p, '10.0.0.1');
+  is($p->{asked}, '10.0.0.1', 'protect: pide las credenciales del dispositivo por su IP');
+  is_deeply([ sort @{$p->{sec}} ], [ sort qw(clave1 clave2 pp frase) ], 'protect: las claves (pwd) del dispositivo y las del proxy, no el usuario ni el puerto');
+  is($n, 4, 'protect: cuantas'); }
+{ my $p = FakeP->new(cred=>{}, prox=>{});
+  is(CNMControl::PluginTest::protect($p, '10.0.0.9'), 0, 'protect: sin credenciales ni proxies, ninguna'); }
 
 #=== el comando, hasta la base de datos ===========================================
 SKIP: {
