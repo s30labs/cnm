@@ -38,6 +38,7 @@ m: params
 g: id del proxy utilizado (solo agente)
 t: tipo (snmp|xagent)
 j: oid_tab
+P: puerto snmp (solo snmp, por defecto 161)
 
 Para las ed tipo snmp:
 o: oids de la tabla
@@ -54,7 +55,7 @@ USAGE
 # Parametros de entrada ---------------------------------------------
 my %DESC=();
 my %opts=();
-getopts("zhi:o:c:s:t:m:p:d:g:k:v:u:l:a:A:x:X:j:",\%opts);
+getopts("zhi:o:c:s:t:m:p:d:g:k:v:u:l:a:A:x:X:j:P:",\%opts);
 
 
 
@@ -119,6 +120,7 @@ if ( $oid_descr_param ) {
 #print Dumper (\%opts);
 #print Dumper (\%SNMPCFG);
 		if ((defined $oid_tab) && ($oid_tab ne '')) {  $SNMPCFG{'oid_tab'}=$oid_tab; }
+		if (defined $opts{P}) { $SNMPCFG{'remote_port'}=$opts{P}; }
    	my $IIDS = $snmp->snmp_get_iid(\%SNMPCFG);
       foreach my $k (sort {$a<=>$b} keys %$IIDS) {
             print "$k : $IIDS->{$k}\n";

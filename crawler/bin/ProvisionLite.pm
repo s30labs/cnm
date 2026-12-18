@@ -2452,7 +2452,7 @@ my ($self,$minfo,$device)=@_;
    #---------------------------------------------------------------
    # Se obtienen los parametros de la metrica de BD (cfg_monitor_snmp)
    #my $what='mtype,vlabel,label,items,mode,oid,top_value,get_iid,module';
-   my $what='mtype,vlabel,descr,items,mode,oid,top_value,get_iid,module';
+   my $what='mtype,vlabel,descr,items,mode,oid,top_value,get_iid,module,params';
    my $where="subtype=\'$subtype\'";
    my $rres=$store->get_from_db($dbh,$what,'cfg_monitor_snmp',$where);
 
@@ -2475,6 +2475,7 @@ my ($self,$minfo,$device)=@_;
    $snmpcfg{'priv_pass'}= $device->{'priv_pass'};
    $snmpcfg{'sec_name'}= $device->{'sec_name'};
    $snmpcfg{'sec_level'}= $device->{'sec_level'};
+   $snmpcfg{'params'}= $rres->[0][9];		# remote_port, context: se valida como se captura
    my @o=split(/\|/,$rres->[0][5]);
    $snmpcfg{'oid'} = $o[0];
 
@@ -2518,7 +2519,7 @@ my ($self,$minfo,$device)=@_;
 	my $task_id=$device->{'host_ip'}.'-'.$f2key;
 	$snmp->task_id($task_id);
 
-	my $rv=$store->get_from_db($dbh,'module,oid,mtype,vlabel,mode,top_value,get_iid,items,cfg,descr,esp','cfg_monitor_snmp',"subtype='$f2key'");
+	my $rv=$store->get_from_db($dbh,'module,oid,mtype,vlabel,mode,top_value,get_iid,items,cfg,descr,esp,params','cfg_monitor_snmp',"subtype='$f2key'");
    if (!defined $rv) {
 		$self->log('warning',"apply_metric_snmp_class2::[WARN] NO HAY DATOS PARA GENERAR $f2key");
       return;
@@ -2534,6 +2535,7 @@ my ($self,$minfo,$device)=@_;
    $minfo->{'items'}=$rv->[0][7];
    $minfo->{'label'}=$rv->[0][9];
    my $esp = $rv->[0][10];
+   $minfo->{'remote_port'}=$snmp->snmp_port({ 'params'=>$rv->[0][11] });
 
 	# Metricas con instancias que se evaluan sobre el total
 	# Solo hay un iid que es TOTAL. La metrica se calcula sobre el resultado de todas.
@@ -2624,7 +2626,7 @@ my ($self,$minfo,$device)=@_;
 
    #---------------------------------------------------------------
    # Se obtienen los parametros de la metrica de BD (cfg_monitor_snmp)
-   my $what='mtype,vlabel,label,items,mode,oid,top_value,get_iid,module';
+   my $what='mtype,vlabel,label,items,mode,oid,top_value,get_iid,module,params';
    my $where="subtype=\'$subtype\'";
    my $rres=$store->get_from_db($dbh,$what,'cfg_monitor_snmp',$where);
 
@@ -2647,6 +2649,7 @@ my ($self,$minfo,$device)=@_;
    $snmpcfg{'priv_pass'}= $device->{'priv_pass'};
    $snmpcfg{'sec_name'}= $device->{'sec_name'};
    $snmpcfg{'sec_level'}= $device->{'sec_level'};
+   $snmpcfg{'params'}= $rres->[0][9];		# remote_port
    $snmpcfg{'oid'} = $rres->[0][5];		# El oid es del tipo: hrProcessorFrwID_hrProcessorLoad
 
    my $snmp=$self->snmp();
@@ -2665,7 +2668,7 @@ my ($self,$minfo,$device)=@_;
 	my $oid=$rres->[0][5];
    if ($items =~ /items_fx\((.+)\)/) {
 		my $txt=$1;
-		$items=$self->items_fx($device,$oid,$txt);
+		$items=$self->items_fx($device,$oid,$txt,$rres->[0][9]);
 	}
 	if (! defined $items) { return undef;  }
 
@@ -2682,7 +2685,7 @@ my ($self,$minfo,$device)=@_;
 # FUNCTION: items_fx
 #-------------------------------------------------------------------------------
 sub items_fx  {
-my ($self,$device,$oid,$txt)=@_;
+my ($self,$device,$oid,$txt,$params)=@_;
 
    #----------------------------------------------------------------------------
    # Caso: items variable  => Hay que saber cuantas instancias tiene la tabla
@@ -2694,6 +2697,7 @@ my ($self,$device,$oid,$txt)=@_;
    $D{'community'} = $device->{'community'};
    $D{'version'} = $device->{'version'};
    $D{'oid'} = $oid;
+   $D{'params'} = $params;
 
    #----------------------------------------------------------------------------
    my $snmp=$self->snmp();
@@ -3092,7 +3096,7 @@ my ($self)=@_;
 	# GENERAMOS %SNMP_CHECK_VECTOR indexado por $enterprise (por eficiencia)
 	# GENERAMOS %METRICS2DEVICE con clave=>range y valor ref a array con las metricas de dicho range
 	# CONSIDERAMOS cfg=1 O cfg=2. EL CASO DE cfg=3 (SNMP ESPECIALES) HABRIA QUE VALIDARLO CON chk_metric
-	my $rres=$STORE->get_from_db( $dbh, 'subtype,myrange,enterprise,descr,lapse,include,oidn,cfg,module,apptype', 'cfg_monitor_snmp', "", "order by cfg,enterprise");
+	my $rres=$STORE->get_from_db( $dbh, 'subtype,myrange,enterprise,descr,lapse,include,oidn,cfg,module,apptype,params', 'cfg_monitor_snmp', "", "order by cfg,enterprise");
 	foreach my $l (@$rres) {
    	my ($subtype,$range,$enterprise,$descr,$lapse,$include,$oidn,$cfg,$module,$apptype)=($l->[0], $l->[1], $l->[2], $l->[3], $l->[4], $l->[5], $l->[6], $l->[7], $l->[8], $l->[9]);
 		if ($range ne '') {
@@ -3101,8 +3105,10 @@ my ($self)=@_;
 				$self->log('info',"get_check_vectors::EXCLUYO RANGE (METRIC) = $range");
  				next; 
 			}
-		   $ProvisionLite::SNMP_CHECK_VECTOR{$enterprise}{$range}=0;
-   		push @{$ProvisionLite::METRICS2DEVICE{$range}}, { 'type'=>'snmp', 'subtype'=>$subtype, 'enterprise'=>$enterprise, 'descr'=>$descr, 'lapse'=>$lapse, 'include'=>$include, 'oidn'=>$oidn, 'cfg'=>$cfg, 'module'=>$module };
+			# Las metricas con remote_port se comprueban en su puerto: la clave es range@puerto
+			my $key=$SNMP->range_key($range, $SNMP->snmp_port({ 'params'=>$l->[10] }));
+		   $ProvisionLite::SNMP_CHECK_VECTOR{$enterprise}{$key}=0;
+   		push @{$ProvisionLite::METRICS2DEVICE{$key}}, { 'type'=>'snmp', 'subtype'=>$subtype, 'enterprise'=>$enterprise, 'descr'=>$descr, 'lapse'=>$lapse, 'include'=>$include, 'oidn'=>$oidn, 'cfg'=>$cfg, 'module'=>$module };
 		}
 		# Si cfg>0 (1,2,3) registro el error.
 		elsif ($l->[7]>0){
@@ -3923,7 +3929,7 @@ print "------------------------------ VALIDO_METRICA ($cfg) $subtype -----------
 
 						chomp $RESULTS[4][1];
 						my $result = $RESULTS[4][1];
-						if ($k eq 'HOST-RESOURCES-MIB::hrSWRunPerfTable') {
+						if (($SNMP->range_split($k))[0] eq 'HOST-RESOURCES-MIB::hrSWRunPerfTable') {
 							if ( ($result=~/\d+/) && ($result>0) ) {	
 								$n1=$result;
 								$n2=$result;

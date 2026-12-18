@@ -46,6 +46,7 @@ my %snmpcfg=();
    $snmpcfg{'priv_pass'}= $device->{'priv_pass'};
    $snmpcfg{'sec_name'}= $device->{'sec_name'};
    $snmpcfg{'sec_level'}= $device->{'sec_level'};
+   $snmpcfg{'remote_port'}= $data_global->{'remote_port'};
 
    # En init ya se hace $snmp->reset_mapping();
    my $oid = $snmp->_oid_prepare($data_global->{'oid'});

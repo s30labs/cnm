@@ -1722,7 +1722,7 @@ my ($self,$desc,$key)=@_;
 
    #-------------------------------------------------------------------
    my $context='';
-   my $remote_port='161';
+   my $remote_port=$self->snmp_port($desc);	# core_snmp_table lo resuelve igual
    my $iid_mode='';
    if ((defined $desc->{'params'}) && ($desc->{'params'} ne '')) {
 
@@ -1734,7 +1734,6 @@ my ($self,$desc,$key)=@_;
       }
       foreach my $l (@$vparams) {
          if ($l->{'key'} =~/context/) { $context=$l->{'value'}; }
-         elsif ($l->{'key'} =~/remote_port/) { $remote_port=$l->{'value'}; }
          elsif ($l->{'key'} =~/iid_mode/) { $iid_mode=$l->{'value'}; }
       }
       $self->log('info',"fill_cache::[INFO ID=$task_id] CONTEXT=$context REMOTE_PORT=$remote_port IID_MODE=$iid_mode");
@@ -1831,6 +1830,49 @@ my ($self,$desc) = @_;
 	my $params_found = join(", ", map { "$_=$params{$_}" } keys %params);
    $self->log('info',"get_metric_params:: params_found >> $params_found");
 	return \%params;
+}
+
+
+#----------------------------------------------------------------------------
+# Funcion: snmp_port
+# Descripcion: Puerto UDP en el que hay que preguntar por SNMP. Por este orden:
+#	1. $desc->{'remote_port'}, si el que llama ya lo ha resuelto
+#	2. La clave remote_port de $desc->{'params'} (JSON de cfg_monitor_snmp.params)
+#	3. 161
+# Solo admite un entero de 1 a 65535: el valor acaba en una linea de ordenes (snmp_get_iid).
+# params puede no ser JSON (en las metricas especiales, cfg=3, guarda texto): en ese caso, 161.
+#----------------------------------------------------------------------------
+sub snmp_port {
+my ($self,$desc) = @_;
+
+	my $port = $desc->{'remote_port'};
+	if ((! defined $port) && (defined $desc->{'params'}) && ($desc->{'params'} =~ /remote_port/)) {
+		my $vparams = eval { decode_json($desc->{'params'}) };
+		foreach my $l ((ref($vparams) eq 'ARRAY') ? @$vparams : ()) {
+			next if ((ref($l) ne 'HASH') || (! defined $l->{'key'}));
+			if ($l->{'key'} =~ /remote_port/) { $port = $l->{'value'}; }
+		}
+	}
+	return 161 if ((! defined $port) || ($port eq ''));
+	if (($port =~ /^\s*(\d{1,5})\s*$/a) && ($1 > 0) && ($1 < 65536)) { return $1+0; }
+	$self->log('warning',"snmp_port::[WARN] remote_port no valido ($port): se usa 161");
+	return 161;
+}
+
+#----------------------------------------------------------------------------
+# Funcion: range_key / range_split
+# Descripcion: Clave de los vectores de chequeo de la provision (SNMP_CHECK_VECTOR y
+# METRICS2DEVICE). Con el puerto 161 es el range tal cual; con otro, range@puerto, para
+# que la misma tabla se compruebe por separado en cada puerto.
+#----------------------------------------------------------------------------
+sub range_key {
+my ($self,$range,$port) = @_;
+	return ($port == 161) ? $range : $range.'@'.$port;
+}
+
+sub range_split {
+my ($self,$key) = @_;
+	return ($key =~ /^(.*)\@(\d+)$/) ? ($1,$2) : ($key,161);
 }
 
 
@@ -2295,9 +2337,9 @@ my $values;
 
    #-------------------------------------------------------------------
 	# En este caso se almacena todo el vector de datos en la CACHE.
-   # La clave = ip.oid (1.1.1.1.oid1_oid2_oid3)
+   # La clave = ip.oid (1.1.1.1.oid1_oid2_oid3), o ip.oid@puerto si no es el 161
    #-------------------------------------------------------------------
-   my $key=$desc->{'host_ip'}.'.'.$desc->{'oid'};
+   my $key=$desc->{'host_ip'}.'.'.$self->range_key($desc->{'oid'},$self->snmp_port($desc));
 
    #-------------------------------------------------------------------
    # Comprobamos si el valor esta en cache.
@@ -2839,9 +2881,12 @@ my ($self,$desc,$oid_list,$timeout_max)=@_;
    my $r;
    for my $oid (keys %$oid_list) {
 
-		$self->log('debug',"snmp_check_table_cols::[INFO] PROCESANDO OID=$oid");		
-      $desc->{oid}=$oid;
-      if ($oid !~ /\.\d+$/) {
+		# La clave puede llevar el puerto (range@puerto)
+		my ($range,$port)=$self->range_split($oid);
+		local $desc->{'remote_port'}=$port;
+		$self->log('debug',"snmp_check_table_cols::[INFO] PROCESANDO OID=$range PORT=$port");
+      $desc->{oid}=$range;
+      if ($range !~ /\.\d+$/) {
          #$r=$self->core_snmp_table_hash($desc,$timeout_max);
 			$r=$self->core_snmp_get_columns($desc);
 # $r es del tipo:
@@ -3312,6 +3357,8 @@ my ($self,$desc)=@_;
    my $version=$desc->{'version'};
    my $community=$desc->{'community'};
    my $ip=$desc->{'host_ip'};
+	my $port=$self->snmp_port($desc);
+	if ($port != 161) { $ip .= ":$port"; }
 
    my $cmd_base='';
    if ($version==3) {
@@ -3532,7 +3579,7 @@ my $sec_level = (defined $desc->{'sec_level'}) ? $desc->{'sec_level'} : '' ;
    $SNMP::auto_init_mib=1;
    my $timeout=$self->timeout();
    my $retries=$self->retries();
-   my $remote_port='161';
+   my $remote_port=$self->snmp_port($desc);
 	my $EngineTime=time();
    my $session = new SNMP::Session( DestHost => $host, Community => $community, Version=>$version, Timeout =>$timeout,
                                     RemotePort => $remote_port, Retries => $retries, UseSprintValue => 1,
@@ -3715,7 +3762,7 @@ my $sec_level = (defined $desc->{'sec_level'}) ? $desc->{'sec_level'} : '' ;
 
    #-------------------------------------------------------------------
    my $context='';
-   my $remote_port='161';
+   my $remote_port=$self->snmp_port($desc);
 	my $iid_mode='';
    if ((defined $desc->{'params'}) && ($desc->{'params'} ne '')) {
 
@@ -3727,7 +3774,6 @@ my $sec_level = (defined $desc->{'sec_level'}) ? $desc->{'sec_level'} : '' ;
       }
       foreach my $l (@$vparams) {
          if ($l->{'key'} =~/context/) { $context=$l->{'value'}; }
-         elsif ($l->{'key'} =~/remote_port/) { $remote_port=$l->{'value'}; }
 			elsif ($l->{'key'} =~/iid_mode/) { $iid_mode=$l->{'value'}; }
       }
       $self->log('info',"core_snmp_get::[INFO ID=$task_id] CONTEXT=$context REMOTE_PORT=$remote_port IID_MODE=$iid_mode");
@@ -3937,7 +3983,7 @@ if ($oid =~ /\:\:ifTable$/) { $oid='ifTable'; }
    #podian quedar en bucle con timeout=3
    my $timeout=2000000;
    my $retries=$self->retries();
-   my $remote_port='161';
+   my $remote_port=$self->snmp_port($desc);
 
    #if ($oid =~ /\.1\.3\.6\.1\.4\.1\.3495/) { $remote_port = '3401'; }
 	my $EngineTime=time();
@@ -4097,7 +4143,7 @@ my $oid=$desc->{'oid'};
    SNMP::loadModules($load_modules);
 	my $timeout=$self->timeout();
 	my $retries=$self->retries();
-   my $remote_port='161';
+   my $remote_port=$self->snmp_port($desc);
    # Caso particular del squid
 	#fml Esto hay que ver como se puede chequear en el core_table
    if ($oid =~ /\.1\.3\.6\.1\.4\.1\.3495/) { $remote_port = '3401'; }
@@ -4168,6 +4214,7 @@ $self->log('debug',"core_snmp_table::[DEBUG ID=$task_id] **FML********(load_modu
 
 
       my $do=1;
+		my $last_pos='';
       while ($do) {
 			
 $self->log('debug',"core_snmp_table::[DEBUG ID=$task_id] **FML********vals=@vals");
@@ -4189,6 +4236,16 @@ $self->log('debug',"core_snmp_table::[DEBUG ID=$task_id] **FML********vars=$kk1"
          }
 
 			#------------------------------------------------------
+			# Fin de la MIB (v2c/v3): el equipo contesta sin error y con el mismo oid.iid que se le ha
+			# pedido. Si la primera columna es la ultima de su MIB, el recorrido no acabaria nunca.
+			my $pos=$vars->[0]->tag.'.'.$vars->[0]->iid;
+			if ($pos eq $last_pos) {
+				$self->log('debug',"core_snmp_table::[ID=$task_id] TERMINO GETNEXT: no avanza ($pos)");
+				$do=0; last;
+			}
+			$last_pos=$pos;
+
+			#------------------------------------------------------
          # Valido que los oids que obtengo son los que se piden
 			for my $i (0..$nreq-1) {
 				my $tag_full=$vars->[$i]->tag;
@@ -4202,6 +4259,8 @@ $self->log('debug',"core_snmp_table::[DEBUG ID=$task_id] **FML********vars=$kk1"
 				my $obj=$vars->[$i]->tag;
 				my $v=$vars->[$i]->val;
 				#$hvalues{$iid}->{$obj}=$v;
+				# Fin de la MIB en esta columna: no es un valor, y pisaria el de la ultima fila
+				if ((defined $v) && ($v =~ /^(ENDOFMIBVIEW$|No more variables left in this MIB View)/)) { next; }
 
 				$self->log('debug',"core_snmp_table::**FML** I=$i iid=$iid obj=$obj ($otype) v=$v (nreq=$nreq)");
 
