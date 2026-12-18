@@ -48,6 +48,13 @@ my ($d,$want,$set,$ip)=@_;
 		my %w = map { $_=>1 } @$want;
 		@rows = grep { $w{$_->{subtype}} } @rows;
 	}
+	# --set changes the values of the parameters: a metric with its "params" written in the descriptor
+	# does not take them (what is written wins), and the test would run something else than asked
+	if ($set && @$set) {
+		my %tested = map { $_->{subtype}=>1 } @rows;
+		my @fixed = grep { $tested{CNMControl::Plugin::subtype_of($dc,$_)} && (exists $_->{params} || exists(($dc->{defaults} || {})->{params})) } @{ $dc->{metrics} || [] };
+		return (undef, undef, "--set: ".join(', ', map { CNMControl::Plugin::subtype_of($dc,$_) } @fixed)." lleva \"params\" escrito en el descriptor, y --set no lo cambia; se quita del descriptor (se deriva de los parametros del script y de sus values) o se prueba sin --set") if (@fixed);
+	}
 	my (@out,@skip)=();
 	push @skip, map { "aplicacion $_->{aname}: las aplicaciones no se prueban en esta version" } @{ $r->{cfg_monitor_apps} || [] } if (! ($want && @$want));
 	foreach my $row (@rows) {

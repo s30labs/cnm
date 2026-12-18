@@ -89,6 +89,17 @@ is_deeply(dc($D), $D, 'descs no cambia el descriptor');
   ($x,$s2) = CNMControl::PluginTest::descs($d, ['xagt_004010'], [], '10.0.0.1');
   is_deeply($s2, [], 'con --metric, no se habla de las aplicaciones'); }
 
+{ my $d = dc($D); $d->{metrics}[0]{params} = '[-n;IP;;2]:[-p;Puerto;80;0]';
+  my (undef,undef,$e2) = CNMControl::PluginTest::descs($d, [], ['-p=8080'], '10.0.0.1');
+  like($e2, qr/--set: xagt_004010 lleva "params" escrito en el descriptor, y --set no lo cambia/, '--set con params escrito en la metrica: error (no se aplicaria)');
+  (undef,undef,$e2) = CNMControl::PluginTest::descs($d, ['xagt_004011'], ['-p=8080'], '10.0.0.1');
+  is($e2, undef, '--set: si la metrica con params escrito no se prueba, no importa');
+  my ($y,undef,$e3) = CNMControl::PluginTest::descs($d, [], [], '10.0.0.1');
+  is($e3, undef, 'params escrito sin --set: se prueba lo que dice');
+  $d = dc($D); $d->{defaults}{params} = '[-n;IP;;2]';
+  (undef,undef,$e2) = CNMControl::PluginTest::descs($d, ['xagt_004012'], ['-p=1'], '10.0.0.1');
+  like($e2, qr/--set: xagt_004012 lleva "params" escrito/, '--set con params escrito en defaults: error'); }
+
 #=== tags ==========================================================================
 is_deeply(CNMControl::PluginTest::tags("<001> TCP Port (80) Latency = 0.002\n<002> TCP Port (80) Status = 1\n[001][x]evento\nbasura\n"),
 			 { '001'=>'0.002', '002'=>'1' }, 'tags: las lineas <tag> ... = valor; no las de evento ni otras');

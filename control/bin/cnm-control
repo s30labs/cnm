@@ -992,6 +992,7 @@ my ($dir,$name)=@_;
 			my $c = CNMControl::PluginTest::run_check($x, $range, $ip, $cdir);
 			(my $cn = $range) =~ s/,.*//s;
 			print "\n  _check $cn  (".CNMControl::PluginTest::shown_params($range, $ip)."; metricas ".join(', ', @{$rg{$range}}).")\n";
+			print "    (su myrange esta escrito en el descriptor: --set no lo cambia)\n" if ($o{set} && grep { my $st=$_; grep { CNMControl::Plugin::subtype_of($dc,$_) eq $st && (exists $_->{myrange} || exists(($dc->{defaults} || {})->{myrange})) } @{ $dc->{metrics} || [] } } @{$rg{$range}});
 			if ($c->{skipped}) { print "    NO SE PRUEBA  $c->{skipped}\n"; next; }
 			print "    script:     ".($c->{err_num} ? "error $c->{err_num}: $c->{err_str}" : 'sin error')."\n";
 			if (defined $c->{value}) { print "    da $c->{value}: el asistente ".($c->{value} ? '' : 'no ')."asignaria estas metricas al dispositivo\n"; }
