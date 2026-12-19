@@ -563,6 +563,11 @@ global $DBScheme,$DBExcepcion,$DBData,$DBModData,$DBProcedure;
    */
    $a_not_update_data = array('cnm_config','tips','cfg_users');
 
+   // C: el XML lo sube un usuario desde la consola. Solo se aceptan las tablas que
+   // exporta la consola (custom_pro inc/class_export.php) y nombres de columna simples:
+   // los nombres de tabla y de columna van tal cual en el SQL.
+   $export_data = _xml_filtrar($export_data);
+
    $DBData = array();
 	foreach($export_data as $tablaM => $data){
 		$tabla = strtolower($tablaM);
@@ -572,13 +577,14 @@ global $DBScheme,$DBExcepcion,$DBData,$DBModData,$DBProcedure;
    /*
     * Datos que deben ser actualizados con cierto criterio
     * NOTAS: A $DBModData se le va a aplicar la función DataModInit()
+    * C: desde un XML solo se aplican ayudas (tips). cnm_config y cfg_users no se
+    *    exportan desde la consola, y con cfg_users un XML podia crear usuarios.
    */
    $DBModData = array(
-      'tips'       => array('data'=>$export_data['TIPS'], 'key'=>array('id_ref','tip_type'),'condition'=>'tip_class=1'),
-      'cnm_config' => array('data'=>$export_data['CNM_CONFIG'], 'key'=>array('cnm_key'),'condition'=>"cnm_value=''"),
-      'cfg_users'  => array('data'=>$export_data['CFG_USERS'], 'key'=>array('login_name'),'condition'=>"token=''"),
+      'tips'       => array('data'=>(isset($export_data['TIPS'])?$export_data['TIPS']:''), 'key'=>array('id_ref','tip_type'),'condition'=>'tip_class=1'),
    );
 }
+
 
 /*
  * Funcion: d_install_plugin()

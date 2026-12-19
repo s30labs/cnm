@@ -160,12 +160,18 @@ function update_db_plugin($DBScheme,$DBExcepcion,$DBData,$DBModData,$DBProcedure
    $last=time();
 	$a_scripts_plugin = array();
 	if(is_dir($plug_dir."/xagent/base")) {
-		$a_scripts_plugin = cfg_monitor_agent_script_update($plug_dir);
+		// A: se pasan los datos del plugin para no borrar la definicion de parametros
+		// de un script cuando el plugin no la trae
+		$a_scripts_plugin = cfg_monitor_agent_script_update($plug_dir,$DBData);
    	$tiempo=time()-$last;
    	_debug("Funcion:cfg_monitor_agent_script_update||$plug_dir||{$db_params['database']}||Tiempo:$tiempo",__LINE__,'INF','update_db_plugin');
 	}
 
-	
+   // B: un hparam es unico en toda la base. Si el plugin (o el XML de -x) trae uno que
+   // ya es de otro script, ON DUPLICATE KEY UPDATE reescribiria en silencio la
+   // definicion del parametro de ese otro script. Esas filas no se aplican.
+   $DBData = _quitar_hparam_ajenos($DBData);
+
    $last=time();
    DataInit($DBData,$force);
    $tiempo=time()-$last;
@@ -220,7 +226,7 @@ global $enlace;
 		$sqlDel = "DELETE FROM $tableName WHERE";
 		$AND = '';
 		foreach($tableEntryToDelete as $fieldName => $fieldValue){
-			$sqlDel.=" $AND $fieldName='$fieldValue'";
+			$sqlDel.=" $AND $fieldName='".$enlace->escapeSimple($fieldValue)."'";
 			$AND = 'AND';
 		}
       $resultQueryDel=$enlace->query($sqlDel);
@@ -758,7 +764,7 @@ global $enlace;
 
 //------------------------------------------------------------------------------------
 //------------------------------------------------------------------------------------
-function cfg_monitor_agent_script_update($plugin = ''){
+function cfg_monitor_agent_script_update($plugin = '', $DBData = null){
 global $enlace;
 
 	//-----
@@ -770,6 +776,7 @@ global $enlace;
 	$dirBase="$plugin/xagent/base";
 
 	$all_scripts = array();	
+	$a_protegidos = array();
    $cmd="find $dirBase/* -type f";
   	$script_path = Array();
    $fp = popen($cmd, "r");
@@ -795,9 +802,18 @@ global $enlace;
 
 		$fileFullPath = "$dirBase/$file";
 
-		_debug("clear_script:: $file",__LINE__,'DBG','cfg_monitor_agent_script_update');
-		//clear_script($r['script']);
-		clear_script($file);
+		// A: si el plugin no trae la definicion de parametros del script y la base si la
+		// tiene, clear_script() la borraria sin reponerla, y despues _clean_orphan_params()
+		// borraria los valores de todas las metricas y aplicaciones que usan el script
+		// (las copias de los usuarios). En ese caso se conserva la definicion de la base.
+		if (is_array($DBData) && !_plugin_define_params($file,$DBData) && _script_params_en_bbdd($file) > 0) {
+			_debug("El plugin no trae la definicion de parametros del script $file y la base si la tiene: se conserva la de la base y no se limpian sus parametros",__LINE__,'WRN','cfg_monitor_agent_script_update');
+			$a_protegidos[$file] = 1;
+		}
+		else {
+			_debug("clear_script:: $file",__LINE__,'DBG','cfg_monitor_agent_script_update');
+			clear_script($file);
+		}
 
       $fsize = filesize($fileFullPath);
       $fdate = filemtime($fileFullPath);
@@ -833,7 +849,135 @@ global $enlace;
 	}
 	exec('rm -f /opt/data/mdata/scripts/*',$rcstr,$rc);
 
-	return $all_scripts;
+	// A: los scripts protegidos no pasan por _clean_orphan_params()
+	$a_limpiar = array();
+	foreach ($all_scripts as $f) { if (!isset($a_protegidos[$f])) { $a_limpiar[] = $f; } }
+	return $a_limpiar;
+}
+
+/* Function: _plugin_define_params()
+ *  Input:  $script => nombre del script; $DBData => datos del plugin
+ *  Output: true si el plugin trae al menos una fila de cfg_script_param para el script
+*/
+function _plugin_define_params($script,$DBData){
+	if (!is_array($DBData) || !isset($DBData['cfg_script_param']) || !is_array($DBData['cfg_script_param'])) { return false; }
+	foreach ($DBData['cfg_script_param'] as $fila) {
+		if (is_array($fila) && isset($fila['script']) && $fila['script']===$script) { return true; }
+	}
+	return false;
+}
+
+/* Function: _script_params_en_bbdd()
+ *  Input:  $script => nombre del script
+ *  Output: numero de filas de cfg_script_param del script en la base (0 si falla la consulta)
+*/
+function _script_params_en_bbdd($script){
+global $enlace;
+	$sql = "SELECT COUNT(*) AS n FROM cfg_script_param WHERE script='".$enlace->escapeSimple($script)."'";
+	$result = $enlace->query($sql);
+	if (CNM_isError($result)) {
+		_debug("No se ha podido contar los parametros del script $script||CMD=>$sql || USERINFO = ".$result->getUserInfo(),__LINE__,'ERR','_script_params_en_bbdd');
+		return 0;
+	}
+	$n = 0;
+	while ($result->fetchInto($r)) { $n = (int)$r['n']; }
+	return $n;
+}
+
+/* Function: _filtrar_hparam()
+ *  Input:  $filas => filas de cfg_script_param que se van a aplicar
+ *          $dueno => funcion que recibe un hparam y devuelve el script que lo tiene en la
+ *                    base ('' si ninguno)
+ *  Output: array(filas que se pueden aplicar, mensajes de las que no)
+ *  Descr:  B. Una fila no se aplica si su hparam ya es de otro script en la base, o si
+ *          los datos traen el mismo hparam para dos scripts distintos.
+*/
+function _filtrar_hparam($filas,$dueno){
+	$visto = array(); $ok = array(); $msg = array();
+	foreach ($filas as $fila) {
+		if (!is_array($fila) || !isset($fila['hparam']) || !isset($fila['script'])) { $ok[] = $fila; continue; }
+		$h = (string)$fila['hparam']; $s = (string)$fila['script'];
+		if (isset($visto[$h]) && $visto[$h]!==$s) {
+			$msg[] = "El hparam $h viene para el script {$visto[$h]} y para $s: no se aplica para $s";
+			continue;
+		}
+		$otro = (string)call_user_func($dueno,$h);
+		if ($otro!=='' && $otro!==$s) {
+			$msg[] = "El hparam $h ya es del script $otro: no se aplica para $s";
+			continue;
+		}
+		$visto[$h] = $s;
+		$ok[] = $fila;
+	}
+	return array($ok,$msg);
+}
+
+/* Function: _hparam_dueno()
+ *  Input:  $hparam
+ *  Output: el script que tiene ese hparam en cfg_script_param, o '' si ninguno
+*/
+function _hparam_dueno($hparam){
+global $enlace;
+	$sql = "SELECT script FROM cfg_script_param WHERE hparam='".$enlace->escapeSimple($hparam)."'";
+	$result = $enlace->query($sql);
+	if (CNM_isError($result)) {
+		_debug("No se ha podido consultar el hparam $hparam||CMD=>$sql || USERINFO = ".$result->getUserInfo(),__LINE__,'ERR','_hparam_dueno');
+		return '';
+	}
+	$s = '';
+	while ($result->fetchInto($r)) { $s = $r['script']; }
+	return $s;
+}
+
+/*
+ * Funcion: _xml_filtrar()
+ * Input:   $export_data => datos del XML, por tabla (nombre en mayusculas)
+ * Output:  los datos sin las tablas que no exporta la consola y sin las filas con un
+ *          nombre de columna que no sea [a-z0-9_]. La unica columna en cascada que se
+ *          admite es cfg_remote_alerts2expr de CFG_REMOTE_ALERTS. Lo quitado es un error.
+*/
+function _xml_filtrar($export_data){
+	$permitidas = array('ALERT_TYPE','ASSETS_CUSTOM_FIELD','ASSETS_SUBTYPES','ASSETS_TYPES','CFG_APP_PARAM',
+		'CFG_MONITOR','CFG_MONITOR_AGENT','CFG_MONITOR_AGENT_SCRIPT','CFG_MONITOR_APPS','CFG_MONITOR_PARAM',
+		'CFG_MONITOR_SNMP','CFG_REMOTE_ALERTS','CFG_SCRIPT_PARAM','CFG_TASK_CONFIGURED','TIPS');
+	$salida = array();
+	if (!is_array($export_data)) { return $salida; }
+	foreach ($export_data as $tabla => $filas) {
+		if (!in_array((string)$tabla,$permitidas,true)) {
+			_debug("El XML trae la tabla $tabla, que no se importa",__LINE__,'ERR','_xml_filtrar');
+			continue;
+		}
+		if (!is_array($filas)) { $salida[$tabla] = $filas; continue; }
+		$salida[$tabla] = array();
+		foreach ($filas as $i => $fila) {
+			$valida = is_array($fila);
+			if ($valida) {
+				foreach ($fila as $col => $val) {
+					if (!preg_match('/^[a-z0-9_]+$/',(string)$col)) { $valida = false; break; }
+					if (is_array($val) && !($tabla=='CFG_REMOTE_ALERTS' && $col=='cfg_remote_alerts2expr')) { $valida = false; break; }
+				}
+			}
+			if (!$valida) {
+				_debug("El XML trae una fila de $tabla con una columna no valida: no se importa",__LINE__,'ERR','_xml_filtrar');
+				continue;
+			}
+			$salida[$tabla][$i] = $fila;
+		}
+	}
+	return $salida;
+}
+
+/* Function: _quitar_hparam_ajenos()
+ *  Input:  $DBData => datos del plugin o del XML
+ *  Output: los mismos datos sin las filas de cfg_script_param que reescribirian el
+ *          parametro de otro script (B). Cada fila quitada es un error en el resumen.
+*/
+function _quitar_hparam_ajenos($DBData){
+	if (!is_array($DBData) || !isset($DBData['cfg_script_param']) || !is_array($DBData['cfg_script_param'])) { return $DBData; }
+	list($ok,$msg) = _filtrar_hparam($DBData['cfg_script_param'],'_hparam_dueno');
+	foreach ($msg as $m) { _debug($m,__LINE__,'ERR','_quitar_hparam_ajenos'); }
+	$DBData['cfg_script_param'] = $ok;
+	return $DBData;
 }
 
 //------------------------------------------------------------------------------------
@@ -2188,7 +2332,8 @@ $DBModDataCNM = array(
 			$sep = '';
          foreach ($tupla as $columna => $valor){
             if(!in_array($columna,$infoTabla['key'])) continue;
-            $sqlTot.=$sep.$columna."="."'".$valor."'";
+            // C: escapado (con -x los valores vienen de un XML subido desde la consola)
+            $sqlTot.=$sep.$columna."="."'".$enlace->escapeSimple($valor)."'";
             $sep=' AND ';
          }
 			if($infoTabla['condition']!='') $sqlTot.=" AND {$infoTabla['condition']}";
