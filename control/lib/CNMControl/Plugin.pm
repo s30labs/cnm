@@ -5,6 +5,15 @@
 #	replaces designer/gconf-proxy and, later, designer/gconf). Version 1: xagent metrics (a script,
 #	its parameters, its metrics with their parameter values, their monitors and their tips).
 #	Version 2 adds xagent applications ("apps": cfg_monitor_apps, cfg_app_param and their tips).
+#	Version 3 is a pack (pack-<product>, PROY-CNM-Metricas-Nuevas-Plan §4.6): metrics of a product
+#	that use the script of a plugin of technique ("usa"), with no script of their own. load()
+#	resolves it with the descriptor of the same module in ../<usa>/: its script and parameters
+#	(hparam and type); build only writes the metrics, their parameters, monitors and tips (never
+#	xagent/base nor the tables of the script, so the pack cannot touch the plugin of technique:
+#	db-manage only cleans the scripts of xagent/base), and a pre-install that fails if the script
+#	and its parameters are not in the database. Its metrics are of the system: custom 0, iptab 1,
+#	myrange empty (the assistant does not see them until phase 1). unique() checks that no
+#	subtype, hparam, script nor application is in two plugins of a directory (cnm-sp).
 #	The texts of lang/<language>/ are not read nor written.
 #
 #	A plugin is <dir>/update/db/Init/<table>/*.php: each file defines rows of the array whose name
@@ -43,7 +52,7 @@ use Digest::MD5 qw(md5_hex);
 use File::Temp qw(tempdir);
 use File::Path qw(make_path);
 use vars qw($VERSION $PHP);
-$VERSION = '0.1';
+$VERSION = '0.2';
 $PHP = 'php';
 
 # The tables of a plugin of xagent metrics, and the file of each one, as gconf-proxy names them
@@ -84,7 +93,11 @@ my $SEC_RE = qr/^\$sec\.[\w\-]+\.(user|pwd)$/;
 my %PTYPE = ( normal=>'0', secret=>'1', ip=>'2' );
 my %PTYPE_NAME = reverse %PTYPE;
 # The keys a descriptor can have (an unknown one is an error: it is a mistyped name)
-my %DKEYS = map { $_=>1 } qw(version plugin module script defaults metrics apps);
+my %DKEYS = map { $_=>1 } qw(version plugin module script defaults metrics apps usa);
+# Version 3 (a pack): what it can have before being resolved
+my %D3KEYS = map { $_=>1 } qw(version plugin module usa defaults metrics);
+# Fields of a metric that a pack does not write (they are fixed or derived)
+my %M3NOT = map { $_=>1 } qw(range range_params myrange iptab script);
 my %SKEYS = map { $_=>1 } (@SFIELDS, qw(name tip params));
 my %PKEYS = map { $_=>1 } qw(prefix descr type value default hparam);
 my %MKEYS = map { $_=>1 } (@MFIELDS, qw(key range range_params values disabled omit tip monitors));
@@ -98,7 +111,7 @@ sub _s { my $v=shift; return defined($v) ? "$v" : ''; }
 # reads them (php: each directory of Init/ and the array of its name in capitals)
 #----------------------------------------------------------------------------
 sub read_plugin {
-my ($dir)=@_;
+my ($dir,$lenient)=@_;
 	return (undef, "$dir/update/db/Init: no existe") if (! -d "$dir/update/db/Init");
 	my $code = <<'PHPCODE';
 $dir = $argv[1]; $out = array();
@@ -107,7 +120,7 @@ foreach (glob("$dir/update/db/Init/*", GLOB_ONLYDIR) as $t) {
 	$rows = (function ($files, $var) { foreach ($files as $f) { include $f; } return isset($$var) ? $$var : array(); })(glob("$t/*.php"), strtoupper($table));
 	$out[$table] = $rows;
 }
-$j = json_encode($out);
+$j = json_encode($out, $argv[2] ? JSON_INVALID_UTF8_SUBSTITUTE : 0);
 if ($j === false) { fwrite(STDERR, json_last_error_msg()."\n"); exit(3); }
 echo $j;
 PHPCODE
@@ -116,7 +129,7 @@ PHPCODE
 	print $fh "<?php\n$code\n"; close($fh);
 	# stderr of php, to a file: it goes in the error
 	open(my $old, '>&', \*STDERR); open(STDERR, '>', "$tmp/err") or return (undef, "$tmp/err: $!");
-	my $ok = open(my $ph, '-|', $PHP, '-d', 'error_reporting=E_ALL', '-d', 'display_errors=stderr', "$tmp/read.php", $dir);
+	my $ok = open(my $ph, '-|', $PHP, '-d', 'error_reporting=E_ALL', '-d', 'display_errors=stderr', "$tmp/read.php", $dir, ($lenient ? 1 : 0));
 	my $json = ''; if ($ok) { local $/; $json = <$ph>; close($ph); }
 	open(STDERR, '>&', $old);
 	return (undef, "$PHP: $!") if (! $ok);
@@ -141,7 +154,16 @@ my ($d)=@_;
 	my @e=();
 	return [ 'el descriptor no es un objeto JSON' ] if (ref($d) ne 'HASH');
 	push @e, "clave desconocida \"$_\"" foreach (grep { ! $DKEYS{$_} } sort keys %$d);
-	push @e, '"version": 1 o 2' if (_s($d->{version}) !~ /^[12]$/);
+	push @e, '"version": 1, 2 o 3' if (_s($d->{version}) !~ /^[123]$/);
+	if (_s($d->{version}) eq '3') {
+		push @e, '"plugin": un pack se llama pack-<producto>' if (_s($d->{plugin}) !~ /^pack-[\w][\w.\-]*$/);
+		push @e, '"usa": falta, o no es el nombre de un plugin' if (_s($d->{usa}) !~ /^[\w][\w.\-]*$/);
+		push @e, '"usa": un pack no usa otro pack' if (_s($d->{usa}) =~ /^pack-/);
+		push @e, '"apps": un pack no tiene aplicaciones' if (exists $d->{apps});
+		push @e, '"version": 3: el descriptor se resuelve con el de su plugin de tecnica (load)' if (ref($d->{script}) ne 'HASH');
+		return \@e if (@e);
+	}
+	else { push @e, '"usa" solo vale con "version": 3' if (exists $d->{usa}); }
 	push @e, '"apps" necesita "version": 2' if ((_s($d->{version}) eq '1') && exists $d->{apps});
 	push @e, '"plugin": falta, o no es un nombre de directorio' if (_s($d->{plugin}) !~ /^[\w][\w.\-]*$/);
 	push @e, '"module": falta, o no es un nombre' if (_s($d->{module}) !~ /^\w+$/);
@@ -236,7 +258,36 @@ my ($d)=@_;
 			}
 		}
 	}
+	push @e, @{ _validate_pack($d) } if ((! @e) && (_s($d->{version}) eq '3'));
 	return \@e;
+}
+
+# The rules of a pack (version 3, resolved): its metrics are of the system and can be associated
+sub _validate_pack {
+my ($d)=@_;
+	my @e=(); my $D = $d->{defaults} || {};
+	push @e, "defaults: un pack no escribe \"$_\"" foreach (grep { $M3NOT{$_} } sort keys %$D);
+	push @e, 'defaults: "custom" de un pack es 0 (metricas de sistema)' if (exists $D->{custom} && _s($D->{custom}) ne '0');
+	my $r = rows($d);
+	foreach my $m (@{ $d->{metrics} || [] }) {
+		my $st = subtype_of($d,$m); my $w = "metrica $st";
+		push @e, "$w: un pack no escribe \"$_\"" foreach (grep { $M3NOT{$_} } sort keys %$m);
+		push @e, "$w: \"custom\" de un pack es 0 (metricas de sistema)" if (exists $m->{custom} && _s($m->{custom}) ne '0');
+		push @e, "$w: el subtipo de un pack es custom_<8 hexadecimales> (el de la consola) o xagt_..." if ($st !~ /^(custom_[0-9a-f]{8}|xagt_\w+)$/);
+		my ($row) = grep { $_->{subtype} eq $st } @{ $r->{cfg_monitor_agent} };
+		push @e, "$w: no tiene activo el parametro de tipo ip (iptab 0): no se podria asociar a un dispositivo" if ($row && $row->{iptab} ne '1');
+	}
+	return \@e;
+}
+
+#----------------------------------------------------------------------------
+# resolve($d, $tech) -> the pack $d with the script of its plugin of technique (a copy)
+#----------------------------------------------------------------------------
+sub resolve {
+my ($d,$tech)=@_;
+	my $x = JSON->new->decode(JSON->new->encode($d));
+	$x->{script} = JSON->new->decode(JSON->new->encode($tech->{script}));
+	return $x;
 }
 
 #----------------------------------------------------------------------------
@@ -290,11 +341,14 @@ sub rows {
 my ($d)=@_;
 	my $s = $d->{script}; my $sn=$s->{name}; my $D = $d->{defaults} || {};
 	my %r = map { $_=>[] } @TABLES;
-	push @{$r{cfg_monitor_agent_script}}, { map { ($_ => _s(exists $s->{$_} ? $s->{$_} : ($_ eq 'script' ? $sn : $SDEF{$_}))) } grep { exists $s->{$_} || exists $SDEF{$_} || $_ eq 'script' } @SFIELDS };
-	$r{cfg_monitor_agent_script}[0]{script} = $sn;
 	my $p = _params($d);
-	push @{$r{cfg_script_param}}, { hparam=>$_->{hparam}, position=>_s($_->{position}), param_type=>$_->{tcode}, script=>$sn, prefix=>_s($_->{prefix}), descr=>_s($_->{descr}), value=>_s($_->{value}) } foreach (@$p);
-	push @{$r{tips}}, { id_ref=>$sn, tip_type=>'script', url=>'', date=>'', tip_class=>'1', name=>'Descripcion', descr=>_s($s->{tip}) } if (exists $s->{tip});
+	# A pack (version 3) does not write the script nor its parameters: they are of its plugin of technique
+	if (_s($d->{version}) ne '3') {
+		push @{$r{cfg_monitor_agent_script}}, { map { ($_ => _s(exists $s->{$_} ? $s->{$_} : ($_ eq 'script' ? $sn : $SDEF{$_}))) } grep { exists $s->{$_} || exists $SDEF{$_} || $_ eq 'script' } @SFIELDS };
+		$r{cfg_monitor_agent_script}[0]{script} = $sn;
+		push @{$r{cfg_script_param}}, { hparam=>$_->{hparam}, position=>_s($_->{position}), param_type=>$_->{tcode}, script=>$sn, prefix=>_s($_->{prefix}), descr=>_s($_->{descr}), value=>_s($_->{value}) } foreach (@$p);
+		push @{$r{tips}}, { id_ref=>$sn, tip_type=>'script', url=>'', date=>'', tip_class=>'1', name=>'Descripcion', descr=>_s($s->{tip}) } if (exists $s->{tip});
+	}
 	foreach my $m (@{ $d->{metrics} || [] }) {
 		my $st = subtype_of($d,$m);
 		my $mv = _mvalues($p,$m);
@@ -564,14 +618,88 @@ my ($dir)=@_;
 		my $t; if (open(my $fh,'<:raw',"$dir/$f")) { local $/; $t=<$fh>; close($fh); }
 		my $x = eval { JSON->new->utf8->relaxed->decode(defined $t ? $t : '') };
 		if (! $x) { (my $m = $@) =~ s/ at \S+ line \d+.*//s; push @e, "$f: no es JSON ($m)"; next; }
+		(my $b = $dir) =~ s{/+$}{}; $b =~ s{.*/}{};
+		if ((ref($x) eq 'HASH') && (_s($x->{version}) eq '3')) {
+			my ($rx,$re) = _resolve_file($dir,$f,$x);
+			if ($re) { push @e, "$f: $_" foreach (split(/\n/,$re)); push @d, $x; next; }
+			$x = $rx;
+		}
 		push @e, map { "$f: $_" } @{ validate($x) };
 		push @e, "$f: \"module\" es $x->{module} y el fichero se llama $f" if ((ref($x) eq 'HASH') && (_s($x->{module}).'.json' ne $f));
-		(my $b = $dir) =~ s{/+$}{}; $b =~ s{.*/}{};
 		push @e, "$f: \"plugin\" es $x->{plugin} y el directorio se llama $b" if ((ref($x) eq 'HASH') && (_s($x->{plugin}) ne $b));
 		push @d, $x;
 	}
 	return (undef, join("\n", @e)) if (@e);
 	return (\@d, undef);
+}
+
+# A pack, before it is resolved: only its keys; then the descriptor of the same module in ../<usa>/
+sub _resolve_file {
+my ($dir,$f,$x)=@_;
+	my @e = map { "clave desconocida en un pack \"$_\" (el script es el de su plugin de tecnica)" } grep { ! $D3KEYS{$_} } sort keys %$x;
+	push @e, '"usa": falta, o no es el nombre de un plugin' if (_s($x->{usa}) !~ /^[\w][\w.\-]*$/);
+	return (undef, join("\n",@e)) if (@e);
+	(my $root = $dir) =~ s{/+$}{}; $root =~ s{/[^/]+$}{}; $root = '.' if ($root eq '' || $root eq $dir);
+	my $tf = "$root/$x->{usa}/$f";
+	return (undef, "\"usa\": no existe $tf (el descriptor del mismo modulo en el plugin de tecnica)") if (! -f $tf);
+	my $t; if (open(my $fh,'<:raw',$tf)) { local $/; $t=<$fh>; close($fh); }
+	my $tech = eval { JSON->new->utf8->relaxed->decode(defined $t ? $t : '') };
+	return (undef, "\"usa\": $tf no es JSON") if (! $tech);
+	my $te = validate($tech);
+	return (undef, "\"usa\": $tf no es valido: ".join('; ', @$te)) if (@$te);
+	return (undef, "\"usa\": $tf es otro pack") if (_s($tech->{version}) eq '3');
+	return (undef, "\"usa\": $tf es del plugin $tech->{plugin}, no de $x->{usa}") if (_s($tech->{plugin}) ne $x->{usa});
+	return (resolve($x,$tech), undef);
+}
+
+#----------------------------------------------------------------------------
+# pre_install(\@descriptors) -> the text of the pre-install of a pack ('' if it is not a pack):
+# it fails if the database does not have the scripts and the parameters that its metrics use
+# (the plugin of technique has to be installed before)
+#----------------------------------------------------------------------------
+sub pre_install {
+my ($ds)=@_;
+	my @p = grep { _s($_->{version}) eq '3' } @$ds;
+	return '' if (! @p);
+	my $plugin = $p[0]{plugin};
+	my $t = "#!/bin/bash\n# Generado por cnm-control plugin build: no editar; se cambia el descriptor (.json)\n".
+			  "# El pack $plugin usa scripts de otros plugins: sin ellos y sus parametros en la base, no se instala.\n";
+	foreach my $d (@p) {
+		my $sn = $d->{script}{name};
+		my %h = map { $_->{hparam}=>1 } @{ rows($d)->{cfg_monitor_param} };
+		my @h = sort keys %h;
+		next if (! @h);
+		my $n = scalar(@h);
+		my $in = join(',', map { "'$_'" } @h);
+		$t .= "n=\$(mysql -N -B onm -e \"SELECT COUNT(*) FROM cfg_script_param WHERE script='$sn' AND hparam IN ($in)\") || { echo \"pre-install $plugin: no se puede consultar la base\"; exit 1; }\n".
+				"[ \"\$n\" = \"$n\" ] || { echo \"pre-install $plugin: faltan en la base el script $sn o sus parametros (\$n de $n): hay que instalar antes el plugin $d->{usa}\"; exit 1; }\n";
+	}
+	return $t."exit 0\n";
+}
+
+#----------------------------------------------------------------------------
+# unique($root) -> (\@errors, \@warnings): no subtype, hparam (with its script), script nor
+# application in two plugins of $root (cnm-sp); a plugin that cannot be read is a warning
+#----------------------------------------------------------------------------
+sub unique {
+my ($root)=@_;
+	my (%st,%hp,%sc,%an,@w,@e)=();
+	opendir(my $dh, $root) or return ([ "$root: $!" ], []);
+	my @dirs = sort grep { ! /^[._]/ && -d "$root/$_/update/db/Init" } readdir($dh);
+	closedir($dh);
+	foreach my $p (@dirs) {
+		my ($r,$re) = read_plugin("$root/$p", 1);
+		if ($re) { push @w, "$p: no se puede leer ($re)"; next; }
+		$st{$_->{subtype}}{$p}=1 foreach (@{ $r->{cfg_monitor_agent} || [] });
+		$hp{$_->{hparam}}{"$_->{script} ($p)"}=1 foreach (@{ $r->{cfg_script_param} || [] });
+		$sc{$_->{script}}{$p}=1 foreach (@{ $r->{cfg_monitor_agent_script} || [] });
+		$an{$_->{aname}}{$p}=1 foreach (@{ $r->{cfg_monitor_apps} || [] });
+	}
+	push @e, "el subtipo $_ esta en ".join(' y ', sort keys %{$st{$_}}) foreach (grep { keys %{$st{$_}} > 1 } sort keys %st);
+	push @e, "el hparam $_ esta en ".join(' y ', sort keys %{$hp{$_}}) foreach (grep { keys %{$hp{$_}} > 1 } sort keys %hp);
+	push @e, "el script $_ esta en ".join(' y ', sort keys %{$sc{$_}}) foreach (grep { keys %{$sc{$_}} > 1 } sort keys %sc);
+	push @e, "la aplicacion $_ esta en ".join(' y ', sort keys %{$an{$_}}) foreach (grep { keys %{$an{$_}} > 1 } sort keys %an);
+	return (\@e, \@w, scalar(@dirs));
 }
 
 #----------------------------------------------------------------------------
@@ -583,6 +711,8 @@ sub write_plugin {
 my ($dir,$ds)=@_;
 	my %f = %{ base_files($ds->[0]{plugin}) };
 	%f = (%f, %{ files($_) }) foreach (@$ds);
+	my $pi = pre_install($ds);
+	$f{'pre-install'} = $pi if ($pi ne '');
 	my @w=();
 	foreach my $rel (sort keys %f) {
 		my $path = "$dir/$rel"; (my $d = $path) =~ s{/[^/]+$}{};
@@ -590,7 +720,7 @@ my ($dir,$ds)=@_;
 		my $tmp = "$path.tmp$$";
 		open(my $fh, '>:encoding(UTF-8)', $tmp) or return (\@w, "$tmp: $!");
 		print $fh $f{$rel}; close($fh) or return (\@w, "$tmp: $!");
-		chmod(($rel eq 'install') ? 0755 : 0644, $tmp);
+		chmod(($rel eq 'install' || $rel eq 'pre-install') ? 0755 : 0644, $tmp);
 		rename($tmp, $path) or return (\@w, "$path: $!");
 		push @w, $rel;
 	}
@@ -611,7 +741,7 @@ sub all_rows { my ($ds)=@_; my %r = map { $_=>[] } @TABLES; foreach my $d (@$ds)
 # The JSON of a descriptor, readable: keys in a fixed order
 sub descriptor_json {
 my ($d)=@_;
-	my @order = (qw(version plugin module script defaults metrics apps aname name subtype key monitor cause expr description timeout exec_mode proxy_type proxy_user proxy_pwd
+	my @order = (qw(version plugin module usa script defaults metrics apps aname name subtype key monitor cause expr description timeout exec_mode proxy_type proxy_user proxy_pwd
 					  params prefix descr type value default hparam), @MFIELDS, @PFIELDS, qw(range range_params values disabled omit monitors), @AFIELDS, 'tip');
 	my %rank; my $i=0; $rank{$_} //= $i++ foreach (@order);
 	my $J = JSON::PP->new->utf8->pretty->indent_length(2)->sort_by(sub { ($rank{$JSON::PP::a} // 999) <=> ($rank{$JSON::PP::b} // 999) || $JSON::PP::a cmp $JSON::PP::b });

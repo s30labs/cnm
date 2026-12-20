@@ -38,7 +38,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.43';
+my $VERSION     = '0.44';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -78,7 +78,11 @@ $fpth[$#fpth] plugin import DIR [--force]                       el descriptor (D
 $fpth[$#fpth] plugin diff DIR                                    las filas que dan sus descriptores frente a las de sus
                                                           ficheros (rc=1 si difieren); no escribe
 $fpth[$#fpth] plugin build DIR                                   los ficheros del plugin desde sus descriptores
-                                                          (sustituye a designer/gconf-proxy); no instala
+                                                          (sustituye a designer/gconf-proxy); no instala. Un
+                                                          pack (pack-<producto>, version 3) usa el script de
+                                                          ../<usa>/ y lleva un pre-install que lo exige
+$fpth[$#fpth] plugin unicos DIR                                  que ningun subtipo, hparam, script ni aplicacion
+                                                          este en dos plugins de DIR (cnm-sp); rc=1 si alguno
 $fpth[$#fpth] plugin test DIR --device D [--metric SUBTIPO]... [--set PREFIJO=VALOR]...
                                                           ejecuta sus metricas contra D (nombre.dominio o IP)
                                                           como el crawler, sin instalar nada, y comprueba que
@@ -868,13 +872,21 @@ my ($plan,$origin,$phase,$extra)=@_;
 #----------------------------------------------------------------------------
 sub cmd_plugin {
 my ($what,$dir,@rest)=@_;
-	usage("plugin import|build|diff|test <directorio del plugin>") if ((! defined $what) || ($what !~ /^(import|build|diff|test)$/) || (! defined $dir) || @rest);
+	usage("plugin import|build|diff|test <directorio del plugin> | plugin unicos <directorio de cnm-sp>") if ((! defined $what) || ($what !~ /^(import|build|diff|test|unicos)$/) || (! defined $dir) || @rest);
 	usage("--metric, --device y --set solo valen con plugin test") if (($o{metric} || (defined $o{device}) || $o{set}) && ($what ne 'test'));
 	$dir =~ s{/+$}{};
 	usage("plugin: $dir no es un directorio") if (! -d $dir);
 	(my $name = $dir) =~ s{.*/}{};
 	return cmd_plugin_test($dir,$name) if ($what eq 'test');
+	if ($what eq 'unicos') {
+		my ($e,$w,$n) = CNMControl::Plugin::unique($dir);
+		print "plugin unicos $dir: AVISO $_\n" foreach (@$w);
+		if (@$e) { print "plugin unicos $dir: ".scalar(@$e)." repetidos en $n plugins\n  ".join("\n  ", @$e)."\n"; return 1; }
+		print "plugin unicos $dir: $n plugins; ningun subtipo, hparam, script ni aplicacion repetido".(@$w ? ' (sin contar los que no se pueden leer)' : '')."\n";
+		return 0;
+	}
 	if ($what eq 'import') {
+		fail("plugin import $name: un pack no se importa: se escribe su descriptor (version 3; PROY-CNM-Metricas-Nuevas-Plan, apartado 4.6)") if ($name =~ /^pack-/);
 		my ($r,$e) = CNMControl::Plugin::read_plugin($dir);
 		fail("plugin import $name: $e") if ($e);
 		my ($ds,$ie) = CNMControl::Plugin::import_rows($r,$name);
@@ -904,6 +916,12 @@ my ($what,$dir,@rest)=@_;
 		my ($r,$e) = CNMControl::Plugin::read_plugin($dir);
 		fail("plugin diff $name: $e") if ($e);
 		my $df = CNMControl::Plugin::compare(CNMControl::Plugin::all_rows($ds), $r);
+		# The pre-install of a pack: the one that build writes
+		my $pi = CNMControl::Plugin::pre_install($ds);
+		if ($pi ne '') {
+			my $t; if (open(my $fh,'<:raw',"$dir/pre-install")) { local $/; $t=<$fh>; close($fh); }
+			push @$df, (defined $t) ? "pre-install: no es el que escribe build" : "pre-install: falta" if ((! defined $t) || ($t ne $pi));
+		}
 		if (! @$df) { print "plugin diff $name: igual (sus descriptores dan las filas de sus ficheros)\n"; return 0; }
 		print "plugin diff $name: ".scalar(@$df)." diferencias (+ la da el descriptor y no esta en los ficheros; - al reves)\n  ".join("\n  ", @$df)."\n";
 		return 1;
@@ -917,6 +935,14 @@ my ($what,$dir,@rest)=@_;
 	fail("plugin build $name: los ficheros no dan las filas del descriptor (hay otros ficheros en Init/?):\n  ".join("\n  ", @$df)) if (@$df);
 	print "plugin build $name: ".scalar(@$w)." ficheros; dan las filas de sus descriptores. Para instalarlo: $dir/install\n";
 	return 0;
+}
+
+# Where the script of a descriptor is: its plugin, or the plugin of technique of a pack (../<usa>)
+sub script_dir {
+my ($dir,$d)=@_;
+	return "$dir/xagent/base" if (($d->{version} || '') ne '3');
+	(my $root = $dir) =~ s{/[^/]+$}{}; $root = '.' if ($root eq $dir);
+	return "$root/$d->{usa}/xagent/base";
 }
 
 # The warnings of some descriptors (what is allowed and should be looked at)
@@ -939,7 +965,7 @@ my ($dir,$name)=@_;
 	foreach my $d (@$ds) {
 		my (undef,undef,$e) = CNMControl::PluginTest::descs($d, $o{metric}, $o{set}, '');
 		fail("plugin test $name: $e") if ($e);
-		my $sf = "$dir/xagent/base/$d->{script}{name}";
+		my $sf = script_dir($dir,$d)."/$d->{script}{name}";
 		fail("plugin test $name: no existe $sf (el script se prueba desde el plugin, sin instalar)") if (! -f $sf);
 		fail("plugin test $name: $sf no es ejecutable") if (! -x $sf);
 	}
@@ -958,7 +984,7 @@ my ($dir,$name)=@_;
 	(my $cdir = $dir) =~ s{/[^/]+$}{}; $cdir = '.' if ($cdir eq $dir); $cdir .= '/_check';
 	my ($bad,$n)=(0,0);
 	foreach my $d (@$ds) {
-		my $sdir = "$dir/xagent/base";
+		my $sdir = script_dir($dir,$d);
 		my ($descs,$skip) = CNMControl::PluginTest::descs($d, $o{metric}, $o{set}, $ip);
 		next if ((! @$descs) && (! @$skip));
 		print "plugin test $name: $d->{script}{name} contra $who\n";

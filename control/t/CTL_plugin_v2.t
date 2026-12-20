@@ -41,7 +41,7 @@ is_deeply(CNMControl::Plugin::validate($DM), [], 'las metricas de wmi-services: 
 is_deeply(CNMControl::Plugin::validate($DA), [], 'la aplicacion de wmi-services: valida');
 sub err { my ($base,$mut,$re,$name)=@_; my $d=dc($base); $mut->($d); like(join(' | ', @{ CNMControl::Plugin::validate($d) }), $re, $name); }
 err($DA, sub { $_[0]{version}=1; }, qr/"apps" necesita "version": 2/, 'apps con version 1: error');
-err($DA, sub { $_[0]{version}=3; }, qr/"version": 1 o 2/, 'version 3: error');
+err($DA, sub { $_[0]{version}=3; }, qr/"apps": un pack no tiene aplicaciones/, 'version 3 con aplicaciones: error');
 err($DA, sub { delete $_[0]{apps}[0]{aname}; }, qr/aplicacion 1: falta "aname"/, 'aplicacion sin aname: error');
 err($DA, sub { $_[0]{apps}[0]{aname}='con espacio'; }, qr/aplicacion 1 \(con espacio\): falta "aname", o no es un nombre/, 'aname no valido: error');
 err($DA, sub { delete $_[0]{apps}[0]{name}; }, qr/aplicacion 1 \(app_get_services\): falta "name"/, 'aplicacion sin name: error');

@@ -528,6 +528,7 @@ instala como siempre, con su `install`.
 cnm-control plugin import /opt/cnm-sp/tcp-check   # el descriptor desde los ficheros publicados
 cnm-control plugin diff   /opt/cnm-sp/tcp-check   # ¿dan sus descriptores las filas de sus ficheros?
 cnm-control plugin build  /opt/cnm-sp/tcp-check   # los ficheros desde el descriptor
+cnm-control plugin unicos /opt/cnm-sp             # ¿algún subtipo, hparam, script o aplicación en dos plugins?
 /opt/cnm-sp/tcp-check/install                     # instalarlo, como siempre
 ```
 
@@ -577,6 +578,35 @@ cnm-control plugin build  /opt/cnm-sp/tcp-check   # los ficheros desde el descri
     "apps": [ { "aname": "app_get_services", "name": "OBTENER LOS SERVICIOS WINDOWS",
                 "subtype": "Win", "apptype": "SO.WINDOWS", "platform": "win", "range": "wmi-check" } ] }
   ```
+- **Versión 3: un pack** (`pack-<producto>`): las métricas de un producto (por ejemplo,
+  `pack-mssql`, los servicios de SQL Server) que usan el script de un plugin de técnica
+  (`wmi-services`). Lleva `"usa"`, el plugin de técnica, y solo `defaults` y `metrics`; el
+  script y sus parámetros se toman del descriptor del mismo módulo en `../<usa>/`:
+
+  ```json
+  { "version": 3, "plugin": "pack-mssql", "module": "linux_metric_wmi_services", "usa": "wmi-services",
+    "defaults": { "apptype": "SO.WINDOWS", "items": "Running(1)|...", "include": "1" },
+    "metrics": [ { "subtype": "custom_562367a7", "description": "Service MSSQLSERVER",
+                   "tag": "200.MSSQLSERVER", "values": { "-f": "MSSQLSERVER" } } ] }
+  ```
+
+  - **Solo escribe sus métricas** (`cfg_monitor_agent`, `cfg_monitor_param`, monitores y
+    ayudas): ni el script ni `cfg_script_param`, y no tiene `xagent/base`, así que `db-manage`
+    no borra ni limpia nada del script de la técnica.
+  - **Métricas de sistema**: `custom` 0 (no se editan ni se borran en la consola), `iptab` 1 (el
+    parámetro ip activo: se pueden asociar), sin `range` ni `myrange` (no las asigna el
+    asistente). El subtipo, `custom_<8 hexadecimales>` (el que ya tienen en la consola) o
+    `xagt_…`: si se conserva el subtipo y la descripción, las métricas de los equipos son las
+    mismas.
+  - **`pre-install`**: `build` escribe uno que falla si la base no tiene el script y los
+    parámetros que usan sus métricas (hay que instalar antes el plugin de técnica); `install` lo
+    ejecuta antes de `db-manage`. `diff` lo compara.
+  - Un pack no se importa (`import` lo rechaza): se escribe su descriptor. `plugin test` usa el
+    script de la técnica, `../<usa>/xagent/base`.
+- **Unicidad en todo `cnm-sp`** (`plugin unicos DIR`): lee los ficheros de cada plugin de `DIR`
+  y da error si un subtipo, un `hparam`, un script o una aplicación está en más de un plugin. Un
+  fichero que no es UTF-8 se lee igual (con un carácter de sustitución). rc=0 sin repetidos, 1
+  con alguno.
 - **Lo que aún no sabe**: aplicaciones SNMP y de latencia, métricas SNMP (`designer/gconf`),
   alertas remotas; `import` las rechaza. Los textos de `lang/<idioma>/` no se leen ni se
   escriben: se mantienen a mano. Los ficheros tienen que estar en UTF-8.

@@ -52,7 +52,9 @@ err(sub { $_[0]{script}{params}[1]{type} = 'numero'; }, qr/"type" es normal, sec
 err(sub { $_[0]{script}{params}[1]{prefix} = '-n'; }, qr/el prefijo "-n" se repite/, 'prefijo repetido');
 err(sub { delete $_[0]{metrics}[0]{subtype}; }, qr/falta "subtype" o "key"/, 'sin subtype ni key');
 err(sub { $_[0]{metrics}[0]{tag} = ''; }, qr/"tag" vacio/, 'tag vacio');
-err(sub { $_[0]{version} = 3; }, qr/"version": 1 o 2/, 'version');
+err(sub { $_[0]{version} = 4; }, qr/"version": 1, 2 o 3/, 'version: ni 1, ni 2, ni 3');
+err(sub { $_[0]{version} = 3; }, qr/"plugin": un pack se llama pack-<producto>.*"usa": falta/, 'version 3 sin ser un pack: error');
+err(sub { $_[0]{usa} = 'wmi-services'; }, qr/"usa" solo vale con "version": 3/, 'usa con version 1: error');
 err(sub { $_[0]{plugin} = '../x'; }, qr/"plugin": falta, o no es un nombre/, 'plugin con una ruta');
 err(sub { delete $_[0]{script}; }, qr/"script": falta/, 'sin script');
 is_deeply(CNMControl::Plugin::validate([]), [ 'el descriptor no es un objeto JSON' ], 'no es un objeto');
