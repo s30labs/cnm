@@ -164,7 +164,9 @@ my ($self,$dbh,$params)=@_;
    my $id_app = $params->{'id_app'};
    #my $field = $params->{'field'};
    # Se pueden especificar varios campos separados por "|"
-   my @fields = split(/\|/, $params->{'field'});
+   # get_application_events_json does not use 'field' (linux_metric_event_counter.pl does not pass it):
+   # without // '' each call left a warning in scripts.log
+   my @fields = split(/\|/, $params->{'field'} // '');
    my $num_fields = scalar(@fields);
 
    my $lapse = $params->{'lapse'} || 60;
@@ -736,7 +738,8 @@ my ($self,$data,$patterns,$id_app)=@_;
 
          #Operandos string y numericos: eqs, nomatch, match, ne, eq, gt, lt, gte, lte
          elsif ($op =~ /eqs/i) { 
-				if ($data->{$k} eq $value) { $ok += 1; }
+				# A null field (undef) compares as '', as before, without leaving a warning in scripts.log
+				if ((defined $data->{$k} ? $data->{$k} : '') eq $value) { $ok += 1; }
 			}
 			elsif ($op =~ /nomatch/i) {
 				if ($data->{$k} !~/$value/) { $ok += 1; }
@@ -766,7 +769,7 @@ my ($self,$data,$patterns,$id_app)=@_;
          }
 
 			if ($ok>0) {
-      		$self->log('debug',"check_patterns>> [clave=$kx|valor=$data->{$k}]  EXPR=$h->{'k'}--$op--$value-- ok=$ok");
+      		$self->log('debug',"check_patterns>> [clave=$kx|valor=".($data->{$k} // '')."]  EXPR=$h->{'k'}--$op--$value-- ok=$ok");
 			}
       }
 	}
