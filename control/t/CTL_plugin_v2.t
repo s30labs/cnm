@@ -66,7 +66,10 @@ err($DM, sub { $_[0]{script}{params}[1]{type}='secret'; $_[0]{metrics}[0]{values
 err($DM, sub { $_[0]{metrics}[0]{values}{'-p'}='miclave'; $_[0]{metrics}[0]{disabled}=['-p']; }, qr/el parametro -p es una credencial/, 'credencial: desactivado tambien se mira (su valor va a cfg_monitor_param)');
 { my $d=dc($DM); $d->{metrics}[0]{values}{'-p'}='miclave'; $d->{metrics}[0]{omit}=['-p']; is_deeply(CNMControl::Plugin::validate($d), [], 'credencial: omitido no tiene valor, no se mira'); }
 # The warning
-is_deeply(CNMControl::Plugin::warnings($DM), [], 'aviso: con parametro ip, ninguno');
+is_deeply([ grep { /parametro de tipo ip/ } @{ CNMControl::Plugin::warnings($DM) } ], [], 'aviso: con parametro ip, ninguno de ip');
+is_deeply(CNMControl::Plugin::warnings($DM), [ 'metrica xagt_004511: sin ayuda ("tip"): la consola no lista una metrica de agente sin ayuda', 'metrica xagt_004510: sin ayuda ("tip"): la consola no lista una metrica de agente sin ayuda' ], 'aviso: una metrica sin ayuda, uno por metrica');
+{ my $d=dc($DM); $_->{tip}='La ayuda' foreach (@{$d->{metrics}}); is_deeply(CNMControl::Plugin::warnings($d), [], 'aviso: con ayuda, ninguno'); }
+{ my $d=dc($DM); $d->{metrics}[0]{tip}=' '; is(scalar(@{ CNMControl::Plugin::warnings($d) }), 2, 'aviso: una ayuda en blanco cuenta como sin ayuda'); }
 { my $d=dc($DA); $d->{script}{params}[0]{type}='normal';
   like(join(' | ', @{ CNMControl::Plugin::warnings($d) }), qr/el script linux_app_wmi_services.pl no tiene ningun parametro de tipo ip: sus metricas y aplicaciones no se pueden asociar/, 'aviso: sin parametro ip');
   is_deeply(CNMControl::Plugin::validate($d), [], 'y no es un error'); }

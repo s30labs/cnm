@@ -35,7 +35,7 @@ my $ESP = join('|', map { my $i=$_; "MAP($i)(".join(',', map { $_==$i ? 1 : 0 } 
 my $P = {
 	version=>3, plugin=>'pack-mssql', module=>'linux_metric_wmi_services', usa=>'wmi-services',
 	defaults=>{ apptype=>'SO.WINDOWS', items=>$ITEMS, esp=>$ESP, vlabel=>'Num', mtype=>'STD_SOLID', include=>'1' },
-	metrics=>[ { subtype=>'custom_562367a7', description=>'Service MSSQLSERVER', tag=>'200.MSSQLSERVER', values=>{ '-f'=>'MSSQLSERVER' } } ] };
+	metrics=>[ { subtype=>'custom_562367a7', description=>'Service MSSQLSERVER', tag=>'200.MSSQLSERVER', values=>{ '-f'=>'MSSQLSERVER' }, tip=>'Estado del servicio Windows MSSQLSERVER' } ] };
 
 #=== A: validate, resolve, rows, pre_install =======================================
 is_deeply(CNMControl::Plugin::validate($T), [], 'la tecnica es valida');
@@ -44,7 +44,8 @@ my $R = CNMControl::Plugin::resolve($P, $T);
 is_deeply(CNMControl::Plugin::validate($R), [], 'el pack resuelto es valido');
 ok(! exists $P->{script}, 'resolve no cambia el descriptor original');
 my $r = CNMControl::Plugin::rows($R);
-is_deeply([ grep { @{$r->{$_}} } sort keys %$r ], [ 'cfg_monitor_agent', 'cfg_monitor_param' ], 'rows: un pack solo da metricas y sus parametros (ni script ni cfg_script_param)');
+is_deeply([ grep { @{$r->{$_}} } sort keys %$r ], [ 'cfg_monitor_agent', 'cfg_monitor_param', 'tips' ], 'rows: un pack solo da metricas, sus parametros y sus ayudas (ni script ni cfg_script_param)');
+is_deeply([ map { "$_->{id_ref}|$_->{tip_type}|$_->{name}|$_->{tip_class}" } @{$r->{tips}} ], [ 'custom_562367a7|agent|Descripcion|1' ], 'rows: la ayuda de la metrica (agent, tip_class 1)');
 my $m = $r->{cfg_monitor_agent}[0];
 # The row of custom_562367a7 in wwcnmprd03 (measured on 20-dic-2026), with custom 0
 my %want = ( subtype=>'custom_562367a7', apptype=>'SO.WINDOWS', class=>'proxy-linux', description=>'Service MSSQLSERVER', items=>$ITEMS, vlabel=>'Num',
@@ -68,6 +69,9 @@ perr(sub { $_[0]{metrics}[0]{omit}=['-n']; }, qr/no tiene activo el parametro de
 perr(sub { $_[0]{metrics}[0]{subtype}='custom_XYZ'; }, qr/el subtipo de un pack es custom_<8 hexadecimales>/, 'subtipo que no es custom_<8 hex> ni xagt_: error');
 perr(sub { $_[0]{metrics}[0]{values}={ '-z'=>'1' }; }, qr/"values": el script no tiene el parametro "-z"/, 'un parametro que la tecnica no tiene: error');
 perr(sub { $_[0]{metrics}[0]{values}={ '-p'=>'miclave' }; }, qr/el parametro -p es una credencial/, 'la regla de las credenciales vale tambien en un pack');
+perr(sub { delete $_[0]{metrics}[0]{tip}; }, qr/metrica custom_562367a7: falta la ayuda \("tip"\): la consola no lista una metrica de agente sin ayuda/, 'una metrica sin ayuda: error');
+perr(sub { $_[0]{metrics}[0]{tip}=" \n"; }, qr/metrica custom_562367a7: falta la ayuda/, 'una ayuda en blanco: error');
+is_deeply(CNMControl::Plugin::warnings(CNMControl::Plugin::resolve(do { my $d=dc($P); delete $d->{metrics}[0]{tip}; $d }, $T)), [], 'warnings: en un pack la falta de ayuda es un error, no un aviso');
 { my $d=dc($P); $d->{metrics}[0]{subtype}='xagt_00abcd'; is_deeply(CNMControl::Plugin::validate(CNMControl::Plugin::resolve($d,$T)), [], 'un subtipo xagt_ tambien vale'); }
 { my $d=dc($T); $d->{usa}='wmi-services'; like(join(' | ', @{ CNMControl::Plugin::validate($d) }), qr/"usa" solo vale con "version": 3/, 'usa en una tecnica: error'); }
 # pre_install
@@ -78,7 +82,7 @@ like($pi, qr/script='linux_metric_wmi_services\.pl' AND hparam IN \('0bc9fccf','
 like($pi, qr/\[ "\$n" = "5" \] \|\| \{ .*hay que instalar antes el plugin wmi-services"; exit 1; \}/, 'pre_install: si no estan los 5, falla y dice que plugin falta');
 like($pi, qr/exit 0\n$/, 'pre_install: si estan, 0');
 my $f = CNMControl::Plugin::files($R);
-is_deeply([ sort keys %$f ], [ 'update/db/Init/cfg_monitor_agent/linux_metric_wmi_services-Init-metric.php', 'update/db/Init/cfg_monitor_param/linux_metric_wmi_services-Init-metric-param.php' ], 'files: solo los de las metricas');
+is_deeply([ sort keys %$f ], [ 'update/db/Init/cfg_monitor_agent/linux_metric_wmi_services-Init-metric.php', 'update/db/Init/cfg_monitor_param/linux_metric_wmi_services-Init-metric-param.php', 'update/db/Init/tips/linux_metric_wmi_services-Init-metric-tips.php' ], 'files: solo los de las metricas y sus ayudas');
 
 #=== B: con php ======================================================================
 SKIP: {

@@ -598,6 +598,8 @@ cnm-control plugin unicos /opt/cnm-sp             # ¿algún subtipo, hparam, sc
     asistente). El subtipo, `custom_<8 hexadecimales>` (el que ya tienen en la consola) o
     `xagt_…`: si se conserva el subtipo y la descripción, las métricas de los equipos son las
     mismas.
+  - **Cada métrica con su ayuda** (`"tip"`): la consola solo lista una métrica de agente si
+    tiene ayuda, así que en un pack es un error; en los demás plugins, un aviso.
   - **`pre-install`**: `build` escribe uno que falla si la base no tiene el script y los
     parámetros que usan sus métricas (hay que instalar antes el plugin de técnica); `install` lo
     ejecuta antes de `db-manage`. `diff` lo compara.

@@ -52,7 +52,7 @@ use Digest::MD5 qw(md5_hex);
 use File::Temp qw(tempdir);
 use File::Path qw(make_path);
 use vars qw($VERSION $PHP);
-$VERSION = '0.2';
+$VERSION = '0.3';
 $PHP = 'php';
 
 # The tables of a plugin of xagent metrics, and the file of each one, as gconf-proxy names them
@@ -276,6 +276,7 @@ my ($d)=@_;
 		push @e, "$w: el subtipo de un pack es custom_<8 hexadecimales> (el de la consola) o xagt_..." if ($st !~ /^(custom_[0-9a-f]{8}|xagt_\w+)$/);
 		my ($row) = grep { $_->{subtype} eq $st } @{ $r->{cfg_monitor_agent} };
 		push @e, "$w: no tiene activo el parametro de tipo ip (iptab 0): no se podria asociar a un dispositivo" if ($row && $row->{iptab} ne '1');
+		push @e, "$w: falta la ayuda (\"tip\"): la consola no lista una metrica de agente sin ayuda" if (_s($m->{tip}) !~ /\S/);
 	}
 	return \@e;
 }
@@ -299,6 +300,11 @@ my ($d)=@_;
 	my $n = scalar(@{ $d->{metrics} || [] }) + scalar(@{ $d->{apps} || [] });
 	push @w, "el script $d->{script}{name} no tiene ningun parametro de tipo ip: sus metricas y aplicaciones no se pueden asociar a dispositivos desde la consola (si hace falta, un parametro ip ficticio)"
 		if ($n && ! grep { _s($_->{type}) eq 'ip' } @{ $d->{script}{params} || [] });
+	# The console lists an agent metric only if it has a tip (custom_pro onm/sql/mod_Configure.sql:1629):
+	# in a pack it is an error (_validate_pack); in the other plugins, a warning
+	if (_s($d->{version}) ne '3') {
+		push @w, 'metrica '.subtype_of($d,$_).': sin ayuda ("tip"): la consola no lista una metrica de agente sin ayuda' foreach (grep { _s($_->{tip}) !~ /\S/ } @{ $d->{metrics} || [] });
+	}
 	return \@w;
 }
 
