@@ -39,6 +39,11 @@ my $TAG_RE = qr/^<(.*?)>.*?\=\s*(.*?)\s*$/;
 #----------------------------------------------------------------------------
 sub descs {
 my ($d,$want,$set,$ip)=@_;
+	# --set is for the metrics that are tested: a descriptor of the plugin without them (the one of an
+	# application, or the one of another script with --metric) does not take it, and its parameters do
+	# not have to be those of --set
+	my %w0 = map { $_=>1 } @{ $want || [] };
+	$set = [] if (! grep { (! %w0) || $w0{CNMControl::Plugin::subtype_of($d,$_)} } @{ $d->{metrics} || [] });
 	my ($dc,$e) = with_set($d,$set);
 	return (undef, undef, $e) if ($e);
 	my $r = CNMControl::Plugin::rows($dc);

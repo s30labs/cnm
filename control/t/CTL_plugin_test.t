@@ -53,7 +53,19 @@ like(CNMControl::PluginTest::check_metrics([ $D ], ['xagt_009999']), qr/--metric
   like(CNMControl::PluginTest::check_metrics([ $A ], ['xagt_004011']), qr/no es una metrica del plugin \(tiene ninguna\)/, 'check_metrics: un plugin sin metricas');
   is(CNMControl::PluginTest::check_metrics([ $D ], []), undef, 'check_metrics: sin --metric, nada');
   my ($x) = CNMControl::PluginTest::descs($A, ['xagt_004011'], [], '10.0.0.1');
-  is_deeply($x, [], 'descs: --metric de otro descriptor, ninguna en este'); }
+  is_deeply($x, [], 'descs: --metric de otro descriptor, ninguna en este');
+  # --set is for the metrics tested: the descriptor of an application (wmi-services has one) does not
+  # take it (found in wwcnmprd03, 21-dic-2026: plugin test wmi-services --set -f=... failed)
+  my ($y,undef,$ye) = CNMControl::PluginTest::descs($A, ['xagt_004011'], ['-p=8080'], '10.0.0.1');
+  is_deeply([ $y, $ye ], [ [], undef ], 'descs --set: el descriptor de una aplicacion, sin metricas que probar, no lo toma');
+  ($y,undef,$ye) = CNMControl::PluginTest::descs($A, [], ['-p=8080'], '10.0.0.1');
+  is_deeply([ $y, $ye ], [ [], undef ], 'descs --set sin --metric: el de una aplicacion tampoco');
+  ($y,undef,$ye) = CNMControl::PluginTest::descs($D, ['xagt_004011'], ['-x=1'], '10.0.0.1');
+  like($ye, qr/--set -x: el script no tiene ese parametro/, 'descs --set: en el descriptor de las metricas probadas, un parametro que no existe sigue siendo un error');
+  my $E = { version=>1, plugin=>'tcp-check', module=>'linux_metric_y', script=>{ name=>'y.pl', params=>[ { prefix=>'-n', descr=>'IP', type=>'ip' } ] },
+				defaults=>{ apptype=>'IPSERV.WWW' }, metrics=>[ { subtype=>'xagt_009001', description=>'Y' } ] };
+  ($y,undef,$ye) = CNMControl::PluginTest::descs($E, ['xagt_004011'], ['-p=8080'], '10.0.0.1');
+  is_deeply([ $y, $ye ], [ [], undef ], 'descs --set con --metric de otro descriptor: el de otro script, con metricas que no se prueban, no lo toma'); }
 ($ds) = CNMControl::PluginTest::descs($D, [], ['-p=8080'], '10.0.0.1');
 is_deeply([ map { $_->{params} =~ /\[-p;Puerto;(\d+);0\]/ ? $1 : 'x' } @$ds ], ['8080','8080','8080'], 'descs --set -p=8080: en todas');
 (undef,undef,$e) = CNMControl::PluginTest::descs($D, [], ['-x=1'], '10.0.0.1');
