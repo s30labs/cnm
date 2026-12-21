@@ -215,4 +215,27 @@ SKIP: {
 	is($rc, 1, '--set de un parametro que no existe: rc 1 (antes de ir a la base)'); like($out, qr/--set -x: el script no tiene ese parametro/, 'y lo dice');
 }
 
+#=== Phase 1 of the assistant: the _check of a family that asks for its candidates ($cnm.candidatas)
+{
+	package FakeXC; sub new { bless { runs=>[] }, shift } sub store { $_[0] } sub dbh { 1 }
+	sub get_device_credentials { return {} }
+	sub exec_vector { $_[0]{ev}=$_[1] } sub err_num { 0 } sub err_str { '' }
+	sub _compose_params { my ($s,$p,$ip)=@_; my @o=(); while ($p =~ /\[(.*?);(.*?);(.*?);(.*?)\]/g) { push @o, "$1 ".(($4 eq '2') ? $ip : $3); } return join(' ',@o); }
+	our @OUT=('1');
+	sub execScript { my $s=shift; my $c=''; if ($s->{ev}{params} =~ /-l (\S+)/) { $s->{path}=$1; if (open(my $h,'<',$1)) { local $/; $c=<$h>; close($h); } } push @{$s->{runs}}, { params=>$s->{ev}{params}, cands=>$c }; return [ @OUT ]; }
+	package main;
+	my $cd = tempdir(CLEANUP=>1);
+	open(my $h,'>',"$cd/svc-check") or die; print $h "#\n"; close($h);
+	my $x = FakeXC->new();
+	@FakeXC::OUT = ('1', 'xagt_1');
+	my $c = CNMControl::PluginTest::run_check($x, 'svc-check,[-n;IP;;2]:[-l;Candidatas;$cnm.candidatas;0]', '10.0.0.1', $cd,
+		[ { subtype=>'xagt_1', params=>'[-n;IP;;2]:[-k;Clave;$sec.x.pwd;1]:[-f;Filtro;A;0]' }, { subtype=>'xagt_2', params=>'[-f;Filtro;B;0]' } ]);
+	is($x->{runs}[0]{cands}, "xagt_1\t-f=A\nxagt_2\t-f=B\n", 'run_check: el _check de una familia apuntada recibe las candidatas, sin la IP ni las credenciales');
+	is_deeply([ $c->{value}, $c->{found} ], [ '1', { xagt_1=>1 } ], 'run_check: la puerta y las candidatas que aplican');
+	ok(! -e $x->{path}, 'run_check: el fichero de candidatas se borra');
+	$x = FakeXC->new(); @FakeXC::OUT = ('1');
+	$c = CNMControl::PluginTest::run_check($x, 'svc-check,[-n;IP;;2]', '10.0.0.1', $cd, [ { subtype=>'xagt_1', params=>'' } ]);
+	is_deeply([ $x->{runs}[0]{params}, $c->{found} ], [ '-n 10.0.0.1', undef ], 'run_check: una familia que no se apunta, como siempre');
+}
+
 done_testing();

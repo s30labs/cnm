@@ -23,8 +23,11 @@ use warnings;
 use JSON ();
 use Digest::MD5 qw(md5_hex);
 use CNMControl::Plugin;
+use File::Temp ();
+use lib "/opt/crawler/bin";
+use ProvisionLite::Candidates ();
 use vars qw($VERSION $FILE_CONF $LOG_MODE);
-$VERSION = '0.2';
+$VERSION = '0.3';
 $FILE_CONF = '/cfg/onm.conf';
 # The log of the engine: syslog (Crawler LOG_SYSLOG); the tests set 2 (its standard output)
 $LOG_MODE = 1;
@@ -238,7 +241,7 @@ my ($x,$descs)=@_;
 #	have it)
 #----------------------------------------------------------------------------
 sub run_check {
-my ($x,$range,$ip,$cdir)=@_;
+my ($x,$range,$ip,$cdir,$cands)=@_;
 	my ($base,$params) = split(',', $range, 2);
 	$params = '' if (! defined $params);
 	my $file = ($base =~ m{/}) ? $base : "$cdir/$base";
@@ -249,12 +252,25 @@ my ($x,$range,$ip,$cdir)=@_;
 	$x->exec_vector(\%ev);
 	$ev{'params'} = $x->_compose_params($params, $ip, $cred);
 	return { file=>$file, skipped=>"el dispositivo no tiene las credenciales que pide" } if ($ev{'params'} =~ /\$sec/);
+	# Phase 1 of the assistant (ProvisionLite::Candidates): a family that asks for its candidates
+	# gets them in a file, as the assistant does; here, the metrics tested of that myrange
+	my $cfile='';
+	if (ProvisionLite::Candidates::wants_candidates($range)) {
+		my $fh;
+		($fh,$cfile) = File::Temp::tempfile('cnm-candidatas-XXXXXXXX', TMPDIR=>1, UNLINK=>0);
+		print $fh ProvisionLite::Candidates::candidates_text($cands || []);
+		close($fh);
+		$ev{'params'} = ProvisionLite::Candidates::set_candidates_path($ev{'params'}, $cfile);
+	}
 	$ev{'host_ip'} = $ip;
 	$ev{'task_id'} = $ip.'-'.$base.'-'.substr(md5_hex($ev{'params'}),0,8);
 	$x->exec_vector(\%ev);
 	my $out = $x->execScript();
+	unlink($cfile) if ($cfile ne '');
 	my $v = ((ref($out) eq 'ARRAY') && (defined $out->[0]) && ($out->[0] =~ /^\d+$/)) ? $out->[0] : undef;
-	return { file=>$file, value=>$v, err_num=>$x->err_num(), err_str=>$x->err_str(), first=>((ref($out) eq 'ARRAY') ? $out->[0] : undef) };
+	my $found = undef;
+	if ($cfile ne '') { (undef,$found) = ProvisionLite::Candidates::parse_check_output((ref($out) eq 'ARRAY') ? $out : []); }
+	return { file=>$file, value=>$v, err_num=>$x->err_num(), err_str=>$x->err_str(), first=>((ref($out) eq 'ARRAY') ? $out->[0] : undef), found=>$found };
 }
 
 #----------------------------------------------------------------------------

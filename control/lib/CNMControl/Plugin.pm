@@ -97,10 +97,10 @@ my %DKEYS = map { $_=>1 } qw(version plugin module script defaults metrics apps 
 # Version 3 (a pack): what it can have before being resolved
 my %D3KEYS = map { $_=>1 } qw(version plugin module usa defaults metrics);
 # Fields of a metric that a pack does not write (they are fixed or derived)
-my %M3NOT = map { $_=>1 } qw(range range_params myrange iptab script);
+my %M3NOT = map { $_=>1 } qw(range range_params candidates myrange iptab script);
 my %SKEYS = map { $_=>1 } (@SFIELDS, qw(name tip params));
 my %PKEYS = map { $_=>1 } qw(prefix descr type value default hparam);
-my %MKEYS = map { $_=>1 } (@MFIELDS, qw(key range range_params values disabled omit tip monitors));
+my %MKEYS = map { $_=>1 } (@MFIELDS, qw(key range range_params candidates values disabled omit tip monitors));
 my %AKEYS = map { $_=>1 } (@AFIELDS, qw(tip));
 my %APKEYS = map { $_=>1 } (grep { $_ ne 'type' } @PFIELDS, qw(range range_params values disabled omit tip));
 
@@ -211,6 +211,14 @@ my ($d)=@_;
 		foreach my $o (qw(disabled omit range_params)) {
 			push @e, "$w: \"$o\" tiene que ser una lista" if (defined($x->{$o}) && (ref($x->{$o}) ne 'ARRAY'));
 			foreach my $k (@{ ref($x->{$o}) eq 'ARRAY' ? $x->{$o} : [] }) { push @e, "$w: \"$o\": el script no tiene el parametro \"$k\"" if (! exists $prefix{$k}); }
+		}
+		# Phase 1 of the assistant: "candidates" (1 or 0) needs the range of a _check, and only a metric
+		# without instances (cfg 1) is a candidate (ProvisionLite::Candidates, D3)
+		my $cand = _s(exists $x->{candidates} ? $x->{candidates} : $D->{candidates});
+		if (($cand ne '') && (_s($d->{version}) ne '3')) {
+			push @e, "$w: \"candidates\" es 1 o 0" if ($cand !~ /^[01]$/);
+			push @e, "$w: \"candidates\" necesita \"range\" (el _check de la familia)" if (($cand eq '1') && (_s(exists $x->{range} ? $x->{range} : $D->{range}) eq ''));
+			push @e, "$w: \"candidates\" solo en una metrica sin instancias (cfg 1)" if (($cand eq '1') && (_s(exists $x->{cfg} ? $x->{cfg} : (exists $D->{cfg} ? $D->{cfg} : $MDEF{cfg})) ne '1'));
 		}
 		my $items = _s(exists $x->{items} ? $x->{items} : (exists $D->{items} ? $D->{items} : $MDEF{items}));
 		my $n = ($items eq '') ? 0 : scalar(split(/\|/, $items, -1));
@@ -323,13 +331,18 @@ my ($d)=@_;
 }
 
 # myrange: "<range>,<params>", with the enabled parameters, or only those of "range_params" (the
-# check of the assistant may not accept all the parameters of the script)
+# check of the assistant may not accept all the parameters of the script). With "candidates", the
+# family asks for its candidates (phase 1 of the assistant, ProvisionLite::Candidates): one more
+# parameter, $CANDP, whose value the engine replaces with the file of candidates.
+our $CANDP = '[-l;Candidatas;$cnm.candidatas;0]';
 sub _myrange {
-my ($range,$rp,$mv)=@_;
+my ($range,$rp,$mv,$cand)=@_;
 	return '' if ($range eq '');
 	my %w = map { $_=>1 } @{ $rp || [] };
 	my @x = grep { $_->[1] eq '1' && ((! $rp) || $w{$_->[0]{prefix}}) } @$mv;
-	return "$range,".join(':', map { '['.join(';', _s($_->[0]{prefix}), _s($_->[0]{descr}), $_->[2], $_->[0]{tcode}).']' } @x);
+	my @p = map { '['.join(';', _s($_->[0]{prefix}), _s($_->[0]{descr}), $_->[2], $_->[0]{tcode}).']' } @x;
+	push @p, $CANDP if ($cand);
+	return "$range,".join(':', @p);
 }
 
 # The values of a metric: [ param, enable, value ]
@@ -361,9 +374,10 @@ my ($d)=@_;
 		my $params = join(':', map { '['.join(';', _s($_->[0]{prefix}), _s($_->[0]{descr}), $_->[2], $_->[0]{tcode}).']' } grep { $_->[1] eq '1' } @$mv);
 		my $range = exists $m->{range} ? _s($m->{range}) : _s($D->{range});
 		my $rp = exists $m->{range_params} ? $m->{range_params} : $D->{range_params};
+		my $cand = exists $m->{candidates} ? _s($m->{candidates}) : _s($D->{candidates});
 		my %der = ( subtype=>$st, script=>$sn, params=>$params, nparams=>scalar(grep { $_->[1] eq '1' } @$mv),
 						iptab=>(grep { $_->[1] eq '1' && $_->[0]{tcode} eq '2' } @$mv) ? '1' : '0',
-						myrange=>_myrange($range,$rp,$mv), proxy_type=>_s($s->{proxy_type}) );
+						myrange=>_myrange($range,$rp,$mv,($cand eq '1')), proxy_type=>_s($s->{proxy_type}) );
 		my %row = ();
 		foreach my $f (@MFIELDS) {
 			$row{$f} = exists $m->{$f} ? _s($m->{$f}) : exists $D->{$f} ? _s($D->{$f}) : exists $der{$f} ? _s($der{$f}) : _s($MDEF{$f});
@@ -458,6 +472,9 @@ my ($r,$plugin)=@_;
 			# myrange: "<range>,<params>"; with only some of the enabled parameters, range_params
 			if ($row->{myrange} =~ /^([^,]*),(.*)$/s) {
 				$m{range} = $1; my $rest = $2;
+				# The parameter that asks for the candidates (phase 1) is not one of the script
+				my $cp = quotemeta($CANDP);
+				if ($rest =~ s/:?$cp//) { $m{candidates} = '1'; }
 				my @rp = ($rest =~ /\[(.*?);/g);
 				my @on = map { $_->{prefix} } grep { my $x=$_; my ($pv) = grep { $_->{hparam} eq $x->{hparam} } @{ $mp{$st} || [] }; $pv && $pv->{enable} eq '1' } @$pp;
 				$m{range_params} = \@rp if (join("\0",@rp) ne join("\0",@on));

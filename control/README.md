@@ -561,6 +561,14 @@ cnm-control plugin unicos /opt/cnm-sp             # ¿algún subtipo, hparam, sc
   activos. Si el `_check` no los acepta todos, `range_params` dice cuáles recibe (por ejemplo
   `["-n","-u","-p"]` en `wmi-services`: `_check/wmi-check` no acepta `-f`). Vale en la métrica,
   en `defaults` y en la aplicación.
+- **Detección por familia** (`"candidates": "1"`, fase 1 del asistente; cnm-docs,
+  `PROY-CNM-Metricas-Nuevas-Plan` §4.5): el `myrange` de la métrica lleva al final
+  `[-l;Candidatas;$cnm.candidatas;0]`. El motor (`ProvisionLite::Candidates`) cambia ese valor
+  por un fichero con las métricas candidatas de la familia (las `cfg` 1 de ese `myrange` y las
+  copias con el mismo script), una por línea con su subtipo y sus parámetros que no son
+  secretos, y el `_check` devuelve, después de la puerta, los subtipos que aplican al equipo.
+  Solo en una métrica con `range` y `cfg` 1; en un pack no (se une a su familia por el script).
+  `plugin test` hace lo mismo con las métricas que prueba y dice cuáles aplican.
 - **Credenciales**: un parámetro `"type": "secret"` tiene como valor `$sec.<tipo>.user` o
   `$sec.<tipo>.pwd`, o ninguno, en el script, en `defaults` y en cada métrica y aplicación,
   también si está desactivado. Otro valor es un error: una clave no se escribe en un plugin.

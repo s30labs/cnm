@@ -74,6 +74,8 @@ my %LOG_PRIORITY = (
 #-----------------------------------------------------------------------
 use ProvisionLite::LabelRemap qw(remap_by_label has_monitor_or_c_label);
 use ProvisionLite::Retire qw(retire_metrics);
+use ProvisionLite::Candidates qw(wants_candidates candidates_text set_candidates_path parse_check_output split_xagent_rows);
+use File::Temp qw(tempfile);
 use ProvisionLite::ProvGuard qw(guard_mode remap_enabled guard_decide valid_iids read_ok_mnames split_blues_read_ok
                                 GUARD_OFF GUARD_ON GUARD_WATCH);
 use ProvisionLite::RrdRemap qw(swap_plan rrd_swap rename2_supported);
@@ -3059,6 +3061,11 @@ my ($self,$ID_DEV,$device,$v)=@_;
 
 %ProvisionLite::APPS2DEVICE=();
 %ProvisionLite::METRICS2DEVICE=();
+# Phase 1 of the assistant (ProvisionLite::Candidates): range => [ candidate metrics ] of the
+# families that ask for them, and, for the device being provisioned, range => { subtype => 1 }
+# of the ones that their _check says apply
+%ProvisionLite::XAGENT_CANDIDATES=();
+%ProvisionLite::XAGENT_CHECK_FOUND=();
 
 # ------------------------------------------------------------------------
 # 	get_check_vectors
@@ -3137,15 +3144,27 @@ my ($self)=@_;
 
 	#-------------------------------------------------------------------------------------------
 	# METRICAS DE TIPO XAGENT 
-   $rres=$STORE->get_from_db( $dbh, 'subtype,myrange,proxy_type,description as descr,lapse,include,cfg,module,apptype', 'cfg_monitor_agent', "cfg>0", "order by proxy_type,cfg");
+   $rres=$STORE->get_from_db( $dbh, 'subtype,myrange,proxy_type,description as descr,lapse,include,cfg,module,apptype,script,params', 'cfg_monitor_agent', "cfg>0", "order by proxy_type,cfg");
+	my @xrows=();
    foreach my $l (@$rres) {
-      my ($subtype,$range,$proxy_type,$descr,$lapse,$include,$cfg,$module,$apptype)=($l->[0], $l->[1], $l->[2], $l->[3], $l->[4], $l->[5], $l->[6], $l->[7], $l->[8]);
+      my ($subtype,$range,$proxy_type,$descr,$lapse,$include,$cfg,$module,$apptype,$script,$params)=($l->[0], $l->[1], $l->[2], $l->[3], $l->[4], $l->[5], $l->[6], $l->[7], $l->[8], $l->[9], $l->[10]);
+		push @xrows, { 'subtype'=>$subtype, 'myrange'=>$range, 'descr'=>$descr, 'lapse'=>$lapse, 'include'=>$include, 'cfg'=>$cfg, 'script'=>$script, 'params'=>$params };
 		if ($range ne '') {
-			$ProvisionLite::XAGENT_CHECK_VECTOR{$range}=0;
-			push @{$ProvisionLite::METRICS2DEVICE{$range}}, { 'type'=>'xagent', 'subtype'=>$subtype, 'descr'=>$descr, 'lapse'=>$lapse, 'include'=>$include };
    		push @ProvisionLite::LIST_SUPPORTED, {'item'=>'MET.proxy', 'range'=>'', 'enterprise'=>$proxy_type, 'subtype'=>$subtype, 'descr'=>$descr, 'apptype'=>$apptype};
 		}
    }
+	# Phase 1 of the assistant (ProvisionLite::Candidates, PROY-CNM-Metricas-Nuevas-Plan 4.5): the
+	# families whose myrange asks for $cnm.candidatas get their candidate metrics (D3), marked if
+	# they are already used in the installation (D4). The other families, as always.
+	my %used=();
+	if (grep { wants_candidates($_->{'myrange'}) } @xrows) {
+		my $ru=$STORE->get_from_db( $dbh, 'distinct subtype', 'metrics', "type='xagent' and status!=3", '');
+		foreach my $u (@{ $ru || [] }) { $used{$u->[0]}=1; }
+	}
+	my ($xm2d,$xcand,$xranges) = split_xagent_rows(\@xrows, \%used);
+	%ProvisionLite::XAGENT_CANDIDATES = %$xcand;
+	foreach my $range (keys %$xranges) { $ProvisionLite::XAGENT_CHECK_VECTOR{$range}=0; }
+	foreach my $range (keys %$xm2d) { push @{$ProvisionLite::METRICS2DEVICE{$range}}, @{$xm2d->{$range}}; }
 
 
 	#-------------------------------------------------------------------------------------------
@@ -3988,6 +4007,8 @@ my ($self,$port_list, $rparams)=@_;
    my ($ok_icmp,$mac)=$self->check_icmp($host_ip);
 
 	my $credentials = $STORE->get_device_credentials($dbh,{'ip'=>$host_ip});	
+	# Phase 1: what the _check of each family that asks for candidates says for THIS device
+	%ProvisionLite::XAGENT_CHECK_FOUND=();
 
 	# Si es un servicio web adapto la IP
 	if ($rparams->{'entity'} == 1) { $host_ip=~s/^(\d+\.\d+\.\d+\.\d+)\-\w+$/$1/; }
@@ -4028,6 +4049,19 @@ my ($self,$port_list, $rparams)=@_;
 			next;
 		}
 
+		# Phase 1 (ProvisionLite::Candidates, D1 and D2): the family asks for its candidates. They go in
+		# a file (subtype and parameters that are not secret) whose path replaces $cnm.candidatas.
+		my $cand_file='';
+		if (wants_candidates($range)) {
+			my $fh;
+			($fh,$cand_file) = tempfile('cnm-candidatas-XXXXXXXX', TMPDIR=>1, UNLINK=>0);
+			print $fh candidates_text($ProvisionLite::XAGENT_CANDIDATES{$range});
+			close($fh);
+			$exec_vector{'params'} = set_candidates_path($exec_vector{'params'}, $cand_file);
+			my $nc = scalar(@{ $ProvisionLite::XAGENT_CANDIDATES{$range} || [] });
+			$self->log('info',"prov_device_app_metrics_xagent:: CANDIDATAS $nc ($cand_file) RANGE=$range");
+		}
+
 		$XAGENT->exec_vector(\%exec_vector);
 
 
@@ -4036,9 +4070,15 @@ my ($self,$port_list, $rparams)=@_;
       $exec_vector{'task_id'} = $host_ip.'-'.$basename.'-'.substr(md5_hex($exec_vector{'params'}),0,8);
 
 		my $out_cmd=$XAGENT->execScript();
+		if ($cand_file ne '') { unlink($cand_file); }
 
 		if ((exists $out_cmd->[0]) && ($out_cmd->[0]=~/^\d+$/)) { 
 			$ProvisionLite::XAGENT_CHECK_VECTOR{$range} = $out_cmd->[0]; 
+		}
+		if ($cand_file ne '') {
+			my (undef,$found) = parse_check_output($out_cmd);
+			$ProvisionLite::XAGENT_CHECK_FOUND{$range} = $found;
+			$self->log('info',"prov_device_app_metrics_xagent:: CANDIDATAS QUE APLICAN ".join(',', sort keys %$found)." RANGE=$range");
 		}
 	
    }
@@ -4060,6 +4100,14 @@ print Dumper(\%ProvisionLite::XAGENT_CHECK_VECTOR);
 
          $self->log('info',"prov_device_app_metrics_xagent::[DEBUG] +++XAGENT MET: CHECK_OK $subtype ID_DEV=$id_dev lapse=$lapse [$descr] RANGE=$k");
          my %prov_data=( 'id_dev'=>$id_dev, 'type'=> $type, 'subtype'=>$subtype, 'descr'=>$descr, 'lapse'=>$lapse, 'include'=>$include);
+         $STORE->insert_to_db($dbh,'prov_default_metrics2device',\%prov_data);
+      }
+
+		# Phase 1: the candidates of the family that its _check says apply to the device (D2, D3)
+      foreach my $id (@{ $ProvisionLite::XAGENT_CANDIDATES{$k} || [] }) {
+			next if (! $ProvisionLite::XAGENT_CHECK_FOUND{$k}{$id->{'subtype'}});
+         my %prov_data=( 'id_dev'=>$id_dev, 'type'=>'xagent', 'subtype'=>$id->{'subtype'}, 'descr'=>$id->{'descr'}, 'lapse'=>$id->{'lapse'}, 'include'=>$id->{'include'});
+         $self->log('info',"prov_device_app_metrics_xagent::[DEBUG] +++XAGENT MET: CANDIDATA $id->{'subtype'} ID_DEV=$id_dev include=$id->{'include'} RANGE=$k");
          $STORE->insert_to_db($dbh,'prov_default_metrics2device',\%prov_data);
       }
 

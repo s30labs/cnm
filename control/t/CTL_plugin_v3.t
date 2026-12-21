@@ -64,6 +64,7 @@ perr(sub { $_[0]{defaults}{custom}='1'; }, qr/defaults: "custom" de un pack es 0
 perr(sub { $_[0]{defaults}{range}='wmi-check'; }, qr/defaults: un pack no escribe "range"/, 'range: error (sin myrange hasta la fase 1)');
 perr(sub { $_[0]{metrics}[0]{myrange}='wmi-check,x'; }, qr/metrica custom_562367a7: un pack no escribe "myrange"/, 'myrange: error');
 perr(sub { $_[0]{metrics}[0]{iptab}='1'; }, qr/un pack no escribe "iptab"/, 'iptab escrito: error (se calcula)');
+perr(sub { $_[0]{metrics}[0]{candidates}='1'; }, qr/un pack no escribe "candidates"/, 'candidates en un pack: error (su myrange esta vacio; se une a su familia por el script)');
 perr(sub { $_[0]{metrics}[0]{disabled}=['-n']; }, qr/no tiene activo el parametro de tipo ip \(iptab 0\)/, 'el parametro ip desactivado: error (no se podria asociar)');
 perr(sub { $_[0]{metrics}[0]{omit}=['-n']; }, qr/no tiene activo el parametro de tipo ip/, 'el parametro ip omitido: error');
 perr(sub { $_[0]{metrics}[0]{subtype}='custom_XYZ'; }, qr/el subtipo de un pack es custom_<8 hexadecimales>/, 'subtipo que no es custom_<8 hex> ni xagt_: error');
