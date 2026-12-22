@@ -3247,7 +3247,9 @@ my ($self)=@_;
       $ProvisionLite::LATENCY_CHECK_VECTOR{$m}=0;
    }
 
-   foreach my $range (keys %{$ProvisionLite::XAGENT_CHECK_VECTOR}) {
+   # The hash, not %{$ProvisionLite::XAGENT_CHECK_VECTOR} (a scalar that does not exist): with it
+   # the gates of the agent families passed from a device to the next one (REG-CNM-Deuda 4.179)
+   foreach my $range (keys %ProvisionLite::XAGENT_CHECK_VECTOR) {
       $ProvisionLite::XAGENT_CHECK_VECTOR{$range}=0;
    }
 
