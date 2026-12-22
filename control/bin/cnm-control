@@ -38,7 +38,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.47';
+my $VERSION     = '0.48';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -1020,12 +1020,9 @@ my ($dir,$name)=@_;
 			(my $cn = $range) =~ s/,.*//s;
 			print "\n  _check $cn  (".CNMControl::PluginTest::shown_params($range, $ip)."; metricas ".join(', ', @{$rg{$range}}).")\n";
 			print "    (su myrange esta escrito en el descriptor: --set no lo cambia)\n" if ($o{set} && grep { my $st=$_; grep { CNMControl::Plugin::subtype_of($dc,$_) eq $st && (exists $_->{myrange} || exists(($dc->{defaults} || {})->{myrange})) } @{ $dc->{metrics} || [] } } @{$rg{$range}});
-			if ($c->{skipped}) { print "    NO SE PRUEBA  $c->{skipped}\n"; next; }
-			print "    script:     ".($c->{err_num} ? "error $c->{err_num}: $c->{err_str}" : 'sin error')."\n";
-			if (defined $c->{value}) { print "    da $c->{value}: el asistente ".($c->{value} ? '' : 'no ')."asignaria estas metricas al dispositivo\n"; }
-			# Phase 1: a family that asks for its candidates says which apply (they are the metrics tested)
-			if ($c->{found}) { print "    candidatas que aplican al dispositivo: ".(%{$c->{found}} ? join(', ', sort keys %{$c->{found}}) : 'ninguna')."\n"; }
-			else { $bad++; print "    PROBLEMA    su primera linea no es un numero (".(defined $c->{first} ? $c->{first} : 'no da salida').")\n"; }
+			my ($cl,$cb) = CNMControl::PluginTest::check_report($c);
+			print "    $_\n" foreach (@$cl);
+			$bad += $cb;
 		}
 	}
 	print "\nplugin test $name: $n metricas probadas; ".($bad ? "$bad con problemas" : 'ningun problema')."\n";

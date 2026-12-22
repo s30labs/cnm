@@ -27,7 +27,7 @@ use File::Temp ();
 use lib "/opt/crawler/bin";
 use ProvisionLite::Candidates ();
 use vars qw($VERSION $FILE_CONF $LOG_MODE);
-$VERSION = '0.3';
+$VERSION = '0.4';
 $FILE_CONF = '/cfg/onm.conf';
 # The log of the engine: syslog (Crawler LOG_SYSLOG); the tests set 2 (its standard output)
 $LOG_MODE = 1;
@@ -276,6 +276,26 @@ my ($x,$range,$ip,$cdir,$cands)=@_;
 #----------------------------------------------------------------------------
 # shown_params($params) -> text: the parameters of a metric to show; a secret is never shown,
 #	and the IP is the one of the device
+#----------------------------------------------------------------------------
+# check_report($run_check_result) -> (\@lines, $bad)
+#	What plugin test says of the check of a range: skipped; or the error of the script, the gate
+#	(its first line, a number) and, if the family asks for its candidates (phase 1 of the
+#	assistant), the ones that apply. A first line that is not a number is a problem ($bad 1),
+#	whether the family asks for candidates or not
+#----------------------------------------------------------------------------
+sub check_report {
+my ($c)=@_;
+	return ([ "NO SE PRUEBA  $c->{skipped}" ], 0) if ($c->{skipped});
+	my @l = ( "script:     ".($c->{err_num} ? "error $c->{err_num}: $c->{err_str}" : 'sin error') );
+	if (! defined $c->{value}) {
+		push @l, "PROBLEMA    su primera linea no es un numero (".(defined $c->{first} ? $c->{first} : 'no da salida').")";
+		return (\@l, 1);
+	}
+	push @l, "da $c->{value}: el asistente ".($c->{value} ? '' : 'no ')."asignaria estas metricas al dispositivo";
+	push @l, "candidatas que aplican al dispositivo: ".(%{$c->{found}} ? join(', ', sort keys %{$c->{found}}) : 'ninguna') if (ref($c->{found}) eq 'HASH');
+	return (\@l, 0);
+}
+
 #----------------------------------------------------------------------------
 sub shown_params {
 my ($params,$ip)=@_;

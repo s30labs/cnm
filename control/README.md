@@ -567,6 +567,7 @@ cnm-control plugin unicos /opt/cnm-sp             # ¿algún subtipo, hparam, sc
   por un fichero con las métricas candidatas de la familia (las `cfg` 1 de ese `myrange` y las
   copias con el mismo script), una por línea con su subtipo y sus parámetros que no son
   secretos, y el `_check` devuelve, después de la puerta, los subtipos que aplican al equipo.
+  El asistente los propone siempre sin marcar (`include` 0): el usuario decide cuáles monitoriza.
   Solo en una métrica con `range` y `cfg` 1; en un pack no (se une a su familia por el script).
   `plugin test` hace lo mismo con las métricas que prueba y dice cuáles aplican.
 - **Credenciales**: un parámetro `"type": "secret"` tiene como valor `$sec.<tipo>.user` o

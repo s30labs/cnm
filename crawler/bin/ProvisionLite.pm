@@ -3154,14 +3154,9 @@ my ($self)=@_;
 		}
    }
 	# Phase 1 of the assistant (ProvisionLite::Candidates, PROY-CNM-Metricas-Nuevas-Plan 4.5): the
-	# families whose myrange asks for $cnm.candidatas get their candidate metrics (D3), marked if
-	# they are already used in the installation (D4). The other families, as always.
-	my %used=();
-	if (grep { wants_candidates($_->{'myrange'}) } @xrows) {
-		my $ru=$STORE->get_from_db( $dbh, 'distinct subtype', 'metrics', "type='xagent' and status!=3", '');
-		foreach my $u (@{ $ru || [] }) { $used{$u->[0]}=1; }
-	}
-	my ($xm2d,$xcand,$xranges) = split_xagent_rows(\@xrows, \%used);
+	# families whose myrange asks for $cnm.candidatas get their candidate metrics (D3), never
+	# marked (D4). The other families, as always.
+	my ($xm2d,$xcand,$xranges) = split_xagent_rows(\@xrows);
 	%ProvisionLite::XAGENT_CANDIDATES = %$xcand;
 	foreach my $range (keys %$xranges) { $ProvisionLite::XAGENT_CHECK_VECTOR{$range}=0; }
 	foreach my $range (keys %$xm2d) { push @{$ProvisionLite::METRICS2DEVICE{$range}}, @{$xm2d->{$range}}; }

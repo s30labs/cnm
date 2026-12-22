@@ -46,17 +46,17 @@ my @ROWS = (
 	{ subtype=>'custom_bbbb0002', myrange=>'', descr=>'Otro script', lapse=>300, include=>1, cfg=>1, script=>'linux_metric_otro.pl', params=>'' },
 	{ subtype=>'custom_cccc0003', myrange=>'', descr=>'Servicios con instancias', lapse=>300, include=>1, cfg=>2, script=>$SVC, params=>'' },
 );
-my ($m2d,$cand,$ranges) = split_xagent_rows(\@ROWS, { custom_562367a7=>1 });
+my ($m2d,$cand,$ranges) = split_xagent_rows(\@ROWS);
 is_deeply([ sort keys %$ranges ], [ sort ($R0, $R1) ], 'split: un _check por myrange');
 is_deeply($m2d->{$R0}, [ { type=>'xagent', subtype=>'xagt_perf', descr=>'PERF', lapse=>300, include=>1 }, { type=>'xagent', subtype=>'xagt_disk', descr=>'DISK', lapse=>300, include=>0 } ],
 			 'split: la familia que no se apunta, como siempre (todas sus metricas, cfg 1 y 2, con su include, en su orden)');
 is_deeply([ map { $_->{subtype} } @{$m2d->{$R1}} ], [ 'xagt_004510' ], 'split: de la familia apuntada, la cfg 2 sigue el camino de siempre (D3)');
 is_deeply([ map { $_->{subtype} } @{$cand->{$R1}} ], [ 'xagt_004511', 'custom_562367a7', 'custom_aaaa0001' ], 'split: candidatas = las cfg 1 de su myrange y las copias cfg 1 del mismo script (D3)');
 ok(! exists $cand->{$R0}, 'split: la familia que no se apunta no tiene candidatas');
-is_deeply({ map { $_->{subtype} => $_->{include} } @{$cand->{$R1}} }, { xagt_004511=>0, custom_562367a7=>1, custom_aaaa0001=>1 }, 'split: marcada si su include es 1 o si ya se usa (D4)');
+is_deeply({ map { $_->{subtype} => $_->{include} } @{$cand->{$R1}} }, { xagt_004511=>0, custom_562367a7=>0, custom_aaaa0001=>0 }, 'split: ninguna candidata marcada, aunque su include sea 1 (D4)');
 is($cand->{$R1}[1]{params}, $P->('MSSQLSERVER'), 'split: la candidata lleva sus parametros');
 { my @r2 = (@ROWS, { %{$ROWS[2]}, myrange=>$R1.':[-x;X;1;0]' });
-  my (undef,$c2) = split_xagent_rows(\@r2, {});
+  my (undef,$c2) = split_xagent_rows(\@r2);
   is(scalar(@{$c2->{$R1.':[-x;X;1;0]'}}), 3, 'split: dos myrange apuntados con el mismo script: cada uno tiene sus copias, una vez'); }
 
 #=== B: en ProvisionLite, con store y agente simulados =====================================
@@ -69,11 +69,12 @@ my $Q1 = "$C1,[-n;IP;;2]:[-u;Usuario;\$sec.wmi.user;1]:[-p;Clave;\$sec.wmi.pwd;1
 my @DB = map { { %$_, myrange => ($_->{myrange} eq $R0 ? $Q0 : $_->{myrange} eq $R1 ? $Q1 : '') } } @ROWS;
 my @USED = ('custom_562367a7');
 my @INSERTS = ();
+my $ASKED_METRICS = 0;
 {
 	package FakeStore; sub new { bless {},shift }
 	sub get_from_db { my ($self,$dbh,$what,$from,$where)=@_;
 		if ($from eq 'cfg_monitor_agent') { return [ map { my $r=$_; [ map { my $c=$_; $c =~ s/^.* as //; $c eq 'proxy_type' ? 'linux' : $c eq 'module' ? 'mod_xagent_get' : $c eq 'apptype' ? 'SO.WINDOWS' : $r->{$c} } split(/,/,$what) ] } @DB ]; }
-		if (($from eq 'metrics') && ($what eq 'distinct subtype')) { return [ map { [ $_ ] } @USED ]; }
+		if ($from eq 'metrics') { $ASKED_METRICS++; return [ map { [ $_ ] } @USED ]; }
 		return []; }
 	our $NOCRED=0;
 	sub get_device_credentials { return $NOCRED ? {} : { '192.0.2.1' => { '$sec.wmi.user'=>'u', '$sec.wmi.pwd'=>'p' } }; }
@@ -95,7 +96,8 @@ my $PL = ProvisionLite->new(istore=>FakeStore->new(), dbh=>1, cfg=>{}, xagent=>$
 $PL->get_check_vectors();
 is_deeply([ map { $_->{subtype} } @{$ProvisionLite::METRICS2DEVICE{$Q0}} ], [ 'xagt_perf', 'xagt_disk' ], 'get_check_vectors: la familia no apuntada, como siempre');
 is_deeply([ map { $_->{subtype} } @{$ProvisionLite::XAGENT_CANDIDATES{$Q1}} ], [ 'xagt_004511', 'custom_562367a7', 'custom_aaaa0001' ], 'get_check_vectors: las candidatas de la apuntada');
-is_deeply({ map { $_->{subtype} => $_->{include} } @{$ProvisionLite::XAGENT_CANDIDATES{$Q1}} }, { xagt_004511=>0, custom_562367a7=>1, custom_aaaa0001=>1 }, 'get_check_vectors: marcadas por include o por uso (D4)');
+is_deeply({ map { $_->{subtype} => $_->{include} } @{$ProvisionLite::XAGENT_CANDIDATES{$Q1}} }, { xagt_004511=>0, custom_562367a7=>0, custom_aaaa0001=>0 }, 'get_check_vectors: ninguna marcada, tampoco la que ya se usa (D4)');
+is($ASKED_METRICS, 0, 'get_check_vectors: no consulta las metricas en uso');
 
 # The _check of the family says: WMI answers, and of the candidates, MSSQLSERVER (in any case)
 %FakeXagent::OUT = ( $C0 => [ '1' ], $C1 => [ '1', 'custom_562367a7' ] );
@@ -108,8 +110,8 @@ is($r1->{cands}, "xagt_004511\t-i=Name\t-f=SNMP\ncustom_562367a7\t-i=Name\t-f=MS
 unlike($r0->{params}, qr/-l/, 'D1: el _check no apuntado no recibe nada nuevo');
 my ($path) = ($r1->{params} =~ /-l (\S+)/);
 ok(! -e $path, 'el fichero de candidatas se borra despues');
-is_deeply([ sort @INSERTS ], [ sort ('prov_default_metrics2device:xagt_perf:1', 'prov_default_metrics2device:xagt_disk:0', 'prov_default_metrics2device:xagt_004510:0', 'prov_default_metrics2device:custom_562367a7:1') ],
-			 'asistente: la familia no apuntada entera; de la apuntada, su cfg 2 y solo la candidata que aplica, marcada');
+is_deeply([ sort @INSERTS ], [ sort ('prov_default_metrics2device:xagt_perf:1', 'prov_default_metrics2device:xagt_disk:0', 'prov_default_metrics2device:xagt_004510:0', 'prov_default_metrics2device:custom_562367a7:0') ],
+			 'asistente: la familia no apuntada entera; de la apuntada, su cfg 2 y solo la candidata que aplica, sin marcar');
 
 # Another device: the WMI _check says no (gate 0): nothing of the family, the candidates neither
 %FakeXagent::OUT = ( $C0 => [ '1' ], $C1 => [ '0', 'custom_562367a7' ] );

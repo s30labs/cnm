@@ -238,4 +238,18 @@ SKIP: {
 	is_deeply([ $x->{runs}[0]{params}, $c->{found} ], [ '-n 10.0.0.1', undef ], 'run_check: una familia que no se apunta, como siempre');
 }
 
+#=== check_report: what plugin test says of each _check (cnm-control 0.48) ==================
+{ my $R = sub { my ($l,$b) = CNMControl::PluginTest::check_report($_[0]); return [ $b, @$l ]; };
+  is_deeply($R->({ skipped=>'no existe /x' }), [ 0, 'NO SE PRUEBA  no existe /x' ], 'check_report: saltado, sin problema');
+  is_deeply($R->({ value=>'1', err_num=>0, first=>'1' }), [ 0, 'script:     sin error', 'da 1: el asistente asignaria estas metricas al dispositivo' ],
+	'check_report: una familia que no pide candidatas y da un numero: sin problema');
+  is_deeply($R->({ value=>'0', err_num=>0, first=>'0' }), [ 0, 'script:     sin error', 'da 0: el asistente no asignaria estas metricas al dispositivo' ], 'check_report: da 0');
+  is_deeply($R->({ value=>'1', err_num=>0, first=>'1', found=>{ xagt_b=>1, xagt_a=>1 } }),
+	[ 0, 'script:     sin error', 'da 1: el asistente asignaria estas metricas al dispositivo', 'candidatas que aplican al dispositivo: xagt_a, xagt_b' ], 'check_report: las candidatas que aplican, ordenadas');
+  is_deeply($R->({ value=>'1', err_num=>0, first=>'1', found=>{} })->[-1], 'candidatas que aplican al dispositivo: ninguna', 'check_report: ninguna');
+  is_deeply($R->({ err_num=>0, first=>'hola', found=>{} }), [ 1, 'script:     sin error', 'PROBLEMA    su primera linea no es un numero (hola)' ],
+	'check_report: una familia que pide candidatas y no da un numero: problema, sin candidatas');
+  is_deeply($R->({ err_num=>100, err_str=>'sin conectividad' }), [ 1, 'script:     error 100: sin conectividad', 'PROBLEMA    su primera linea no es un numero (no da salida)' ],
+	'check_report: sin salida: el error y el problema'); }
+
 done_testing();

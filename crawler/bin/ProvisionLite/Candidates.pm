@@ -13,15 +13,16 @@
 #	    la clave de cada metrica la resuelve la familia, no el motor.
 #	D3. Candidatas: las metricas cfg 1 del myrange de la familia y las copias (myrange vacio, cfg 1)
 #	    que usan el mismo script. Las cfg 2 del myrange siguen el camino de siempre.
-#	D4. Una candidata sale marcada (include 1) si lo esta en su definicion o si ya se usa en la
-#	    instalacion.
+#	D4. Una candidata sale siempre sin marcar (include 0), como las metricas de sistema: el
+#	    usuario decide si la monitoriza (direccion, 21-dic-2026; antes salia marcada si lo estaba
+#	    en su definicion o si ya se usaba, y las copias de la consola nacen con include 1).
 #
 #	Funciones puras: no leen ni escriben la base. Las llama ProvisionLite.pm (get_check_vectors y
 #	prov_device_app_metrics_xagent).
 # Set Tab=3
 #####################################################################################################
 package ProvisionLite::Candidates;
-$VERSION='1.00';
+$VERSION='1.01';
 use strict;
 require Exporter;
 our @ISA = qw(Exporter);
@@ -100,33 +101,31 @@ my ($lines)=@_;
 }
 
 #----------------------------------------------------------------------------
-# split_xagent_rows(\@rows, \%used) -> (\%metrics2device, \%candidates, \%ranges)
+# split_xagent_rows(\@rows) -> (\%metrics2device, \%candidates, \%ranges)
 #	\@rows: the agent metrics with cfg>0, hashes with subtype, myrange, descr, lapse, include,
 #	cfg, script, params (what get_check_vectors reads from cfg_monitor_agent).
-#	\%used: subtype => 1 for the metrics already used in the installation (D4).
 #	\%metrics2device: range => [ metrics ], as today, for the families that do not ask for
 #	candidates, and the cfg 2 of the ones that do. \%candidates: range => [ metrics ] for the
-#	families that ask (D3), copies included (a copy has an empty myrange: it
+#	families that ask (D3), copies included, all with include 0 (D4) (a copy has an empty myrange: it
 #	is never one of the metrics of the myrange, and it is listed once per script). \%ranges: every myrange (the _check
 #	that the assistant runs), with value 0.
 #----------------------------------------------------------------------------
 sub split_xagent_rows {
-my ($rows,$used)=@_;
+my ($rows)=@_;
 	my (%m2d, %cand, %ranges, %scripts, %copies) = ();
-	$used = {} if (! $used);
 	foreach my $r (@{ $rows || [] }) {
 		my $range = defined $r->{'myrange'} ? $r->{'myrange'} : '';
 		my %m = ('type'=>'xagent', 'subtype'=>$r->{'subtype'}, 'descr'=>$r->{'descr'}, 'lapse'=>$r->{'lapse'}, 'include'=>$r->{'include'});
 		if ($range ne '') {
 			$ranges{$range}=0;
 			if (wants_candidates($range) && ($r->{'cfg'} eq '1')) {
-				push @{$cand{$range}}, { %m, 'params'=>$r->{'params'} };
+				push @{$cand{$range}}, { %m, 'include'=>0, 'params'=>$r->{'params'} };
 				$scripts{$range}{$r->{'script'}}=1 if (defined $r->{'script'});
 			}
 			else { push @{$m2d{$range}}, \%m; }
 		}
 		elsif (($r->{'cfg'} eq '1') && (defined $r->{'script'})) {
-			push @{$copies{$r->{'script'}}}, { %m, 'params'=>$r->{'params'} };
+			push @{$copies{$r->{'script'}}}, { %m, 'include'=>0, 'params'=>$r->{'params'} };
 		}
 	}
 	foreach my $range (sort keys %scripts) {
@@ -135,9 +134,6 @@ my ($rows,$used)=@_;
 				push @{$cand{$range}}, { %$c };
 			}
 		}
-	}
-	foreach my $range (keys %cand) {
-		foreach my $c (@{$cand{$range}}) { $c->{'include'} = 1 if ($used->{$c->{'subtype'}}); }
 	}
 	return (\%m2d, \%cand, \%ranges);
 }
