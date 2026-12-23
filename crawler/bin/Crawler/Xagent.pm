@@ -1579,9 +1579,9 @@ my ($self,$dbparams,$host_ip,$credentials)=@_;
 	my @params2cmd=();
 	$self->log('debug',"_compose_params exec:: host_ip=$host_ip dbparams=$dbparams");
 
-my $dump1=Dumper($credentials);
-$dump1 =~ s/\n/ /g;
-$self->log('debug',"_compose_params exec ::[DUMPER] credentials=$dump1");
+# Only the names of the credentials, not their values (REG-CNM-Seguridad 4.181)
+my $dump1=(ref($credentials) eq 'HASH') ? join(' ', map { my $ip=$_; (ref($credentials->{$ip}) eq 'HASH') ? "$ip=[".join(',',sort keys %{$credentials->{$ip}})."]" : "$ip=[]" } sort keys %$credentials) : '';
+$self->log('debug',"_compose_params exec :: credentials=$dump1");
 
 
 	while ($dbparams =~/\[(.*?);(.*?);(.*?);(.*?)\]/g) {
@@ -1590,7 +1590,9 @@ $self->log('debug',"_compose_params exec ::[DUMPER] credentials=$dump1");
 		$self->log('debug',"_compose_params:: prefix=$prefix,descr=$descr,value=$value,param_type=$param_type");
 
 		# Si esta definido en el almacen de credenciales se utiliza el valor almacenado
+		my $is_pwd=0;
 		if (exists $credentials->{$host_ip}->{$value}) { 
+			$is_pwd = ($value =~ /\.pwd$/) ? 1 : 0;
 			$value = $credentials->{$host_ip}->{$value}; 
 		}
 
@@ -1619,6 +1621,10 @@ $self->log('debug',"_compose_params exec ::[DUMPER] credentials=$dump1");
 		elsif ($value =~ /\|gte\|/) { $value = '"'.$value.'"'; }
 		elsif ($value =~ /\|lte\|/) { $value = '"'.$value.'"'; }
 
+
+		# A password, also as it goes in the command (quoted and escaped), never reaches the log
+		# (REG-CNM-Seguridad 4.181); the command does not change
+		if ($is_pwd) { $self->log_secret($value); }
 
 		# Si el parametro es de tipo IP se obtiene de: $desc->{'host_ip'}	
 		if ($param_type==2) { $value=$host_ip; }
@@ -1754,6 +1760,8 @@ my ($self,$myenv)=@_;
    my $proxy_port=$exec_vector->{'proxy_port'};
 	my $task_id=$exec_vector->{'task_id'} || '';
 	my $host_ip=$exec_vector->{'host_ip'};
+	# The password of the proxy never reaches the log (REG-CNM-Seguridad 4.181)
+	$self->log_secret($proxy_pwd,$proxy_passphrase);
 
 	local %ENV=();
 	$ENV{'CNM_TAG_IP'} = $host_ip;
@@ -1803,7 +1811,8 @@ my ($self,$myenv)=@_;
 				$Capture::Tiny::TIMEOUT=$timeout-5;
 				($stdout, $stderr, $rc) = capture {  system( $cmd ); }; 
 			}
-			else { ($stdout, $stderr, $rc) = ('', "***ERROR DE CREDENCIALES** ($params)",20); }
+			# The text goes to the event: the passwords, covered as in the log (REG-CNM-Seguridad 4.181)
+			else { ($stdout, $stderr, $rc) = ('', "***ERROR DE CREDENCIALES** (".Crawler::_log_mask($params).")",20); }
 
 	      $self->log('debug',"execScript [$proxy_host]:: SCRIPT_END $subtype|$task_id proxy=$proxy_type Timeout=$timeout CMD=$cmd CNM_TAG_IP=$ENV{'CNM_TAG_IP'} CNM_TAG_CALLER=$ENV{'CNM_TAG_CALLER'}");
 
@@ -1913,7 +1922,7 @@ my ($self,$myenv)=@_;
       $self->err_str("[ERROR] en execScript [$proxy_host] RC=$err_string");
       $self->err_num(1);
 
-		$stderr = "**TIMEOUT AL EJECUTAR SCRIPT** Timeout=$timeout ($file_script $params)";
+		$stderr = "**TIMEOUT AL EJECUTAR SCRIPT** Timeout=$timeout ($file_script ".Crawler::_log_mask($params).")";
       $self->stderr($stderr);
       $self->exit_code(1);
 

@@ -5922,6 +5922,11 @@ my ($self,$dbh,$desc)=@_;
       return \%vars;
    }
 
+	# The passwords are registered where they are read, so that no line of this process writes
+	# them, whatever writes it: the crawler logs the command of each script with its parameters
+	# (Xagent SCRIPT_START). Only the text of the log changes (REG-CNM-Seguridad 4.181)
+	$self->log_secret(map { $_->[4] } @$rres);
+
    foreach my $l (@$rres) {
 		#$cred.type.name
 		my $var_user = '$sec.'.$l->[2].'.user';
@@ -8065,6 +8070,16 @@ my ($self,$dbh,$proxies)=@_;
    if ($libSQL::err) {
       $self->manage_db_error($dbh,'get_proxy_list');
    }
+
+	# The passwords of the proxies never reach the log, not even in the dumps of proxy_list, where
+	# Data::Dumper writes them between ' with a \ before ' and \ (REG-CNM-Seguridad 4.181)
+	foreach my $m (@$rres) {
+		foreach my $v ($m->[5],$m->[6]) {
+			next if ((! defined $v) || ($v eq ''));
+			(my $d=$v) =~ s/([\\'])/\\$1/g;
+			$self->log_secret($v,$d);
+		}
+	}
 
 
    my %hproxies=();
