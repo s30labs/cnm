@@ -99,6 +99,26 @@ my ($self,$pwd) = @_;
 }
 
 #----------------------------------------------------------------------------
+# cmd_for_log($cmd)
+# The command with the password covered (-P ***), to write it in the log
+# (REG-CNM-Seguridad 4.180). Only the text of the log changes: the command that
+# runs is the same, with the password where it was.
+#----------------------------------------------------------------------------
+sub cmd_for_log {
+my ($self,$cmd) = @_;
+
+   my $pwd = $self->pwd();
+   return $cmd if ((! defined $pwd) || ($pwd eq ''));
+   my ($tok,$hidden) = (' -P '.$pwd.' ', ' -P *** ');
+   my $i = index($cmd,$tok);
+   while ($i >= 0) {
+      substr($cmd,$i,length($tok)) = $hidden;
+      $i = index($cmd,$tok,$i+length($hidden));
+   }
+   return $cmd;
+}
+
+#----------------------------------------------------------------------------
 # db
 #----------------------------------------------------------------------------
 sub db {
@@ -200,6 +220,16 @@ my ($self,$ip)=@_;
       $rc=0;
    }
 
+   # Without a password sqlcmd may end writing nothing: an empty answer is not a valid
+   # credential. OK only if SELECT @@VERSION answers (measured in wwcnmprd03, 23-dic-2026:
+   # without the password, 7 of 7 credentials gave OK, one of them of a server that does not answer)
+   elsif ($stdout !~ /Microsoft SQL Server/) {
+      $self->log('info',"check_remote >> **ERROR** [$rc] >> sin respuesta de SQL Server");
+      $self->err_str("[ERR] sin respuesta de SQL Server");
+      $self->err_num(1);
+      $rc=0;
+   }
+
    else {
 		$stdout=~s/\n/ /g;
       $self->log('info',"check_remote >> OK $stdout");
@@ -253,7 +283,7 @@ my ($self,$sql,$params)=@_;
 
 	$self->wait_for_docker();
 	$self->log('info',"DOCKERRUN [$container_name] >> microsoft/mssql-tools");
-   $self->log('info',"sqlcmd_run [$container_name] >> $cmdc");
+   $self->log('info',"sqlcmd_run [$container_name] >> ".$self->cmd_for_log($cmdc));
 
 	capture sub { $rc=system($cmdc); } => \$stdout, \$stderr;
 
@@ -264,7 +294,7 @@ my ($self,$sql,$params)=@_;
       $stderr=~s/\n/ /g;
       $self->err_str($stderr);
       $self->err_num(10);
-      $self->log('error',"sqlcmd_run >> **ERROR** stderr=$stderr (cmdc=$cmdc)");
+      $self->log('error',"sqlcmd_run >> **ERROR** stderr=$stderr (cmdc=".$self->cmd_for_log($cmdc).")");
    }
 
 	elsif ($params->{'json'} eq '1') {
@@ -290,7 +320,7 @@ my ($self,$sql,$params)=@_;
 			my $err_full="$stdout - $@";
 			$self->err_str($err_full);
 	      $self->err_num(11);
-  		   $self->log('error',"sqlcmd_run >> **ERROR JSON** $err_full (cmdc=$cmdc)");
+		   $self->log('error',"sqlcmd_run >> **ERROR JSON** $err_full (cmdc=".$self->cmd_for_log($cmdc).")");
 		}
 	}
 	else {

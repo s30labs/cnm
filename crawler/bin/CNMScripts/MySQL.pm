@@ -99,6 +99,26 @@ my ($self,$pwd) = @_;
 }
 
 #----------------------------------------------------------------------------
+# cmd_for_log($cmd)
+# The command with the password covered (-p***), to write it in the log
+# (REG-CNM-Seguridad 4.180). Only the text of the log changes: the command that
+# runs is the same, with the password where it was.
+#----------------------------------------------------------------------------
+sub cmd_for_log {
+my ($self,$cmd) = @_;
+
+   my $pwd = $self->pwd();
+   return $cmd if ((! defined $pwd) || ($pwd eq ''));
+   my ($tok,$hidden) = (' -p'.$pwd.' ', ' -p*** ');
+   my $i = index($cmd,$tok);
+   while ($i >= 0) {
+      substr($cmd,$i,length($tok)) = $hidden;
+      $i = index($cmd,$tok,$i+length($hidden));
+   }
+   return $cmd;
+}
+
+#----------------------------------------------------------------------------
 # db
 #----------------------------------------------------------------------------
 sub db {
@@ -215,7 +235,7 @@ my ($self,$sqlcmd,$params)=@_;
    if ($self->db() ne '') { $database_option = $self->db();}
 
    my $cmdc = $self->cmd().' -h '.$host.' -u '.$self->user().' -p'.$self->pwd.' '.$database_option.' -e "'.$sqlcmd.'"';
-   $self->log('info',"sqlcmd_run >> $cmdc");
+   $self->log('info',"sqlcmd_run >> ".$self->cmd_for_log($cmdc));
 
 
    capture sub { $rc=system($cmdc); } => \$stdout, \$stderr;
@@ -232,7 +252,7 @@ my ($self,$sqlcmd,$params)=@_;
 		if ($stderr=~/ERROR (\d+)/) { $rcode=$1; }
       $self->err_str($stderr);
       $self->err_num($rcode);
-      $self->log('error',"sqlcmd_run >> **ERROR** stderr=$stderr (cmdc=$cmdc)");
+      $self->log('error',"sqlcmd_run >> **ERROR** stderr=$stderr (cmdc=".$self->cmd_for_log($cmdc).")");
    }
    else {
 
