@@ -26,7 +26,7 @@ my ($class,%arg) =@_;
 
 
    my $self=$class->SUPER::new(%arg);
-   $self->{_cmd} = $arg{cmd} || "docker run --rm --stop-timeout __TIMEOUT__ __CONTAINER_NAME__ microsoft/mssql-tools:stable /opt/mssql-tools/bin/sqlcmd -C -y 0 -l 2 -S ";
+   $self->{_cmd} = $arg{cmd} || "docker run --rm -e SQLCMDPASSWORD --stop-timeout __TIMEOUT__ __CONTAINER_NAME__ microsoft/mssql-tools:stable /opt/mssql-tools/bin/sqlcmd -C -y 0 -l 2 -S ";
    $self->{_host} = $arg{host} || '';
    $self->{_port} = $arg{port} || '1433';
    $self->{_user} = $arg{user} || '';
@@ -183,19 +183,31 @@ my ($self,$ip)=@_;
 	if ($self->db() ne '') { $database_option = ' -d '.$self->db();}
 
 	#my $CMD="docker run microsoft/mssql-tools /opt/mssql-tools/bin/sqlcmd -y 0 -l 2 -S $ip -d $db -U $user -P $pwd -Q \"$sqlcmd\"";
-	my $CMD=$self->cmd().' '.$self->host().','.$self->port().' -U '.$self->user().' -P '.$self->pwd.''.$database_option.' -Q "SELECT @@VERSION"';
+	# The password goes in SQLCMDPASSWORD (docker run -e takes it from our environment), never in
+	# the command line nor in the log (REG-CNM-Seguridad 4.180)
+	my $CMD=$self->cmd().' '.$self->host().','.$self->port().' -U '.$self->user().$database_option.' -Q "SELECT @@VERSION"';
 	my $container_name=$self->container();
 	if ($container_name eq '') { $CMD =~ s/__CONTAINER_NAME__//; }
 	else { $CMD =~ s/__CONTAINER_NAME__/--name $container_name/; }
 
 	$self->wait_for_docker();
 	$self->log('info',"DOCKERRUN >> microsoft/mssql-tools");
-	capture sub { $rc=system($CMD); } => \$stdout, \$stderr;
+	capture sub { local $ENV{'SQLCMDPASSWORD'} = $self->pwd(); $rc=system($CMD); } => \$stdout, \$stderr;
 
    if ($stderr ne '') {
       $stderr=~s/\n/\. /g;
       $self->log('info',"check_remote >> **ERROR** [$rc] >> $stderr");
       $self->err_str("[ERR] $stderr");
+      $self->err_num(1);
+      $rc=0;
+   }
+
+   # Without a password and without a terminal, sqlcmd ends writing nothing: an empty answer is not
+   # a valid credential. OK only if SELECT @@VERSION answers (measured in wwcnmprd03, 23-dic-2026:
+   # without the password, 7 of 7 credentials gave [OK], one of them of a server that does not answer)
+   elsif ($stdout !~ /Microsoft SQL Server/) {
+      $self->log('info',"check_remote >> **ERROR** [$rc] >> sin respuesta de SQL Server");
+      $self->err_str("[ERR] sin respuesta de SQL Server");
       $self->err_num(1);
       $rc=0;
    }
@@ -245,7 +257,9 @@ my ($self,$sql,$params)=@_;
    my $database_option = '';
    if ($self->db() ne '') { $database_option = ' -d '.$self->db();}
 
-   my $cmdc = $self->cmd().' '.$host.','.$port.' -U '.$self->user().' -P '.$self->pwd.' '.$database_option.' '.$separator_option.' -Q "'.$sqlcmd.'"';
+   # The password goes in SQLCMDPASSWORD (docker run -e takes it from our environment), never in
+   # the command line nor in the log (REG-CNM-Seguridad 4.180)
+   my $cmdc = $self->cmd().' '.$host.','.$port.' -U '.$self->user().' '.$database_option.' '.$separator_option.' -Q "'.$sqlcmd.'"';
 
    my $container_name=$self->container();
    if ($container_name eq '') { $cmdc =~ s/__CONTAINER_NAME__//; }
@@ -255,7 +269,7 @@ my ($self,$sql,$params)=@_;
 	$self->log('info',"DOCKERRUN [$container_name] >> microsoft/mssql-tools");
    $self->log('info',"sqlcmd_run [$container_name] >> $cmdc");
 
-	capture sub { $rc=system($cmdc); } => \$stdout, \$stderr;
+	capture sub { local $ENV{'SQLCMDPASSWORD'} = $self->pwd(); $rc=system($cmdc); } => \$stdout, \$stderr;
 
 	my $data=[];
    if ($stderr ne '') {
