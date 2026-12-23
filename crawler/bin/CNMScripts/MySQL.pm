@@ -14,7 +14,6 @@ use Time::Local;
 use IO::CaptureOutput qw/capture/;
 use Data::Dumper;
 use Encode qw(encode_utf8);
-use File::Temp ();
 #use libSQL;
 
 my $VERSION = '1.00';
@@ -170,12 +169,9 @@ my ($self,$ip)=@_;
 
    my $database_option = '';
    if ($self->db() ne '') { $database_option = $self->db(); }
-   # The password goes in a temporary option file (--defaults-file), never in the command line nor
-   # in the log (REG-CNM-Seguridad 4.180); and the port, with -P (before, it was not passed: always 3306)
-   my ($CMD,$pfile) = $self->_defaults_file($self->cmd().' -h '.$self->host().' -P '.$self->port().' -u '.$self->user().' '.$database_option.' -e "SELECT 1"');
+   my $CMD = $self->cmd().' -h '.$self->host().' -u '.$self->user().' -p'.$self->pwd.' '.$database_option.' -e "SELECT 1"';
 
 	capture sub { $rc=system($CMD); } => \$stdout, \$stderr;
-	unlink $pfile;
 
    if ($stderr ne '') {
       $stderr=~s/\n/\. /g;
@@ -218,14 +214,11 @@ my ($self,$sqlcmd,$params)=@_;
    my $database_option = '';
    if ($self->db() ne '') { $database_option = $self->db();}
 
-   # The password goes in a temporary option file (--defaults-file), never in the command line nor
-   # in the log (REG-CNM-Seguridad 4.180); and the port, with -P (before, it was not passed: always 3306)
-   my ($cmdc,$pfile) = $self->_defaults_file($self->cmd().' -h '.$host.' -P '.$self->port().' -u '.$self->user().' '.$database_option.' -e "'.$sqlcmd.'"');
+   my $cmdc = $self->cmd().' -h '.$host.' -u '.$self->user().' -p'.$self->pwd.' '.$database_option.' -e "'.$sqlcmd.'"';
    $self->log('info',"sqlcmd_run >> $cmdc");
 
 
    capture sub { $rc=system($cmdc); } => \$stdout, \$stderr;
-   unlink $pfile;
 
    my @data=();
 	my %result=();
@@ -270,27 +263,6 @@ my ($self,$sqlcmd,$params)=@_;
 
    return \@data;
 
-}
-
-#----------------------------------------------------------------------------
-# _defaults_file($cmd) -> ($cmd_with_option, $file)
-#	Writes the password in a temporary option file (0600, [client] password="...") and puts
-#	--defaults-file=<file> right after the program. With --defaults-file the client reads only
-#	that file: a password in the option files of the user (for instance root's [client]) would win
-#	over MYSQL_PWD, so MYSQL_PWD is not enough (measured in cnm-11-8-test, 23-dic-2026). The
-#	caller removes the file after the command.
-#----------------------------------------------------------------------------
-sub _defaults_file {
-my ($self,$cmd)=@_;
-
-	my ($fh,$file) = File::Temp::tempfile('cnm-mysql-XXXXXXXX', TMPDIR=>1, UNLINK=>0);
-	chmod 0600, $file;
-	my $pwd = $self->pwd(); $pwd = '' if (! defined $pwd);
-	(my $q = $pwd) =~ s/([\\"])/\\$1/g;
-	print $fh "[client]\npassword=\"$q\"\n";
-	close($fh);
-	$cmd =~ s/^(\S+)/$1 --defaults-file=$file/;
-	return ($cmd,$file);
 }
 
 1;
