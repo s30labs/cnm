@@ -55,8 +55,9 @@ foreach my $pwd (@PWD) {
 
 	#=== MySQL sqlcmd_run =================================================================
 	{ my $s = CNMScripts::MySQL->new('cmd'=>$FAKE, 'host'=>'192.0.2.2', 'user'=>'u2', 'pwd'=>$pwd, 'db'=>'d2');
-	  # the command as sqlcmd_run built it before 4.180 (56d7e16, CNMScripts/MySQL.pm:217)
-	  my $old = $FAKE.' -h 192.0.2.2 -u u2 -p'.$pwd.' '.'d2'.' -e "'.'SELECT 1'.'"';
+	  # the command as sqlcmd_run built it before 4.180 (56d7e16, CNMScripts/MySQL.pm:217), with
+	  # the port, that it passes since 0034 (-P, 3306 if none is given)
+	  my $old = $FAKE.' -h 192.0.2.2 -P 3306 -u u2 -p'.$pwd.' '.'d2'.' -e "'.'SELECT 1'.'"';
 	  my $want = argv_of($old);
 	  @LOG=(); unlink "$TMP/argv";
 	  $s->sqlcmd_run('SELECT 1');
@@ -65,6 +66,18 @@ foreach my $pwd (@PWD) {
 	  is($got, $want, "mysql [$pwd]: la orden que se ejecuta es la de antes, argumento a argumento");
 	  ok(scalar(grep { /sqlcmd_run >> .* -p\*\*\* / } @LOG) > 0, "mysql [$pwd]: el log lleva -p***");
 	  is(scalar(grep { index($_,$pwd) >= 0 } @LOG), 0, "mysql [$pwd]: la clave no va en el log"); }
+}
+
+#=== MySQL: el puerto llega al cliente (-P), y uno que no es un numero no se pasa ===========
+foreach my $c (['3307', "-P\n3307\n"], ['', ''], ['33x7', '']) {
+	my $s = CNMScripts::MySQL->new('cmd'=>$FAKE, 'host'=>'192.0.2.2', 'user'=>'u2', 'pwd'=>$PWD[0], 'db'=>'d2');
+	$s->port($c->[0]) if ($c->[0] ne '');
+	unlink "$TMP/argv"; @LOG=();
+	$s->sqlcmd_run('SELECT 1');
+	my $got = slurp("$TMP/argv");
+	my $want = ($c->[0] eq '') ? "-P\n3306\n" : $c->[1];
+	if ($want eq '') { unlike($got, qr/^-P$/m, "mysql: el puerto [$c->[0]] no se pasa (no es un numero)"); }
+	else { like($got, qr/^-h\n192\.0\.2\.2\n\Q$want\E-u\n/, "mysql: el puerto [".($c->[0] eq '' ? 'por defecto' : $c->[0])."] llega como -P"); }
 }
 
 #=== Las lineas de error tambien la tapan ==================================================

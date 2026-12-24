@@ -161,6 +161,19 @@ my ($self,$host,$status) = @_;
 
 
 #----------------------------------------------------------------------------
+# port_option
+# ' -P <port>' for the mysql client, if the port is a number; '' if not (the client then uses
+# its default, 3306). Before, the port was never passed: the client always used 3306
+# (cnm-docs REV-CNM-Limpieza-cnm-sp).
+#----------------------------------------------------------------------------
+sub port_option {
+my ($self)=@_;
+
+	my $port = $self->port();
+	return ((defined $port) && ($port =~ /^\d+$/)) ? ' -P '.$port : '';
+}
+
+#----------------------------------------------------------------------------
 # check_remote_port
 #----------------------------------------------------------------------------
 sub check_remote_port {
@@ -189,7 +202,7 @@ my ($self,$ip)=@_;
 
    my $database_option = '';
    if ($self->db() ne '') { $database_option = $self->db(); }
-   my $CMD = $self->cmd().' -h '.$self->host().' -u '.$self->user().' -p'.$self->pwd.' '.$database_option.' -e "SELECT 1"';
+   my $CMD = $self->cmd().' -h '.$self->host().$self->port_option().' -u '.$self->user().' -p'.$self->pwd.' '.$database_option.' -e "SELECT 1"';
 
 	capture sub { $rc=system($CMD); } => \$stdout, \$stderr;
 
@@ -234,7 +247,7 @@ my ($self,$sqlcmd,$params)=@_;
    my $database_option = '';
    if ($self->db() ne '') { $database_option = $self->db();}
 
-   my $cmdc = $self->cmd().' -h '.$host.' -u '.$self->user().' -p'.$self->pwd.' '.$database_option.' -e "'.$sqlcmd.'"';
+   my $cmdc = $self->cmd().' -h '.$host.$self->port_option().' -u '.$self->user().' -p'.$self->pwd.' '.$database_option.' -e "'.$sqlcmd.'"';
    $self->log('info',"sqlcmd_run >> ".$self->cmd_for_log($cmdc));
 
 
