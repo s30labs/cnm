@@ -99,10 +99,6 @@ $ENT_06876_VMWARE::ENTERPRISE_PREFIX='06876';
 #---------------------------------------------------------------------------
 @ENT_06876_VMWARE::METRICS_TAB=(
 
-	{	'name'=> 'USO DE CPU EN VM',  'oid'=>'cpuUtil', 'subtype'=>'vmware_cpu_util', 'class'=>'VMWARE', 'range'=>'VMWARE-RESOURCES-MIB::cpuTable', 'get_iid'=>'cpuVMID', 'itil_type' => 1, 'apptype'=>'VIRTUAL.VMWARE' },
-	{	'name'=> 'USO DE MEMORIA EN VM',  'oid'=>'memUtil|memConfigured', 'subtype'=>'vmware_mem_util', 'class'=>'VMWARE', 'range'=>'VMWARE-RESOURCES-MIB::memTable', 'get_iid'=>'memVMID', 'itil_type' => 1, 'apptype'=>'VIRTUAL.VMWARE' },
-	{	'name'=> 'USO DE DISCO EN VM',  'oid'=>'kbRead|kbWritten', 'subtype'=>'vmware_disk_util_kb', 'class'=>'VMWARE', 'range'=>'VMWARE-RESOURCES-MIB::vmwHBATable', 'get_iid'=>'hbaName', 'itil_type' => 1, 'apptype'=>'VIRTUAL.VMWARE' },
-	{	'name'=> 'USO DE RED EN VM',  'oid'=>'kbTx|kbRx', 'subtype'=>'vmware_net_util_kb', 'class'=>'VMWARE', 'range'=>'VMWARE-RESOURCES-MIB::vmwNetTable', 'get_iid'=>'netName', 'itil_type' => 1, 'apptype'=>'VIRTUAL.VMWARE' },
 
 	{	'name'=> 'MEMORIA CONFIGURADA EN VM',  'oid'=>'vmwVmMemSize', 'subtype'=>'vmware_mem_cfg', 'class'=>'VMWARE', 'range'=>'VMWARE-VMINFO-MIB::vmwVmTable', 'get_iid'=>'vmwVmDisplayName', 'itil_type' => 1, 'apptype'=>'VIRTUAL.VMWARE' },
    {  'name'=> 'ESTADO DE VM',  'oid'=>'vmwVmGuestState', 'subtype'=>'vmware_vm_status', 'class'=>'VMWARE', 'range'=>'VMWARE-VMINFO-MIB::vmwVmTable', 'get_iid'=>'vmwVmDisplayName', 'itil_type'=>1,
