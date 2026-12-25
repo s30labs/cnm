@@ -106,7 +106,9 @@ foreach my $c (['3307', "-P\n3307\n"], ['', ''], ['33x7', '']) {
 { open(my $h,'>',"$TMP/SinVMware.pm") or die;
   print $h "package SinVMware;\nunshift \@INC, sub { die \"Can't locate \$_[1] (sin el SDK de vSphere)\\n\" if \$_[1] =~ m{^VMware/}; return; };\n1;\n";
   close($h);
+  # next to the test, or where it is installed (a copy of the test run from /tmp)
   my $f = "$FindBin::Bin/../support/chk-credential";
+  $f = '/opt/crawler/bin/support/chk-credential' if (! -f $f);
   my $rc = system("perl -I$TMP -MSinVMware -c $f >$TMP/c.out 2>&1");
   is($rc, 0, 'chk-credential compila sin VMware::*') or diag(slurp("$TMP/c.out")); }
 
