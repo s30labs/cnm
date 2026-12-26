@@ -3644,14 +3644,21 @@ my $sec_level = (defined $desc->{'sec_level'}) ? $desc->{'sec_level'} : '' ;
       return {};	
 	}
 
-   my @varlist=map([$_], @cols);
+	# Si el rango lleva modulo (MODULO::tabla), las columnas se piden con ese modulo.
+	# Sin el, el nombre de una columna que exista tambien en otra MIB se resuelve al OID
+	# de la otra MIB (con MIBS=ALL gana la ultima que se carga) y el getnext pregunta
+	# por otra tabla. La cache sigue guardando los nombres sin modulo.
+	# Los rangos sin modulo se piden como antes.
+	my $module = ($oid =~ /^([A-Za-z][\w-]*)::/) ? $1 : '';
+   my @varlist = ($module ne '') ? map(["${module}::$_"], @cols) : map([$_], @cols);
 
 	# Hay que validar los resultados porque aunque el agente remoto responda a getnext
 	# puede responder la primera vez con un oid diferente.
 	# %validate se usa para confirmar que responde a lo que se le pregunta
+	# (con los nombres de columna sin modulo, como estan en la cache)
 	my %validate=();
-   foreach my $x (@varlist) {
-      $validate{$x->[0]}=0;
+   foreach my $c (@cols) {
+      $validate{$c}=0;
    }
 
    my $vars = new SNMP::VarList(@varlist);
@@ -3662,7 +3669,12 @@ my $sec_level = (defined $desc->{'sec_level'}) ? $desc->{'sec_level'} : '' ;
    my $idx=0;
    foreach my $i (0..scalar(@varlist)-1) {
       if (! defined $data[$i]) { next; }
-      $row{$varlist[$i]->[0]} = $data[$i];
+		# La etiqueta que devuelve el getnext puede venir con un modulo (y, si se pide
+		# con modulo, no siempre el correcto: IF-MIB::ifIndex vuelve como
+		# HOST-RESOURCES-MIB::ifIndex). Las claves de la fila van sin modulo.
+		my $tag = $varlist[$i]->[0];
+		$tag =~ s/^.*:://;
+      $row{$tag} = $data[$i];
       $idx = $varlist[$i]->[1];
    }
 
