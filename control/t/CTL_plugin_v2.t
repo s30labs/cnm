@@ -145,7 +145,7 @@ is_deeply(CNMControl::Plugin::validate($_), [], "import: el descriptor $_->{modu
   is($a->{apps}[0]{platform}, 'Linux', 'import: un campo que difiere, explicito'); }
 { my %r = %{ dc(\%R) }; push @{$r{cfg_monitor_apps}}, { %{$r{cfg_monitor_apps}[0]}, aname=>'app_snmp', type=>'snmp' };
   my (undef,$e2) = CNMControl::Plugin::import_rows(\%r, 'wmi-services');
-  like($e2, qr/tiene aplicaciones que no son xagent \(app_snmp \(snmp\)\)/, 'import: una aplicacion snmp: error'); }
+  like($e2, qr/tiene un script xagent y filas SNMP/, 'import: una aplicacion snmp junto a un script xagent: error'); }
 { my %r = %{ dc(\%R) }; push @{$r{cfg_monitor_apps}}, { %{$r{cfg_monitor_apps}[0]}, aname=>'app_otro', script=>'otro.pl' };
   my (undef,$e2) = CNMControl::Plugin::import_rows(\%r, 'wmi-services');
   like($e2, qr/1 aplicaciones son de scripts que el plugin no tiene \(app_otro: otro.pl\)/, 'import: una aplicacion de un script que no esta: error'); }

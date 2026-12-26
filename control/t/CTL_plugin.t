@@ -52,7 +52,7 @@ err(sub { $_[0]{script}{params}[1]{type} = 'numero'; }, qr/"type" es normal, sec
 err(sub { $_[0]{script}{params}[1]{prefix} = '-n'; }, qr/el prefijo "-n" se repite/, 'prefijo repetido');
 err(sub { delete $_[0]{metrics}[0]{subtype}; }, qr/falta "subtype" o "key"/, 'sin subtype ni key');
 err(sub { $_[0]{metrics}[0]{tag} = ''; }, qr/"tag" vacio/, 'tag vacio');
-err(sub { $_[0]{version} = 4; }, qr/"version": 1, 2 o 3/, 'version: ni 1, ni 2, ni 3');
+err(sub { $_[0]{version} = 5; }, qr/"version": 1, 2, 3 o 4/, 'version: ni 1, ni 2, ni 3, ni 4');
 err(sub { $_[0]{version} = 3; }, qr/"plugin": un pack se llama pack-<producto>.*"usa": falta/, 'version 3 sin ser un pack: error');
 err(sub { $_[0]{usa} = 'wmi-services'; }, qr/"usa" solo vale con "version": 3/, 'usa con version 1: error');
 err(sub { $_[0]{plugin} = '../x'; }, qr/"plugin": falta, o no es un nombre/, 'plugin con una ruta');
@@ -127,7 +127,7 @@ is(scalar(@{$R->{tips}}), 3, 'tips: los que tienen tip (el script, una metrica y
 	is_deeply($ds->[0]{metrics}[1]{omit}, ['-t'], 'import: sin la fila de un parametro, omit');
 	$r2 = dc($R); $r2->{cfg_monitor_apps} = [ { aname=>'x', type=>'snmp', script=>'' } ];
 	(undef,$e) = CNMControl::Plugin::import_rows($r2,'tcp-check');
-	like($e, qr/tiene aplicaciones que no son xagent \(x \(snmp\)\): el descriptor solo sabe de las xagent/, 'aplicaciones snmp: todavia no');
+	like($e, qr/tiene un script xagent y filas SNMP/, 'un script xagent con una aplicacion snmp: error (cada descriptor es de un tipo)');
 	$r2 = dc($R); $r2->{plugin_base} = [ { a=>1 } ];
 	(undef,$e) = CNMControl::Plugin::import_rows($r2,'tcp-check');
 	like($e, qr/tablas que no conoce: plugin_base/, 'una tabla que no conoce: error');

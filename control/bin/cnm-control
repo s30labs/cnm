@@ -83,6 +83,9 @@ $fpth[$#fpth] plugin build DIR                                   los ficheros de
                                                           ../<usa>/ y lleva un pre-install que lo exige
 $fpth[$#fpth] plugin unicos DIR                                  que ningun subtipo, hparam, script ni aplicacion
                                                           este en dos plugins de DIR (cnm-sp); rc=1 si alguno
+$fpth[$#fpth] plugin mib DIR                                     un plugin SNMP (version 4): traduce sus nombres con
+                                                          las MIB del appliance y los compara con sus OID
+                                                          (rc=1 si alguno no casa o no se traduce)
 $fpth[$#fpth] plugin test DIR --device D [--metric SUBTIPO]... [--set PREFIJO=VALOR]...
                                                           ejecuta sus metricas contra D (nombre.dominio o IP)
                                                           como el crawler, sin instalar nada, y comprueba que
@@ -872,7 +875,7 @@ my ($plan,$origin,$phase,$extra)=@_;
 #----------------------------------------------------------------------------
 sub cmd_plugin {
 my ($what,$dir,@rest)=@_;
-	usage("plugin import|build|diff|test <directorio del plugin> | plugin unicos <directorio de cnm-sp>") if ((! defined $what) || ($what !~ /^(import|build|diff|test|unicos)$/) || (! defined $dir) || @rest);
+	usage("plugin import|build|diff|test|mib <directorio del plugin> | plugin unicos <directorio de cnm-sp>") if ((! defined $what) || ($what !~ /^(import|build|diff|test|unicos|mib)$/) || (! defined $dir) || @rest);
 	usage("--metric, --device y --set solo valen con plugin test") if (($o{metric} || (defined $o{device}) || $o{set}) && ($what ne 'test'));
 	$dir =~ s{/+$}{};
 	usage("plugin: $dir no es un directorio") if (! -d $dir);
@@ -891,6 +894,13 @@ my ($what,$dir,@rest)=@_;
 		fail("plugin import $name: $e") if ($e);
 		my ($ds,$ie) = CNMControl::Plugin::import_rows($r,$name);
 		fail("plugin import $name: $ie") if ($ie);
+		# A pre-install or post-install written by hand does things that the descriptor does not say (build would leave it)
+		if (CNMControl::PluginSNMP::is_v4($ds->[0])) {
+			foreach my $f (grep { -f "$dir/$_" } qw(pre-install post-install)) {
+				my $t=''; if (open(my $fh,'<:raw',"$dir/$f")) { local $/; $t=<$fh> // ''; close($fh); }
+				fail("plugin import $name: tiene un $f escrito a mano: lo que hace no lo dice el descriptor") if ($t !~ /Generado por cnm-control plugin build/);
+			}
+		}
 		my @ve = map { my $d=$_; map { "$d->{module}: $_" } @{ CNMControl::Plugin::validate($d) } } @$ds;
 		fail("plugin import $name: el descriptor que sale de sus ficheros no es valido:\n  ".join("\n  ", @ve)) if (@ve);
 		my @exist = grep { -e "$dir/$_->{module}.json" } @$ds;
@@ -902,6 +912,11 @@ my ($what,$dir,@rest)=@_;
 			open(my $fh, '>:raw', "$f.tmp$$") or fail("$f: $!");
 			print $fh CNMControl::Plugin::descriptor_json($d); close($fh) or fail("$f: $!");
 			chmod(0644, "$f.tmp$$"); rename("$f.tmp$$", $f) or fail("$f: $!");
+			if (CNMControl::PluginSNMP::is_v4($d)) {
+				my $nm = scalar(@{ $d->{snmp} || [] }); my $na = 0; $na += scalar(@{ $_->{monitors} || [] }) foreach (@{ $d->{snmp} || [] });
+				print "plugin import $name: $f (version 4: $nm metricas SNMP, $na monitores, ".scalar(@{ $d->{apps} || [] })." aplicaciones, ".scalar(@{ $d->{traps} || [] })." traps); da las mismas filas que sus ficheros\n";
+				next;
+			}
 			my $nm = scalar(@{ $d->{metrics} || [] }); my $na = 0; $na += scalar(@{ $_->{monitors} || [] }) foreach (@{ $d->{metrics} || [] });
 			my $np = scalar(@{ $d->{apps} || [] });
 			print "plugin import $name: $f ($d->{script}{name}: ".scalar(@{ $d->{script}{params} || [] })." parametros, $nm metricas, $na monitores".($np ? ", $np aplicaciones" : '')."); da las mismas filas que sus ficheros\n";
@@ -912,11 +927,12 @@ my ($what,$dir,@rest)=@_;
 	my ($ds,$le) = CNMControl::Plugin::load($dir);
 	fail("plugin $what $name:\n  ".join("\n  ", split(/\n/,$le))) if ($le);
 	plugin_warnings($what,$name,$ds);
+	return cmd_plugin_mib($dir,$name,$ds) if ($what eq 'mib');
 	if ($what eq 'diff') {
 		my ($r,$e) = CNMControl::Plugin::read_plugin($dir);
 		fail("plugin diff $name: $e") if ($e);
 		my $df = CNMControl::Plugin::compare(CNMControl::Plugin::all_rows($ds), $r);
-		# The pre-install of a pack: the one that build writes
+		# The pre-install of a pack or of an SNMP plugin with "mibs": the one that build writes
 		my $pi = CNMControl::Plugin::pre_install($ds);
 		if ($pi ne '') {
 			my $t; if (open(my $fh,'<:raw',"$dir/pre-install")) { local $/; $t=<$fh>; close($fh); }
@@ -935,6 +951,34 @@ my ($what,$dir,@rest)=@_;
 	fail("plugin build $name: los ficheros no dan las filas del descriptor (hay otros ficheros en Init/?):\n  ".join("\n  ", @$df)) if (@$df);
 	print "plugin build $name: ".scalar(@$w)." ficheros; dan las filas de sus descriptores. Para instalarlo: $dir/install\n";
 	return 0;
+}
+
+# plugin mib DIR: the names of an SNMP plugin (version 4), translated with the MIB of the appliance
+# (snmptranslate, as the pre-install), against the numeric OID that the descriptor writes
+sub cmd_plugin_mib {
+my ($dir,$name,$ds)=@_;
+	my @v4 = grep { CNMControl::PluginSNMP::is_v4($_) } @$ds;
+	fail("plugin mib $name: no es un plugin SNMP (version 4)") if (! @v4);
+	my $T = (grep { -x $_ } map { "$_/snmptranslate" } (split(/:/, $ENV{PATH} || ''), '/opt/snmp/bin'))[0];
+	fail("plugin mib $name: no se encuentra snmptranslate") if (! $T);
+	my $bad = 0;
+	foreach my $d (@v4) {
+		my @m = @{ ref($d->{mibs}) eq 'ARRAY' ? $d->{mibs} : [] };
+		my $mods = @m ? '+'.join(':',@m) : 'ALL';
+		my %cache;
+		my $tr = sub { my ($n)=@_; return $cache{$n} if (exists $cache{$n});
+			my $out=''; my $pid = open(my $ph, '-|');
+			if (! defined $pid) { return $cache{$n} = undef; }
+			if (! $pid) { open(STDERR, '>', '/dev/null'); exec($T, '-m', $mods, '-IR', '-On', $n) or exit(127); }
+			{ local $/; $out = <$ph> // ''; } close($ph);
+			chomp($out);
+			return $cache{$n} = (($? == 0) && ($out =~ /^\.?[\d.]+$/)) ? $out : undef; };
+		my ($lines,$b) = CNMControl::PluginSNMP::mib_check($d,$tr);
+		print "plugin mib $name: $_\n" foreach (@$lines);
+		$bad += $b;
+	}
+	print "plugin mib $name: ".($bad ? "$bad no casan o no se traducen" : 'todos casan con la MIB')."\n";
+	return $bad ? 1 : 0;
 }
 
 # Where the script of a descriptor is: its plugin, or the plugin of technique of a pack (../<usa>)
@@ -959,6 +1003,7 @@ my ($dir,$name)=@_;
 	usage("plugin test: falta --device (nombre.dominio o IP)") if (! defined $o{device});
 	my ($ds,$le) = CNMControl::Plugin::load($dir);
 	fail("plugin test $name:\n  ".join("\n  ", split(/\n/,$le))) if ($le);
+	fail("plugin test $name: un plugin SNMP (version 4) no se prueba con plugin test (sus metricas no son de un script); plugin mib compara sus OID con la MIB") if (grep { CNMControl::PluginSNMP::is_v4($_) } @$ds);
 	plugin_warnings('test',$name,$ds);
 	my $me = CNMControl::PluginTest::check_metrics($ds, $o{metric});
 	fail("plugin test $name: $me") if ($me);

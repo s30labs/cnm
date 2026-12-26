@@ -14,6 +14,8 @@
 #	and its parameters are not in the database. Its metrics are of the system: custom 0, iptab 1,
 #	myrange empty (the assistant does not see them until phase 1). unique() checks that no
 #	subtype, hparam, script nor application is in two plugins of a directory (cnm-sp).
+#	Version 4 is an SNMP plugin (the ENT_*): no script; its SNMP metrics, applications and traps.
+#	CNMControl::PluginSNMP has its rules, rows and files; here it is only dispatched.
 #	The texts of lang/<language>/ are not read nor written.
 #
 #	A plugin is <dir>/update/db/Init/<table>/*.php: each file defines rows of the array whose name
@@ -51,8 +53,9 @@ use JSON::PP ();
 use Digest::MD5 qw(md5_hex);
 use File::Temp qw(tempdir);
 use File::Path qw(make_path);
+use CNMControl::PluginSNMP;
 use vars qw($VERSION $PHP);
-$VERSION = '0.3';
+$VERSION = '0.4';
 $PHP = 'php';
 
 # The tables of a plugin of xagent metrics, and the file of each one, as gconf-proxy names them
@@ -139,9 +142,10 @@ PHPCODE
 	return (undef, "$PHP no ha podido leer los ficheros de $dir (rc=".($? >> 8).($err ne '' ? ": $err" : '').")") if ($?);
 	my $r = eval { JSON->new->utf8->decode($json) };
 	return (undef, "$PHP: salida no valida ($@)") if (! $r);
-	# Values as they go to the database: strings
+	# Values as they go to the database: strings (the conditions of a trap, cfg_remote_alerts2expr,
+	# are a nested array: they stay as they are, and compare() writes them as JSON)
 	foreach my $t (keys %$r) {
-		$r->{$t} = [ map { my $x=$_; +{ map { ($_ => _s($x->{$_})) } keys %$x } } @{ ref($r->{$t}) eq 'ARRAY' ? $r->{$t} : [ values %{$r->{$t}} ] } ];
+		$r->{$t} = [ map { my $x=$_; +{ map { ($_ => (ref($x->{$_}) ? $x->{$_} : _s($x->{$_}))) } keys %$x } } @{ ref($r->{$t}) eq 'ARRAY' ? $r->{$t} : [ values %{$r->{$t}} ] } ];
 	}
 	return ($r, undef);
 }
@@ -153,8 +157,9 @@ sub validate {
 my ($d)=@_;
 	my @e=();
 	return [ 'el descriptor no es un objeto JSON' ] if (ref($d) ne 'HASH');
+	return CNMControl::PluginSNMP::validate($d) if (CNMControl::PluginSNMP::is_v4($d));
 	push @e, "clave desconocida \"$_\"" foreach (grep { ! $DKEYS{$_} } sort keys %$d);
-	push @e, '"version": 1, 2 o 3' if (_s($d->{version}) !~ /^[123]$/);
+	push @e, '"version": 1, 2, 3 o 4' if (_s($d->{version}) !~ /^[1234]$/);
 	if (_s($d->{version}) eq '3') {
 		push @e, '"plugin": un pack se llama pack-<producto>' if (_s($d->{plugin}) !~ /^pack-[\w][\w.\-]*$/);
 		push @e, '"usa": falta, o no es el nombre de un plugin' if (_s($d->{usa}) !~ /^[\w][\w.\-]*$/);
@@ -304,6 +309,7 @@ my ($d,$tech)=@_;
 #----------------------------------------------------------------------------
 sub warnings {
 my ($d)=@_;
+	return CNMControl::PluginSNMP::warnings($d) if (CNMControl::PluginSNMP::is_v4($d));
 	my @w=();
 	my $n = scalar(@{ $d->{metrics} || [] }) + scalar(@{ $d->{apps} || [] });
 	push @w, "el script $d->{script}{name} no tiene ningun parametro de tipo ip: sus metricas y aplicaciones no se pueden asociar a dispositivos desde la consola (si hace falta, un parametro ip ficticio)"
@@ -358,6 +364,7 @@ my ($p,$m)=@_;
 #----------------------------------------------------------------------------
 sub rows {
 my ($d)=@_;
+	return CNMControl::PluginSNMP::rows($d) if (CNMControl::PluginSNMP::is_v4($d));
 	my $s = $d->{script}; my $sn=$s->{name}; my $D = $d->{defaults} || {};
 	my %r = map { $_=>[] } @TABLES;
 	my $p = _params($d);
@@ -413,6 +420,12 @@ my ($d)=@_;
 #----------------------------------------------------------------------------
 sub import_rows {
 my ($r,$plugin)=@_;
+	# An SNMP plugin (version 4): SNMP metrics, traps or applications that are not xagent, and no script
+	my $snmp = (grep { @{ $r->{$_} || [] } } qw(cfg_monitor_snmp cfg_remote_alerts)) || (grep { _s($_->{type}) ne 'xagent' } @{ $r->{cfg_monitor_apps} || [] });
+	if ($snmp) {
+		return (undef, 'tiene un script xagent y filas SNMP (cfg_monitor_snmp, cfg_remote_alerts o aplicaciones que no son xagent): un descriptor es de un tipo o del otro') if (@{ $r->{cfg_monitor_agent_script} || [] });
+		return CNMControl::PluginSNMP::import_rows($r,$plugin);
+	}
 	my @un = grep { @{ $r->{$_} || [] } } @UNKNOWN;
 	return (undef, "tiene filas de ".join(', ',@un).": el descriptor solo sabe de metricas y aplicaciones xagent") if (@un);
 	my @na = grep { _s($_->{type}) ne 'xagent' } @{ $r->{cfg_monitor_apps} || [] };
@@ -571,13 +584,17 @@ my ($a,$b)=@_;
 	foreach my $t (sort keys %t) {
 		my (%x,%y)=();
 		# As strings (a value compared as a number is written by JSON as a number)
-		foreach my $row (@{ $a->{$t} || [] }) { $x{ $J->encode({ map { ($_ => ''._s($row->{$_})) } keys %$row }) }++; }
-		foreach my $row (@{ $b->{$t} || [] }) { $y{ $J->encode({ map { ($_ => ''._s($row->{$_})) } keys %$row }) }++; }
+		foreach my $row (@{ $a->{$t} || [] }) { $x{ $J->encode({ map { ($_ => _cmpv($row->{$_})) } keys %$row }) }++; }
+		foreach my $row (@{ $b->{$t} || [] }) { $y{ $J->encode({ map { ($_ => _cmpv($row->{$_})) } keys %$row }) }++; }
 		foreach my $k (sort keys %x) { my $n = $x{$k} - ($y{$k} || 0); push @d, "$t: + "._mask($k).($n > 1 ? " (x$n)" : '') if ($n > 0); }
 		foreach my $k (sort keys %y) { my $n = $y{$k} - ($x{$k} || 0); push @d, "$t: - "._mask($k).($n > 1 ? " (x$n)" : '') if ($n > 0); }
 	}
 	return \@d;
 }
+
+# A value to compare: a string, or the nested array (the conditions of a trap) as canonical JSON of strings
+sub _cmpv { my $v=shift; return ''._s($v) if (! ref($v)); return JSON->new->canonical->encode(_strs($v)); }
+sub _strs { my $v=shift; return (ref($v) eq 'HASH') ? { map { ($_ => _strs($v->{$_})) } keys %$v } : (ref($v) eq 'ARRAY') ? [ map { _strs($_) } @$v ] : ''._s($v); }
 
 # A row to show: the value of a key that is a password is not written
 sub _mask { my $k=shift; $k =~ s/("[^"]*(?:pwd|password|passwd)[^"]*":)"(?:[^"\\]|\\.)*"/$1"****"/gi; return $k; }
@@ -601,6 +618,7 @@ my ($var,$rows,$fields)=@_;
 #----------------------------------------------------------------------------
 sub files {
 my ($d)=@_;
+	return CNMControl::PluginSNMP::files($d) if (CNMControl::PluginSNMP::is_v4($d));
 	my $r = rows($d); my $m = $d->{module}; my %f=();
 	my %fields = ( cfg_monitor_agent_script=>\@SFIELDS, cfg_script_param=>[qw(hparam position param_type script prefix descr value)],
 						cfg_monitor_agent=>\@MFIELDS, cfg_monitor_param=>[qw(subtype hparam type enable value script)], alert_type=>\@AFIELDS,
@@ -682,6 +700,9 @@ my ($dir,$f,$x)=@_;
 #----------------------------------------------------------------------------
 sub pre_install {
 my ($ds)=@_;
+	# An SNMP plugin (version 4) with "mibs": the pre-install that requires its MIB
+	my ($v4) = grep { CNMControl::PluginSNMP::is_v4($_) } @$ds;
+	return CNMControl::PluginSNMP::pre_install($v4) if ($v4);
 	my @p = grep { _s($_->{version}) eq '3' } @$ds;
 	return '' if (! @p);
 	my $plugin = $p[0]{plugin};
@@ -706,7 +727,7 @@ my ($ds)=@_;
 #----------------------------------------------------------------------------
 sub unique {
 my ($root)=@_;
-	my (%st,%hp,%sc,%an,@w,@e)=();
+	my (%st,%hp,%sc,%an,%ss,%tr,@w,@e)=();
 	opendir(my $dh, $root) or return ([ "$root: $!" ], []);
 	my @dirs = sort grep { ! /^[._]/ && -d "$root/$_/update/db/Init" } readdir($dh);
 	closedir($dh);
@@ -717,11 +738,15 @@ my ($root)=@_;
 		$hp{$_->{hparam}}{"$_->{script} ($p)"}=1 foreach (@{ $r->{cfg_script_param} || [] });
 		$sc{$_->{script}}{$p}=1 foreach (@{ $r->{cfg_monitor_agent_script} || [] });
 		$an{$_->{aname}}{$p}=1 foreach (@{ $r->{cfg_monitor_apps} || [] });
+		$ss{$_->{subtype}}{$p}=1 foreach (@{ $r->{cfg_monitor_snmp} || [] });
+		$tr{"$_->{type} $_->{subtype} (hiid $_->{hiid})"}{$p}=1 foreach (@{ $r->{cfg_remote_alerts} || [] });
 	}
 	push @e, "el subtipo $_ esta en ".join(' y ', sort keys %{$st{$_}}) foreach (grep { keys %{$st{$_}} > 1 } sort keys %st);
 	push @e, "el hparam $_ esta en ".join(' y ', sort keys %{$hp{$_}}) foreach (grep { keys %{$hp{$_}} > 1 } sort keys %hp);
 	push @e, "el script $_ esta en ".join(' y ', sort keys %{$sc{$_}}) foreach (grep { keys %{$sc{$_}} > 1 } sort keys %sc);
 	push @e, "la aplicacion $_ esta en ".join(' y ', sort keys %{$an{$_}}) foreach (grep { keys %{$an{$_}} > 1 } sort keys %an);
+	push @e, "el subtipo SNMP $_ esta en ".join(' y ', sort keys %{$ss{$_}}) foreach (grep { keys %{$ss{$_}} > 1 } sort keys %ss);
+	push @e, "el trap $_ esta en ".join(' y ', sort keys %{$tr{$_}}) foreach (grep { keys %{$tr{$_}} > 1 } sort keys %tr);
 	return (\@e, \@w, scalar(@dirs));
 }
 
@@ -759,12 +784,12 @@ my ($dir,$ds)=@_;
 }
 
 # All the rows of some descriptors
-sub all_rows { my ($ds)=@_; my %r = map { $_=>[] } @TABLES; foreach my $d (@$ds) { my $x = rows($d); push @{$r{$_}}, @{$x->{$_}} foreach (@TABLES); } return \%r; }
+sub all_rows { my ($ds)=@_; my %r = map { $_=>[] } @TABLES; foreach my $d (@$ds) { my $x = rows($d); push @{$r{$_}}, @{$x->{$_}} foreach (keys %$x); } return \%r; }
 
 # The JSON of a descriptor, readable: keys in a fixed order
 sub descriptor_json {
 my ($d)=@_;
-	my @order = (qw(version plugin module usa script defaults metrics apps aname name subtype key monitor cause expr description timeout exec_mode proxy_type proxy_user proxy_pwd
+	my @order = (qw(version plugin module usa mibs script defaults snmp metrics apps traps aname name subtype key monitor cause expr description descr items oid oidn get_iid range timeout exec_mode proxy_type proxy_user proxy_pwd
 					  params prefix descr type value default hparam), @MFIELDS, @PFIELDS, qw(range range_params values disabled omit monitors), @AFIELDS, 'tip');
 	my %rank; my $i=0; $rank{$_} //= $i++ foreach (@order);
 	my $J = JSON::PP->new->utf8->pretty->indent_length(2)->sort_by(sub { ($rank{$JSON::PP::a} // 999) <=> ($rank{$JSON::PP::b} // 999) || $JSON::PP::a cmp $JSON::PP::b });
