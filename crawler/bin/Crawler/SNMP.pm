@@ -3648,9 +3648,17 @@ my $sec_level = (defined $desc->{'sec_level'}) ? $desc->{'sec_level'} : '' ;
 	# Sin el, el nombre de una columna que exista tambien en otra MIB se resuelve al OID
 	# de la otra MIB (con MIBS=ALL gana la ultima que se carga) y el getnext pregunta
 	# por otra tabla. La cache sigue guardando los nombres sin modulo.
-	# Los rangos sin modulo se piden como antes.
+	# Los rangos sin modulo se piden como antes, y tambien las columnas que ese modulo no
+	# define: snmptranslate -Tp lista los nodos de cualquier MIB que cuelguen de la tabla
+	# (WINDOWS-NT-PERFORMANCE::cpuprocessorTable trae columnas de otra MIB de Exchange), y
+	# un nombre que no se traduce hace fallar el getnext entero (si va el primero) o se
+	# queda con el OID de la variable anterior (medido con Perl SNMP 5.0901).
 	my $module = ($oid =~ /^([A-Za-z][\w-]*)::/) ? $1 : '';
-   my @varlist = ($module ne '') ? map(["${module}::$_"], @cols) : map([$_], @cols);
+   my @varlist = ();
+   foreach my $c (@cols) {
+      my $q = "${module}::$c";
+      push @varlist, [ (($module ne '') && (defined SNMP::translateObj($q))) ? $q : $c ];
+   }
 
 	# Hay que validar los resultados porque aunque el agente remoto responda a getnext
 	# puede responder la primera vez con un oid diferente.
