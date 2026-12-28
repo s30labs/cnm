@@ -4,7 +4,10 @@
 # Monta en un CNM de pruebas un entorno controlado para probar la provision: el propio
 # equipo monitorizado por SNMP, una tabla de prueba servida por cnm-testbed-agent, monitores
 # y c_label en sus instancias, y fotos del estado para comparar y volver atras.
-# Solo para equipos de pruebas. Diseno: cnm-docs, PROY-CNM-Alertas-Azules §6.
+# replay: el banco de replica, un equipo SNMP servido desde su recorrido capturado
+# (cnm-control snmp capture) por el snmpd del appliance, en 127.0.0.1.
+# Solo para equipos de pruebas. Diseno: cnm-docs, PROY-CNM-Alertas-Azules §6 y
+# PROY-CNM-Metricas-Nuevas-Plan §4.7 (replay).
 #-------------------------------------------------------------------------------------------
 use lib "/opt/crawler/bin";
 use strict;
@@ -13,6 +16,9 @@ use lib "$FindBin::Bin/lib";
 use Getopt::Long qw(GetOptionsFromArray);
 use JSON;
 use Digest::MD5 qw(md5_hex);
+use Digest::SHA qw(sha256_hex);
+use File::Temp qw(tempdir);
+use File::Spec;
 use File::Copy qw(copy);
 use POSIX qw(strftime);
 use SupportDir qw(support_dir new_run_dir);
@@ -20,6 +26,7 @@ use Testbed::Agent qw(parse_scenario check_scenario scenario_text);
 use Testbed::SnmpdConf qw(has_block set_block remove_block block_names);
 use Testbed::Snapshot qw(diff_snapshots diff_is_empty diff_lines restore_plan);
 use Testbed::Ucd qw(ucd_subtypes_in_use);
+use Testbed::Walk qw(parse_walk in_subtree vendor_branches registration_points compare_walks parse_points snmp_conf_text);
 use Testbed::Engine qw(parse_ps crawlers stale_crawlers);
 use ProvisionLite::ProvGuard qw(guard_mode remap_enabled);
 use Testbed::Battery qw(select_cases parse_modes expected set_guard_line evaluate split_blues NOTICE_SKIP NOTICE_REREAD NOTICE_BLUE_KEPT);
@@ -68,6 +75,13 @@ my $RRD_WAIT    = 400;	# battery: segundos como maximo para que el crawler escri
 my $BLUE_RAISE  = 900;	# battery, caso blue-present: segundos como maximo hasta que la fila quitada sale en azul
 my $RRD_DIR     = $ENV{'RRD_DIR'} || '/opt/data/rrd/elements';
 my $SNMPD_INIT  = '/etc/init.d/snmpd';	# CNM arranca snmpd con su script (roles/net-snmp/tasks/main.yml:170)
+# replay: el estado (que replica hay cargada) y la copia del recorrido, en state/, modo 600
+my $FILE_REPLAY = "$DIR/replay.json";
+my $REPLAY_WALK = "$DIR/replay.walk";
+my $REPLAY_AGENT= "$FindBin::Bin/cnm-testbed-replay";
+my $REPLAY_IP   = '127.0.0.1';
+my @SNMPBULK    = ('/usr/local/bin/snmpbulkwalk', '/opt/snmp/bin/snmpbulkwalk', '/usr/bin/snmpbulkwalk');	# v2c y v3; para v1, $SNMPWALK
+# (en cnm-11-8-test, /usr/local/bin/snmpwalk es un enlace a /opt/snmp/bin y no hay /usr/local/bin/snmpbulkwalk; 28-dic-2026)
 #-------------------------------------------------------------------------------------------
 my @fpth = split ('/',$0,10);
 my $NAME = $fpth[$#fpth];
@@ -85,6 +99,11 @@ $NAME restore  NAME [--dry-run]                    vuelve al estado de una foto
 $NAME teardown [--dry-run]                         lo deshace todo y vuelve a la foto "pre"
 $NAME battery  [--guard 0,2,1] [--case N[,M]] [--dry-run]
                                                    bateria de la salvaguarda (PROV_GUARD)
+$NAME replay load FICHERO [--mib2 OID[,OID]] [--device D] [--dry-run]
+                                                   sirve un equipo desde su recorrido en $REPLAY_IP
+$NAME replay check [--device D]                    lo que se sirve frente al fichero
+$NAME replay status                                que replica hay cargada
+$NAME replay stop [--dry-run]                      la quita
 $NAME -h  : Ayuda
 
 Codigo de salida: 0 bien, 1 error, 2 uso incorrecto.
@@ -156,6 +175,30 @@ BATERIA (battery)
                       poner y provisiona. Con 1 se conservan la metrica y su c_label; con 0 y
                       2 se borra la metrica. Despues vuelve a "base"
   Codigo de salida: 0 si todos los casos dan lo esperado, 1 si alguno no.
+
+REPLICA (replay)
+  Sirve un equipo SNMP desde su recorrido, capturado en el cliente con
+  cnm-control snmp capture (snmpbulkwalk -On -Oe -Ox EQUIPO .1), para probar sus
+  definiciones sin el equipo. Lo sirve el snmpd del appliance: el equipo se da de alta en
+  CNM con la IP $REPLAY_IP y el SNMP del propio appliance (--device: su id, nombre.dominio
+  o IP; por defecto, el de IP $REPLAY_IP).
+  load   - Copia el recorrido a state/replay.walk (modo 600; el fichero tiene que estar en
+           modo 600: lleva datos del cliente). Anade a $SNMPD_CONF el bloque
+           cnm-testbed:replay (copia previa en backup/), un pass_persist con prioridad por
+           punto, y reinicia snmpd. Despues hace check.
+           Puntos (A1): las ramas de fabricante del recorrido (.1.3.6.1.4.1.N), salvo las que
+           el appliance ya sirve, y la identidad del equipo (sysDescr, sysObjectID,
+           sysContact, sysName, sysLocation y sysORTable), de donde el asistente saca los
+           fabricantes que mira. --mib2 (A2) anade subarboles de MIB-2 (p. ej.
+           .1.3.6.1.2.1.2.2,.1.3.6.1.2.1.31.1.1 para las interfaces).
+           No se carga con el banco de la provision montado, ni este se monta con una replica.
+           MIENTRAS ESTA CARGADA, el snmpd responde esos puntos como el equipo EN TODAS SUS IP:
+           la identidad del propio appliance es la del equipo.
+  check  - Recorre cada punto en $REPLAY_IP y lo compara con el fichero: iguales,
+           diferencias, que faltan, y del appliance (la replica no gana en ese punto). Las
+           variables Opaque no se sirven: se cuentan. rc 0 si todos los puntos son iguales.
+  stop   - Quita el bloque, reinicia snmpd y borra la copia del recorrido.
+  SNMP v1, v2c y v3 (el perfil del equipo). Los valores no cambian: los contadores no avanzan.
 USAGE
 
 #-------------------------------------------------------------------------------------------
@@ -164,11 +207,12 @@ my $CMD = shift @ARGS;
 if ((! defined $CMD) || ($CMD eq '-h')) { print $USAGE; exit((defined $CMD) ? 0 : 2); }
 
 my %o=();
-GetOptionsFromArray(\@ARGS, \%o, 'id=i','rows=i','dry-run','mode=s','cut-at=i','drop=s','delay=i','guard=s','case=s')
+GetOptionsFromArray(\@ARGS, \%o, 'id=i','rows=i','dry-run','mode=s','cut-at=i','drop=s','delay=i','guard=s','case=s','mib2=s','device=s')
 	or usage();
 
 my %CMDS = ( setup=>\&cmd_setup, status=>\&cmd_status, agent=>\&cmd_agent, snapshot=>\&cmd_snapshot,
-				 diff=>\&cmd_diff, restore=>\&cmd_restore, teardown=>\&cmd_teardown, battery=>\&cmd_battery );
+				 diff=>\&cmd_diff, restore=>\&cmd_restore, teardown=>\&cmd_teardown, battery=>\&cmd_battery,
+				 replay=>\&cmd_replay );
 usage("orden desconocida: $CMD") if (! $CMDS{$CMD});
 my @NAMES = @ARGS;
 usage("falta NAME") if ((($CMD eq 'snapshot') || ($CMD eq 'diff') || ($CMD eq 'restore')) && (! @NAMES));
@@ -176,12 +220,24 @@ usage("sobran argumentos: @NAMES") if ((($CMD eq 'snapshot') || ($CMD eq 'restor
 usage("sobran argumentos: @NAMES") if (($CMD eq 'diff') && (@NAMES > 2));
 usage("sobran argumentos: @NAMES") if ((grep { $CMD eq $_ } qw(setup status agent teardown battery)) && (@NAMES));
 usage("--guard y --case solo valen con battery") if (($CMD ne 'battery') && ((defined $o{'guard'}) || (defined $o{'case'})));
+usage("--mib2 y --device solo valen con replay") if (($CMD ne 'replay') && ((defined $o{'mib2'}) || (defined $o{'device'})));
+if ($CMD eq 'replay') {
+	my $w = $NAMES[0];
+	usage("replay: load, check, status o stop") if ((! defined $w) || ($w !~ /^(load|check|status|stop)$/));
+	usage("replay load: falta FICHERO") if (($w eq 'load') && (@NAMES != 2));
+	usage("sobran argumentos: @NAMES") if (($w ne 'load') && (@NAMES != 1));
+	usage("--mib2 solo vale con replay load") if (($w ne 'load') && (defined $o{'mib2'}));
+	usage("--device solo vale con replay load y check") if (($w !~ /^(load|check)$/) && (defined $o{'device'}));
+	usage("--dry-run solo vale con replay load y stop") if (($w !~ /^(load|stop)$/) && $o{'dry-run'});
+	@NAMES = ();
+}
 foreach my $n (@NAMES) { usage("nombre de foto no valido: $n (letras, numeros, - y _)") if ($n !~ /^[\w-]+$/); }
 
 my ($STORE,$DBH);
 my $DRY = $o{'dry-run'} ? 1 : 0;
 if ($CMD ne 'setup') { my $st0 = state(); $RUN = $st0->{'run_dir'} if ($st0); }
-my $RC = eval { $CMDS{$CMD}->() };
+my @RARGS = ($CMD eq 'replay') ? @ARGS : ();
+my $RC = eval { $CMDS{$CMD}->(@RARGS) };
 if (! defined $RC) { print STDERR "ERROR: $@"; $RC = 1; }
 exit $RC;
 
@@ -444,6 +500,7 @@ sub cmd_agent {
 sub cmd_setup {
 	return fail("hay que ejecutarlo como root") if ($> != 0);
 	return fail("ya esta preparado ($FILE_STATE): cnm-testbed status, o teardown") if (-e $FILE_STATE);
+	return fail("hay una replica cargada ($FILE_REPLAY): el appliance responde como otro equipo (cnm-testbed replay stop)") if (-e $FILE_REPLAY);
 	foreach my $f ($MIB_SRC,$AGENT,$PLITE,$SNMPWALK,$SNMPGET,$SNMPD_INIT) { return fail("no existe $f") if (! -e $f); }
 	my $rows = $o{'rows'} || 5;
 	return fail("--rows debe estar entre 4 y 1000") if (($rows < 4) || ($rows > 1000));
@@ -1101,4 +1158,236 @@ sub cmd_battery {
 		.scalar(grep { ! $_->{'ok'} } @results)." FALLA".(($aborted ne '') ? "; se detuvo: $aborted" : '')."\n";
 	print "Detalle: $out\n";
 	return ((grep { ! $_->{'ok'} } @results) || ($aborted ne '') || ($nfail)) ? 1 : 0;
+}
+
+#-------------------------------------------------------------------------------------------
+# replay: un equipo SNMP servido desde su recorrido (PROY-CNM-Metricas-Nuevas-Plan §4.7)
+#-------------------------------------------------------------------------------------------
+sub cmd_replay {
+my ($what,$file)=@_;
+	return replay_load($file) if ($what eq 'load');
+	return replay_check() if ($what eq 'check');
+	return replay_status() if ($what eq 'status');
+	return replay_stop();
+}
+
+# El equipo de la replica: --device (id, nombre.dominio o IP) o el de IP $REPLAY_IP. De el se
+# toma el SNMP con que se pregunta al snmpd del appliance (la community no se escribe nunca).
+sub replay_device {
+	db();
+	my $ref = (defined $o{'device'}) ? $o{'device'} : $REPLAY_IP;
+	my $ids = ($ref =~ /^\d+$/) ? $DBH->selectcol_arrayref("SELECT id_dev FROM devices WHERE id_dev=?", undef, $ref)
+			: ($ref =~ /^\d{1,3}(\.\d{1,3}){3}$/) ? $DBH->selectcol_arrayref("SELECT id_dev FROM devices WHERE ip=?", undef, $ref)
+			: $DBH->selectcol_arrayref("SELECT id_dev FROM devices WHERE LOWER(CONCAT(name,'.',domain))=?", undef, lc $ref);
+	die "no hay ningun equipo '$ref': da de alta en CNM un equipo con la IP $REPLAY_IP y el SNMP del propio appliance\n" if (! @$ids);
+	die "hay ".scalar(@$ids)." equipos que responden a '$ref': usa --device con su id\n" if (@$ids > 1);
+	my $dev = device($ids->[0]);
+	die "el equipo $dev->{'id_dev'} no tiene SNMP (version $dev->{'version'})\n" if ($dev->{'version'} !~ /^[123]$/);
+	die "el equipo $dev->{'id_dev'} tiene la IP $dev->{'ip'}: la replica se sirve en $REPLAY_IP\n" if ($dev->{'ip'} ne $REPLAY_IP);
+	# v3: los datos de su perfil, como los usa el motor (devices.community es el perfil, por nombre
+	# o por id: Crawler::Store::get_profiles_snmpv3); solo en memoria
+	if ($dev->{'version'} eq '3') {
+		my $col = ($dev->{'community'} =~ /^\d+$/) ? 'id_profile' : 'profile_name';
+		my $p = $DBH->selectrow_hashref("SELECT sec_name,sec_level,auth_proto,auth_pass,priv_proto,priv_pass FROM profiles_snmpv3 WHERE $col=?", undef, $dev->{'community'});
+		die "el perfil SNMPv3 del equipo $dev->{'id_dev'} ($dev->{'community'}) no existe\n" if (! $p);
+		$dev->{$_} = $p->{$_} foreach (keys %$p);
+	}
+	return $dev;
+}
+
+# Un directorio temporal (700) con un snmp.conf (600) con la community del equipo, y un
+# directorio de MIB vacio: las ordenes snmp no llevan la community en la linea de ordenes
+# (se veria en ps), y sin MIB su salida es la del paquete, igual que la captura.
+sub replay_env {
+my $dev=shift;
+	my ($conf,$ce) = snmp_conf_text($dev);
+	die "equipo $dev->{'id_dev'}: $ce\n" if ($ce);
+	my $d = tempdir('cnm-testbed-replay.XXXXXX', TMPDIR=>1, CLEANUP=>1);
+	chmod(0700,$d);
+	mkdir("$d/mibs",0700);
+	my $fh;
+	my $old = umask(077);
+	open($fh,'>',"$d/snmp.conf") or die "$d/snmp.conf: $!\n";
+	print $fh $conf;
+	close($fh);
+	umask($old);
+	chmod(0600,"$d/snmp.conf");
+	return $d;
+}
+
+sub replay_walker {
+my $dev=shift;
+	return $SNMPWALK if ($dev->{'version'} eq '1');
+	foreach my $b (@SNMPBULK) { return $b if (-x $b); }
+	return $SNMPWALK;
+}
+
+# Recorre $oid en $REPLAY_IP. Devuelve (rc, texto). La salida va a un fichero del temporal
+# y el rc se lee sin tuberia.
+sub replay_walk {
+my ($env,$dev,$oid)=@_;
+	my $out = "$env/walk.out";
+	my $pid = fork();
+	die "fork: $!\n" if (! defined $pid);
+	if ($pid == 0) {
+		$ENV{'SNMPCONFPATH'}=$env; $ENV{'MIBDIRS'}="$env/mibs"; $ENV{'MIBS'}='';
+		open(STDOUT,'>',$out); open(STDERR,'>',"$env/walk.err");
+		exec(replay_walker($dev),'-On','-Oe','-Ox','-t','3','-r','1',$REPLAY_IP,$oid) or exit 127;
+	}
+	waitpid($pid,0);
+	my $rc = $? >> 8;
+	my ($e) = grep { /\S/ } split(/\n/, read_file("$env/walk.err") || '');
+	$e = '' if (! defined $e);
+	foreach my $x (grep { (defined $_) && (length($_) >= 3) } @{$dev}{qw(community auth_pass priv_pass)}) { $e =~ s/\Q$x\E/***/g; }
+	return ($rc, read_file($out), $e);
+}
+
+# Tras reiniciar snmpd: espera a que responda en $REPLAY_IP (hasta $REPLAY_WAIT s). Medido en
+# cnm-11-8-test (28-dic-2026): el primer recorrido justo despues del reinicio dio rc 1 y los
+# siguientes, bien.
+my $REPLAY_WAIT = 30;
+sub replay_wait_ready {
+my ($env,$dev)=@_;
+	my $t0 = time();
+	while (1) {
+		my ($rc) = replay_walk($env,$dev,'.1.3.6.1.2.1.1.2');
+		return 1 if ($rc == 0);
+		return 0 if (time()-$t0 >= $REPLAY_WAIT);
+		sleep(2);
+	}
+}
+
+sub replay_load {
+my $file=shift;
+	return fail("hay que ejecutarlo como root") if ($> != 0);
+	return fail("ya hay una replica cargada ($FILE_REPLAY): cnm-testbed replay status, o replay stop") if (-e $FILE_REPLAY);
+	foreach my $f ($REPLAY_AGENT,$SNMPWALK,$SNMPD_INIT) { return fail("no existe $f") if (! -e $f); }
+	return fail("no existe $file") if (! -f $file);
+	$file = File::Spec->rel2abs($file);
+	my @st = stat($file);
+	return fail(sprintf("%s esta en modo %04o: tiene que estar en modo 600 (lleva datos del cliente)", $file, $st[2] & 07777)) if ($st[2] & 077);
+	my ($mib2,$pe) = parse_points($o{'mib2'});
+	return fail($pe) if ($pe);
+	# Mientras esta cargada, el appliance responde con la identidad del equipo: el banco de la
+	# provision, que provisiona el propio appliance, no puede estar montado a la vez
+	return fail("el banco de la provision esta montado ($FILE_STATE): con la replica cargada el appliance responde como otro equipo (cnm-testbed status, y teardown si no se usa)") if (-e $FILE_STATE);
+	my $text = read_file($file);
+	return fail("no se puede leer $file") if (! defined $text);
+	my $w = parse_walk($text);
+	if (@{$w->{'unknown'}}) {
+		my @u = @{$w->{'unknown'}};
+		return fail(scalar(@u)." lineas que no se entienden en $file (no es un recorrido de snmpbulkwalk -On -Oe -Ox?); la primera: ".substr($u[0],0,120));
+	}
+	return fail("$file no tiene ninguna variable") if (! @{$w->{'oids'}});
+	my $sha = sha256_hex($text);
+	step("Recorrido: $file, ".scalar(@{$w->{'oids'}})." variables, sha256 $sha".(@{$w->{'opaque'}} ? ", ".scalar(@{$w->{'opaque'}})." Opaque que no se sirven" : '')
+		.($w->{'end'} ? '' : '; AVISO: no termina en el final de la MIB (recorrido cortado?)'));
+	my $dev = replay_device();
+	step("Equipo: $dev->{'id_dev'} $dev->{'name'} $dev->{'ip'} SNMP v$dev->{'version'}");
+	my $env = replay_env($dev);
+	# Las ramas de fabricante que el snmpd del appliance ya sirve: ahi la replica no ganaria
+	my @served = ();
+	foreach my $b (@{ vendor_branches($w) }) {
+		my ($rc,$t) = replay_walk($env,$dev,$b);
+		die "$REPLAY_IP no responde por SNMP con el SNMP del equipo $dev->{'id_dev'} (rc $rc al recorrer $b)\n" if ($rc != 0);
+		push @served, $b if (@{ parse_walk($t)->{'oids'} });
+	}
+	my ($points,$skip) = registration_points($w,\@served,$mib2);
+	step("  no se sirve $_->[0]: $_->[1]") foreach (@$skip);
+	foreach my $p (@$points) {
+		my $n = scalar(grep { in_subtree($_,$p->[0]) } @{$w->{'oids'}});
+		step("  punto $p->[0] ($p->[1]): $n variables");
+	}
+	if ($DRY) { step("Haria: copiar el recorrido a $REPLAY_WALK, el bloque cnm-testbed:replay en $SNMPD_CONF y reiniciar snmpd"); return 0; }
+	support_dir($TOOL,'state',1);
+	$RUN = new_run_dir($TOOL,'replay');
+	write_file("$RUN/KEEP", "replica cargada de cnm-testbed: no se purga hasta replay stop\n");
+	my $old = umask(077);
+	my $fh;
+	open($fh,'>',"$REPLAY_WALK.tmp.$$") or die "$REPLAY_WALK: $!\n";
+	print $fh $text; close($fh) or die "$REPLAY_WALK: $!\n";
+	umask($old);
+	chmod(0600,"$REPLAY_WALK.tmp.$$");
+	rename("$REPLAY_WALK.tmp.$$",$REPLAY_WALK) or die "$REPLAY_WALK: $!\n";
+	step("Copia del recorrido: $REPLAY_WALK (modo 600)");
+	# El estado, antes de tocar snmpd.conf: replay stop puede deshacerlo aunque falle lo demas
+	json_write($FILE_REPLAY, { file=>$file, sha256=>$sha, vars=>scalar(@{$w->{'oids'}}), opaque=>scalar(@{$w->{'opaque'}}),
+										points=>$points, skipped=>$skip, mib2=>$mib2, id_dev=>$dev->{'id_dev'}, run_dir=>$RUN, loaded=>time() });
+	chmod(0600,$FILE_REPLAY);
+	my @lines = map { "pass_persist -p 1 $_->[0] /usr/bin/perl $REPLAY_AGENT $REPLAY_WALK $_->[0]" } @$points;
+	snmpd_set('replay', \@lines);
+	snmpd_restart(undef,1);
+	step("  snmpd no responde en $REPLAY_IP tras $REPLAY_WAIT s") if (! replay_wait_ready($env,$dev));
+	step("Cargada. Para quitarla: $NAME replay stop");
+	return replay_check($dev);
+}
+
+sub replay_check {
+my $dev=shift;
+	my $rp = json_read($FILE_REPLAY);
+	return fail("no hay ninguna replica cargada ($FILE_REPLAY): cnm-testbed replay load") if (! $rp);
+	$dev ||= replay_device();
+	my $text = read_file($REPLAY_WALK);
+	return fail("no existe $REPLAY_WALK: cnm-testbed replay stop y load otra vez") if (! defined $text);
+	return fail("$REPLAY_WALK no es el recorrido que se cargo (sha256 distinto)") if (sha256_hex($text) ne $rp->{'sha256'});
+	my $w = parse_walk($text);
+	my $env = replay_env($dev);
+	my ($bad,$same)=(0,0);
+	foreach my $p (@{$rp->{'points'}}) {
+		my ($rc,$t,$e) = replay_walk($env,$dev,$p->[0]);
+		if ($rc != 0) { sleep(2); ($rc,$t,$e) = replay_walk($env,$dev,$p->[0]); }	# una vez mas: un fallo suelto no es la replica
+		if ($rc != 0) { print "FALLA $p->[0] ($p->[1]): el recorrido de $REPLAY_IP da rc $rc".(($e ne '') ? ": $e" : '')."\n"; $bad++; next; }
+		my $c = compare_walks($w, parse_walk($t), $p->[0]);
+		$same += $c->{'same'};
+		my @why = ();
+		push @why, scalar(@{$c->{'diff'}})." distintas" if (@{$c->{'diff'}});
+		push @why, scalar(@{$c->{'missing'}})." que faltan" if (@{$c->{'missing'}});
+		push @why, scalar(@{$c->{'extra'}})." del appliance (la replica no gana)" if (@{$c->{'extra'}});
+		if (! @why) { print "OK    $p->[0] ($p->[1]): $c->{'same'} iguales".($c->{'same'} ? '' : ' (vacio: tapa lo del appliance)')."\n"; next; }
+		$bad++;
+		print "FALLA $p->[0] ($p->[1]): $c->{'same'} iguales, ".join(', ',@why)."\n";
+		my @ex = (@{$c->{'diff'}}, (map { "falta $_" } @{$c->{'missing'}}), (map { "del appliance $_" } @{$c->{'extra'}}));
+		print "        $_\n" foreach (@ex[0 .. (($#ex < 4) ? $#ex : 4)]);
+	}
+	print "No servidas: $rp->{'opaque'} variables Opaque\n" if ($rp->{'opaque'});
+	print "No servidas: $_->[0] ($_->[1])\n" foreach (@{$rp->{'skipped'} || []});
+	print "Resumen: ".scalar(@{$rp->{'points'}})." puntos, $same variables iguales, ".($bad ? "$bad puntos con fallos" : 'todos iguales al fichero')."\n";
+	return $bad ? 1 : 0;
+}
+
+sub replay_status {
+	my $rp = json_read($FILE_REPLAY);
+	my $conf = read_file($SNMPD_CONF) || '';
+	my $blk = has_block($conf,'replay');
+	if (! $rp) {
+		print "Sin replica cargada\n";
+		if ($blk) { print "AVISO $SNMPD_CONF tiene el bloque cnm-testbed:replay sin replica cargada: cnm-testbed replay stop lo quita\n"; return 1; }
+		return 0;
+	}
+	my $ok = 1;
+	my $chk = sub { my ($good,$txt)=@_; print(($good ? 'OK    ' : 'FALTA ')."$txt\n"); $ok=0 if (! $good); };
+	print "Replica de $rp->{'file'} (sha256 $rp->{'sha256'}), $rp->{'vars'} variables, cargada el ".strftime('%Y-%m-%d %H:%M:%S',localtime($rp->{'loaded'}))
+		.", equipo $rp->{'id_dev'}".(@{$rp->{'mib2'} || []} ? "; con --mib2 ".join(',',@{$rp->{'mib2'}}) : '')."\n";
+	my $text = read_file($REPLAY_WALK);
+	$chk->((defined $text) && (sha256_hex($text) eq $rp->{'sha256'}), "copia del recorrido $REPLAY_WALK");
+	$chk->($blk, "$SNMPD_CONF: bloque cnm-testbed:replay");
+	$chk->(snmpd_running(), 'snmpd en marcha');
+	print "INFO  punto $_->[0] ($_->[1])\n" foreach (@{$rp->{'points'}});
+	print "INFO  sesion: $rp->{'run_dir'}\n";
+	return $ok ? 0 : 1;
+}
+
+sub replay_stop {
+	return fail("hay que ejecutarlo como root") if ($> != 0);
+	my $rp = json_read($FILE_REPLAY);
+	my $conf = read_file($SNMPD_CONF);
+	return fail("no se puede leer $SNMPD_CONF") if (! defined $conf);
+	if ((! $rp) && (! has_block($conf,'replay')) && (! -e $REPLAY_WALK)) { print "Sin replica cargada: nada que quitar\n"; return 0; }
+	$RUN = ($rp && $rp->{'run_dir'} && (-d $rp->{'run_dir'})) ? $rp->{'run_dir'} : ($DRY ? support_dir($TOOL,'runs').'/FECHA-replay' : new_run_dir($TOOL,'replay'));
+	snmpd_restart(undef,1) if (snmpd_set('replay', undef));
+	if (-e $REPLAY_WALK) { step("borra $REPLAY_WALK"); if (! $DRY) { unlink($REPLAY_WALK) or die "$REPLAY_WALK: $!\n"; } }
+	if (-e $FILE_REPLAY) { step("borra $FILE_REPLAY"); unlink($FILE_REPLAY) if (! $DRY); }
+	unlink("$RUN/KEEP") if (! $DRY);
+	step("Replica quitada. El equipo de $REPLAY_IP sigue en CNM: borrarlo, si ya no hace falta, es aparte");
+	return 0;
 }

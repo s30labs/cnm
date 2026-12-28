@@ -1,0 +1,48 @@
+#!/usr/bin/perl -w
+#-------------------------------------------------------------------------------------------
+# cnm-testbed-replay
+# Agente pass_persist de net-snmp que sirve un recorrido capturado (cnm-control snmp
+# capture) dentro de un subarbol. Lo configura cnm-testbed replay load, una linea por
+# subarbol; fuera de su subarbol responde NONE y snmpd sigue por el registro siguiente.
+# Lee el recorrido una vez, al arrancar (snmpd lo arranca en la primera peticion). No
+# escribe nada. Solo para equipos de pruebas.
+# Diseno: cnm-docs, PROY-CNM-Metricas-Nuevas-Plan §4.7.
+#
+# En snmpd.conf:  pass_persist -p 1 SUBARBOL /usr/bin/perl <ruta>/cnm-testbed-replay RECORRIDO SUBARBOL
+#-------------------------------------------------------------------------------------------
+use strict;
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use Testbed::Walk qw(parse_walk in_subtree next_in);
+
+my ($FILE,$SUB)=@ARGV;
+die "uso: cnm-testbed-replay RECORRIDO SUBARBOL\n" if ((! defined $SUB) || ($SUB !~ /^(\.\d+)+$/));
+my $W = { val=>{}, oids=>[] };
+my $fh;
+if (open($fh,'<',$FILE)) { local $/; $W = parse_walk(scalar(<$fh>)); close($fh); }
+# Sin el fichero, el subarbol queda vacio (NONE): mejor que responder lo del appliance
+
+$| = 1;
+sub reply {
+my $o=shift;
+	if (! defined $o) { print "NONE\n"; return; }
+	my ($t,$v)=@{$W->{val}{$o}};
+	print "$o\n$t\n$v\n";
+}
+
+while (my $cmd = <STDIN>) {
+	chomp $cmd;
+	if ($cmd eq 'PING') { print "PONG\n"; next; }
+	if ($cmd eq 'set') { my $o=<STDIN>; my $v=<STDIN>; print "not-writable\n"; next; }
+	if (($cmd eq 'get') || ($cmd eq 'getnext')) {
+		my $oid=<STDIN>;
+		last if (! defined $oid);
+		chomp $oid;
+		if ($cmd eq 'get') { reply((in_subtree($oid,$SUB) && $W->{val}{$oid}) ? $oid : undef); next; }
+		reply(next_in($W,$oid,$SUB));
+		next;
+	}
+	last if ($cmd eq '');
+	print "NONE\n";
+}
+exit 0;

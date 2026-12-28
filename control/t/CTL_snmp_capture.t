@@ -1,0 +1,172 @@
+#!/usr/bin/perl -w
+#------------------------------------------------------------------------------
+# Test of cnm-control snmp capture (CNMControl::SNMPCapture): the snmp.conf, the summary of a
+# walk and the capture with a fake walker (a script that checks how it is called: the
+# community in a snmp.conf of mode 600 and never in its arguments). No database, no SNMP.
+#
+#   cd /opt/cnm/control && perl t/CTL_snmp_capture.t
+#------------------------------------------------------------------------------
+use strict;
+use FindBin; use lib "$FindBin::Bin/../lib";
+use Test::More;
+use File::Temp qw(tempdir);
+use CNMControl::SNMPCapture;
+
+my $COM = 'Cm9test-'.$$;	# a test value, made in the test
+my $T = tempdir(CLEANUP=>1);
+
+# --- conf_text
+my ($c,$e) = CNMControl::SNMPCapture::conf_text({ version=>'2', community=>$COM });
+is($e, '', 'v2c: sin error');
+is($c, "defCommunity $COM\ndefVersion 2c\n", 'v2c: snmp.conf');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ version=>'1', community=>$COM });
+like($c, qr/^defVersion 1$/m, 'v1: defVersion 1');
+my $AP = 'Ap9test-'.$$; my $XP = 'Xp9test-'.$$;	# test values
+my %V3 = ( version=>'3', community=>'perfil-prueba', sec_name=>'usr9', sec_level=>'authPriv', auth_proto=>'SHA', auth_pass=>$AP, priv_proto=>'AES', priv_pass=>$XP );
+($c,$e) = CNMControl::SNMPCapture::conf_text(\%V3);
+is($e, '', 'v3 authPriv: sin error');
+is($c, "defVersion 3\ndefSecurityName usr9\ndefSecurityLevel authPriv\ndefAuthType SHA\ndefAuthPassphrase $AP\ndefPrivType AES\ndefPrivPassphrase $XP\n", 'v3 authPriv: snmp.conf');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ %V3, sec_level=>'authNoPriv' });
+unlike($c, qr/defPriv/, 'v3 authNoPriv: sin las de privacidad');
+like($c, qr/^defAuthPassphrase /m, 'v3 authNoPriv: con la de autenticacion');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ %V3, sec_level=>'noAuthNoPriv' });
+unlike($c, qr/defAuth|defPriv/, 'v3 noAuthNoPriv: solo el usuario');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ %V3, sec_name=>'' });
+like($e, qr/no tiene usuario/, 'v3 sin usuario: error');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ %V3, sec_level=>'AuthPriv' });
+like($c, qr/^defSecurityLevel authPriv$/m, 'v3 AuthPriv (como lo guarda la consola): vale, escrito authPriv');
+like($c, qr/^defPrivPassphrase /m, 'v3 AuthPriv: con las de privacidad');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ %V3, sec_level=>'AUTHNOPRIV' });
+unlike($c, qr/defPriv/, 'v3 AUTHNOPRIV: sin las de privacidad');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ %V3, sec_level=>'otro' });
+like($e, qr/nivel SNMPv3 no valido/, 'v3 con un nivel raro: error');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ %V3, auth_pass=>'a b' });
+like($e, qr/espacios o '#' en auth_pass/, 'v3 con una clave con espacio: error');
+is_deeply([ sort(CNMControl::SNMPCapture::secrets(\%V3)) ], [ sort($AP,$XP) ], 'secrets v3: las dos claves');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ version=>'0', community=>$COM });
+like($e, qr/no tiene SNMP/, 'version 0: error');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ version=>'2', community=>'' });
+like($e, qr/no tiene community/, 'sin community: error');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ version=>'2', community=>'a b' });
+like($e, qr/espacios/, 'community con espacio: error');
+($c,$e) = CNMControl::SNMPCapture::conf_text({ version=>'2', community=>'a#b' });
+like($e, qr/'#'/, "community con '#': error");
+
+# --- summary
+my $W = ".1.3.6.1.2.1.1.1.0 = Hex-STRING: 51 4E 41 50 20 4E 41 53 20 61 62 63 64 65 66 67 \n68 69 \n"
+		 .".1.3.6.1.2.1.1.3.0 = Timeticks: (12345) 0:02:03.45\n"
+		 .".1.3.6.1.4.1.55062.1.10.2.1.8.1 = INTEGER: 41\n"
+		 .".1.3.6.1.4.1.55062.1.10.2.1.8.1 = No more variables left in this MIB View (It is past the end of the MIB tree)\n";
+my $s = CNMControl::SNMPCapture::summary($W);
+is($s->{vars}, 3, 'summary: 3 variables (la continuacion de un Hex-STRING no cuenta)');
+is($s->{end}, 1, 'summary: termina en el final de la MIB');
+is($s->{first}, '.1.3.6.1.2.1.1.1.0', 'summary: el primer OID');
+is($s->{last}, '.1.3.6.1.4.1.55062.1.10.2.1.8.1', 'summary: el ultimo OID');
+$s = CNMControl::SNMPCapture::summary(".1.3 = No Such Object available on this agent at this OID\n");
+is($s->{vars}, 0, 'summary: No Such no es una variable');
+is($s->{end}, 0, 'summary: sin final de la MIB');
+
+# --- capture, with a fake walker
+# It prints the walk only if: SNMPCONFPATH has a snmp.conf of mode 600 with the community,
+# the community is not in its arguments, the arguments are the expected ones and MIBDIRS is
+# an empty directory. Otherwise it exits 9. With FAKE_RC it exits with that code and writes
+# the community to stderr (the error line must come out without it).
+my $FW = "$T/fakewalk";
+open(my $f,'>',$FW) or die; print $f <<'EOF'; close($f); chmod(0700,$FW);
+#!/usr/bin/perl
+use strict;
+my $com = $ENV{FAKE_COM};
+my $d = $ENV{SNMPCONFPATH} or exit 9;
+my @st = stat("$d/snmp.conf") or exit 9;
+exit 9 if (($st[2] & 07777) != 0600);
+open(my $f,'<',"$d/snmp.conf") or exit 9; my $t = do { local $/; <$f> }; close($f);
+exit 9 if ($t !~ /^defCommunity \Q$com\E$/m);
+exit 9 if (grep { index($_,$com) >= 0 } @ARGV);
+exit 9 if ("@ARGV" ne "-On -Oe -Ox -t 5 -r 1 192.0.2.7 .1");
+opendir(my $m, $ENV{MIBDIRS}) or exit 9; my @m = grep { ! /^\./ } readdir($m); exit 9 if (@m);
+exit 9 if ((! defined $ENV{MIBS}) || ($ENV{MIBS} ne ''));
+if ($ENV{FAKE_RC}) { print STDERR "Timeout: No Response from 192.0.2.7 ($com)\n"; exit $ENV{FAKE_RC}; }
+print $ENV{FAKE_OUT};
+exit 0;
+EOF
+$ENV{FAKE_COM}=$COM;
+my $dev = { ip=>'192.0.2.7', version=>'2', community=>$COM };
+
+$ENV{FAKE_OUT}=$W; delete $ENV{FAKE_RC};
+my $out = "$T/a.walk";
+my $r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>$out, walker=>$FW);
+is($r->{rc}, 0, 'capture: rc 0 (el falso comprueba como se le llama)');
+is($r->{file}, $out, 'capture: el fichero');
+ok(-f $out, 'capture: el fichero existe');
+is(((stat($out))[2] & 07777), 0600, 'capture: el fichero en modo 600');
+is($r->{summary}{vars}, 3, 'capture: 3 variables');
+open($f,'<',$out); my $got = do { local $/; <$f> }; close($f);
+is($got, $W, 'capture: el recorrido tal cual');
+require Digest::SHA;
+is($r->{sha256}, Digest::SHA::sha256_hex($W), 'capture: su sha256');
+
+eval { CNMControl::SNMPCapture::capture(dev=>$dev, out=>$out, walker=>$FW) };
+like($@, qr/ya existe/, 'capture: no sobrescribe un fichero');
+
+# The red of the fake: called with the community on the command line, it must refuse
+{
+	my $bad = "$T/badwalk";
+	open(my $b,'>',$bad); print $b "#!/bin/sh\nexec $FW -c \"\$FAKE_COM\" \"\$@\"\n"; close($b); chmod(0700,$bad);
+	my $rb = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/bad.walk", walker=>$bad);
+	is($rb->{rc}, 9, 'el falso se pone en rojo si la community va en los argumentos');
+	ok(! -e "$T/bad.walk", 'rc distinto de 0: no queda fichero');
+}
+
+$ENV{FAKE_RC}=1;
+$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/b.walk", walker=>$FW);
+is($r->{rc}, 1, 'capture: el rc de la orden');
+ok(! -e "$T/b.walk", 'capture: rc 1 no deja fichero');
+like($r->{err}, qr/^Timeout: No Response/, 'capture: la linea de error');
+unlike($r->{err}, qr/\Q$COM\E/, 'capture: la linea de error sin la community');
+like($r->{err}, qr/\*\*\*/, 'capture: la community sale como ***');
+delete $ENV{FAKE_RC};
+
+$ENV{FAKE_OUT}=".1.3 = No Such Object available on this agent at this OID\n";
+$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/c.walk", walker=>$FW);
+is($r->{rc}, 0, 'capture vacia: rc 0 de la orden');
+ok(! $r->{file}, 'capture vacia: sin fichero');
+ok(! -e "$T/c.walk", 'capture vacia: no deja fichero');
+
+eval { CNMControl::SNMPCapture::capture(dev=>{ %$dev, version=>'3' }, out=>"$T/d.walk", walker=>$FW) };
+like($@, qr/no tiene usuario/, 'capture v3 sin perfil: error');
+ok(! -e "$T/d.walk", 'capture v3 sin perfil: no crea el fichero');
+# v3 con el falso: comprueba el usuario en snmp.conf y que ninguna clave va en los argumentos
+{
+	my $F3 = "$T/fake3";
+	open(my $g,'>',$F3) or die; print $g <<'EOF3'; close($g); chmod(0700,$F3);
+#!/usr/bin/perl
+use strict;
+my $d = $ENV{SNMPCONFPATH} or exit 9;
+my @st = stat("$d/snmp.conf") or exit 9; exit 9 if (($st[2] & 07777) != 0600);
+open(my $f,'<',"$d/snmp.conf") or exit 9; my $t = do { local $/; <$f> }; close($f);
+exit 9 if ($t !~ /^defVersion 3$/m || $t !~ /^defAuthPassphrase \Q$ENV{FAKE_AP}\E$/m || $t !~ /^defPrivPassphrase \Q$ENV{FAKE_XP}\E$/m);
+exit 9 if (grep { (index($_,$ENV{FAKE_AP}) >= 0) || (index($_,$ENV{FAKE_XP}) >= 0) } @ARGV);
+if ($ENV{FAKE_RC}) { print STDERR "authorizationError ($ENV{FAKE_AP} $ENV{FAKE_XP})\n"; exit $ENV{FAKE_RC}; }
+print ".1.3.6.1.2.1.1.5.0 = Hex-STRING: 41 \n";
+exit 0;
+EOF3
+	$ENV{FAKE_AP}=$AP; $ENV{FAKE_XP}=$XP; delete $ENV{FAKE_RC};
+	my $r3 = CNMControl::SNMPCapture::capture(dev=>{ %V3, ip=>'192.0.2.7' }, out=>"$T/v3.walk", walker=>$F3);
+	is($r3->{rc}, 0, 'capture v3: rc 0 (el usuario y las claves en snmp.conf, ninguna en los argumentos)');
+	is($r3->{summary}{vars}, 1, 'capture v3: 1 variable');
+	$ENV{FAKE_RC}=1;
+	$r3 = CNMControl::SNMPCapture::capture(dev=>{ %V3, ip=>'192.0.2.7' }, out=>"$T/v3b.walk", walker=>$F3);
+	unlike($r3->{err}, qr/\Q$AP\E|\Q$XP\E/, 'capture v3: la linea de error sin las claves');
+	delete $ENV{FAKE_RC};
+}
+
+# --- the command line, without database
+my $CC = "$FindBin::Bin/../bin/cnm-control";
+sub run_cc { my $o = `perl -I$FindBin::Bin/../lib $CC @_ 2>&1`; return ($? >> 8, $o); }
+my ($rc,$o) = run_cc('snmp');
+is($rc, 2, 'cnm-control snmp: rc 2'); like($o, qr/^snmp: capture$/m, 'cnm-control snmp: el uso');
+($rc,$o) = run_cc('snmp','capture');
+is($rc, 2, 'cnm-control snmp capture sin --device: rc 2'); like($o, qr/falta --device/, 'sin --device: el mensaje');
+($rc,$o) = run_cc('snmp','capture','--device','x','--output',$out);
+is($rc, 2, 'con --output que ya existe: rc 2'); like($o, qr/ya existe: no se sobrescribe/, '--output que ya existe: el mensaje');
+done_testing();
