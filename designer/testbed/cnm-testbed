@@ -80,6 +80,8 @@ my $FILE_REPLAY = "$DIR/replay.json";
 my $REPLAY_WALK = "$DIR/replay.walk";
 my $REPLAY_AGENT= "$FindBin::Bin/cnm-testbed-replay";
 my $REPLAY_IP   = '127.0.0.1';
+my $REPLAY_WAIT = 30;	# s que espera load a que snmpd responda tras el reinicio (aqui arriba: declarada
+						# despues del despacho de la orden valia vacia; medido en cnm-11-8-test el 28-dic-2026)
 my @SNMPBULK    = ('/usr/local/bin/snmpbulkwalk', '/opt/snmp/bin/snmpbulkwalk', '/usr/bin/snmpbulkwalk');	# v2c y v3; para v1, $SNMPWALK
 # (en cnm-11-8-test, /usr/local/bin/snmpwalk es un enlace a /opt/snmp/bin y no hay /usr/local/bin/snmpbulkwalk; 28-dic-2026)
 #-------------------------------------------------------------------------------------------
@@ -1245,7 +1247,6 @@ my ($env,$dev,$oid)=@_;
 # Tras reiniciar snmpd: espera a que responda en $REPLAY_IP (hasta $REPLAY_WAIT s). Medido en
 # cnm-11-8-test (28-dic-2026): el primer recorrido justo despues del reinicio dio rc 1 y los
 # siguientes, bien.
-my $REPLAY_WAIT = 30;
 sub replay_wait_ready {
 my ($env,$dev)=@_;
 	my $t0 = time();

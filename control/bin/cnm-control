@@ -38,7 +38,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.51';
+my $VERSION     = '0.52';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -1029,6 +1029,10 @@ my ($what,@rest)=@_;
 		$err->("el perfil SNMPv3 del dispositivo ($d->{community}) no existe") if (ref($p) ne 'HASH');
 		$d->{$_} = $p->{$_} foreach (CNMControl::SNMPCapture::v3_fields());
 	}
+	# The scalars the SNMP definitions of CNM use (some agents leave them out of a walk)
+	my $oids = eval { $dbh->selectcol_arrayref("SELECT oid FROM cfg_monitor_snmp") };
+	$err->("al leer cfg_monitor_snmp: $@") if (! $oids);
+	my @scalars = CNMControl::SNMPCapture::scalars_of(@$oids);
 	$dbh->disconnect();
 	my $who = "$d->{name}.$d->{domain} ($d->{ip})";
 	my $out = $o{output};
@@ -1039,7 +1043,7 @@ my ($what,@rest)=@_;
 	}
 	local $SIG{INT} = local $SIG{TERM} = local $SIG{HUP} = sub { unlink($out); $err->("interrumpido") };
 	print "snmp capture: $who, SNMP v$d->{version}, en $out\n";
-	my $r = eval { CNMControl::SNMPCapture::capture(dev=>$d, out=>$out) };
+	my $r = eval { CNMControl::SNMPCapture::capture(dev=>$d, out=>$out, scalars=>\@scalars) };
 	$err->($@) if (! $r);
 	my $s = $r->{summary};
 	if (! $r->{file}) {
@@ -1052,6 +1056,12 @@ my ($what,@rest)=@_;
 	if ($r->{get_rc} == -1) { print "snmp capture: AVISO no hay snmpget: la identidad es solo la que trae el recorrido\n"; }
 	elsif (@{$r->{identity}}) { print "snmp capture: identidad que el recorrido no trae, anadida con un GET: ".join(' ', @{$r->{identity}})."\n"; }
 	elsif ($r->{get_rc} != 0) { print "snmp capture: AVISO el GET de la identidad dio rc $r->{get_rc}\n"; }
+	if ($r->{get_rc} != -1) {
+		my $sa = scalar(@{$r->{scalars}});
+		print "snmp capture: escalares de las definiciones que el recorrido no trae: $r->{scalar_asked} pedidos con GET, $sa anadidos"
+			.(($sa && ($sa <= 10)) ? ": ".join(' ', @{$r->{scalars}}) : '')
+			.($r->{scalar_fail} ? "; AVISO $r->{scalar_fail} lotes con rc distinto de 0" : '')."\n";
+	}
 	print "snmp capture: $out (modo 600) sha256 $r->{sha256}\n";
 	print "snmp capture: lleva datos del equipo; se copia solo al appliance de pruebas y se borra al terminar\n";
 	return 0;

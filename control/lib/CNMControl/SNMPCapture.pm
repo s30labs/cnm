@@ -16,7 +16,12 @@
 #	La identidad del equipo (sysDescr, sysObjectID, sysContact, sysName, sysLocation) se pide
 #	ademas con un GET y se anade si el recorrido no la trae: el NAS wwmqnapprd01 la da a un GET
 #	pero no al recorrer el arbol (medido en wwcnmprd03 el 28-dic-2026), y el motor la lee con
-#	GET (sysObjectID: de ahi saca el fabricante, Crawler/SNMP.pm:988-1020). Con SNMPv3, igual: el usuario y sus claves (las de su perfil de
+#	GET (sysObjectID: de ahi saca el fabricante, Crawler/SNMP.pm:988-1020).
+#	Con scalars (cnm-control los saca de cfg_monitor_snmp.oid: los OID numericos terminados en
+#	.0), tambien se piden con GET, en lotes, y se anaden los que el recorrido no trae: ese NAS da
+#	cpuTemperature.0 y systemTemperature.0 a un GET (55 y 42) pero ni GETBULK ni GETNEXT los dan:
+#	el recorrido de .1.3.6.1.4.1.55062.1.12 acaba en la tabla de ventiladores (.12.9), medido en
+#	wwcnmprd03 el 28-dic-2026; sin ellos el asistente no propone qnap_temperature. Con SNMPv3, igual: el usuario y sus claves (las de su perfil de
 #	profiles_snmpv3, como las usa el motor) van en ese snmp.conf. El recorrido lleva datos del
 #	cliente: se escribe en modo 600.
 # Set Tab=3
@@ -33,6 +38,7 @@ use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
 our @WALKERS_BULK = ('/usr/local/bin/snmpbulkwalk', '/opt/snmp/bin/snmpbulkwalk', '/usr/bin/snmpbulkwalk');
 our @WALKERS_V1 = ('/usr/local/bin/snmpwalk', '/opt/snmp/bin/snmpwalk', '/usr/bin/snmpwalk');
 our @GETTERS    = ('/usr/local/bin/snmpget', '/opt/snmp/bin/snmpget', '/usr/bin/snmpget');
+our $SCALAR_BATCH = 20;	# OID por snmpget (v2c y v3; con v1, uno: un OID que no existe falla el lote)
 our @IDENTITY   = ('.1.3.6.1.2.1.1.1.0', '.1.3.6.1.2.1.1.2.0', '.1.3.6.1.2.1.1.4.0', '.1.3.6.1.2.1.1.5.0', '.1.3.6.1.2.1.1.6.0');
 my %V3 = ( sec_name=>'defSecurityName', sec_level=>'defSecurityLevel', auth_proto=>'defAuthType',
 			  auth_pass=>'defAuthPassphrase', priv_proto=>'defPrivType', priv_pass=>'defPrivPassphrase' );
@@ -106,6 +112,23 @@ my $t=shift;
 		$s{last}=$o;
 	}
 	return \%s;
+}
+
+#----------------------------------------------------------------------------
+# scalars_of(@oids) -> los escalares numericos (terminados en .0) de una lista de campos oid
+#	de cfg_monitor_snmp (cada uno, varios OID separados por |), sin repetir y sin la identidad
+#----------------------------------------------------------------------------
+sub scalars_of {
+	my %id = map { $_=>1 } @IDENTITY;
+	my %s = ();
+	foreach my $f (@_) {
+		next if (! defined $f);
+		foreach my $t (split(/\|/, $f)) {
+			$t =~ s/^\s+|\s+$//g;
+			$s{$t}=1 if (($t =~ /^(\.\d+)+\.0$/) && (! $id{$t}));
+		}
+	}
+	return sort keys %s;
 }
 
 #----------------------------------------------------------------------------
@@ -225,6 +248,37 @@ my %o=@_;
 		}
 	}
 	else { $r{get_rc} = -1; }
+	# Los escalares de las definiciones de CNM que el recorrido no trae, con GET en lotes
+	$r{scalars} = []; $r{scalar_asked} = 0; $r{scalar_fail} = 0;
+	if ($g && (-x $g) && $o{scalars} && @{$o{scalars}}) {
+		my %have = map { /^(\.\d+(?:\.\d+)*) = / ? ($1=>1) : () } split(/\n/, $text);
+		my @want = grep { ! $have{$_} } @{$o{scalars}};
+		$r{scalar_asked} = scalar(@want);
+		my $n = ($d->{version} eq '1') ? 1 : $SCALAR_BATCH;
+		my $all = '';
+		while (my @b = splice(@want, 0, $n)) {
+			my $gp = fork();
+			die "fork: $!\n" if (! defined $gp);
+			if ($gp == 0) {
+				$ENV{SNMPCONFPATH}=$tmp; $ENV{MIBDIRS}="$tmp/mibs"; $ENV{MIBS}='';
+				open(STDOUT,'>',"$tmp/gets") or exit 126;
+				open(STDERR,'>',"$tmp/gets.err") or exit 126;
+				exec($g,'-On','-Oe','-Ox','-t',(defined $o{timeout} ? $o{timeout} : 5),'-r',(defined $o{retries} ? $o{retries} : 1),$d->{ip},@b) or exit 127;
+			}
+			waitpid($gp,0);
+			my $grc = $? >> 8;
+			if ($grc != 0) { $r{scalar_fail}++; next; }
+			if (open(my $gf,'<',"$tmp/gets")) { local $/; my $t = <$gf>; $all .= $t if (defined $t); close($gf); }
+		}
+		my ($merged,$added) = merge_identity($text,$all);
+		if (@$added) {
+			open(my $wf,'>',$out) or die "$out: $!\n"; print $wf $merged; close($wf) or die "$out: $!\n";
+			chmod(0600,$out);
+			$text = $merged;
+			$r{scalars} = $added;
+			$r{summary} = summary($text);
+		}
+	}
 	$r{file} = $out;
 	$r{sha256} = sha256_hex($text);
 	return \%r;

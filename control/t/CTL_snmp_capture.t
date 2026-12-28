@@ -102,8 +102,16 @@ my @st = stat("$d/snmp.conf") or exit 9; exit 9 if (($st[2] & 07777) != 0600);
 foreach my $s (grep { defined $_ && $_ ne '' } @ENV{qw(FAKE_COM FAKE_AP FAKE_XP)}) { exit 9 if (grep { index($_,$s) >= 0 } @ARGV); }
 my @a = @ARGV;
 exit 9 if (join(' ', @a[0..7]) ne "-On -Oe -Ox -t 5 -r 1 192.0.2.7");
-exit 9 if (join(' ', @a[8..12]) ne ".1.3.6.1.2.1.1.1.0 .1.3.6.1.2.1.1.2.0 .1.3.6.1.2.1.1.4.0 .1.3.6.1.2.1.1.5.0 .1.3.6.1.2.1.1.6.0");
-exit 9 if (@a != 13);
+my @q = @a[8..$#a];
+if (join(' ', @q) ne ".1.3.6.1.2.1.1.1.0 .1.3.6.1.2.1.1.2.0 .1.3.6.1.2.1.1.4.0 .1.3.6.1.2.1.1.5.0 .1.3.6.1.2.1.1.6.0") {
+	# A batch of scalars: logged, and answered from FAKE_SCALARS (oid=INTEGER value) or No Such
+	exit 9 if (! $ENV{FAKE_SCALARS});
+	open(my $l,'>>',"$ENV{FAKE_SCALARS}.log") or exit 9; print $l scalar(@q)."\n"; close($l);
+	exit $ENV{FAKE_SCALAR_RC} if ($ENV{FAKE_SCALAR_RC});
+	my %v = map { split(/=/,$_,2) } split(/\n/, do { local $/; open(my $m,'<',$ENV{FAKE_SCALARS}) or exit 9; <$m> });
+	foreach my $o (@q) { print defined($v{$o}) ? "$o = INTEGER: $v{$o}\n" : "$o = No Such Object available on this agent at this OID\n"; }
+	exit 0;
+}
 exit $ENV{FAKE_GET_RC} if ($ENV{FAKE_GET_RC});
 print ".1.3.6.1.2.1.1.1.0 = Hex-STRING: 4C 69 6E 75 78 20 54 53 2D 58 37 37 41 58 55 20 \n35 2E 32 \n";
 print ".1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.55062\n";
@@ -152,6 +160,42 @@ $ENV{FAKE_OUT}=$W;
 
 eval { CNMControl::SNMPCapture::capture(dev=>$dev, out=>$out, walker=>$FW) };
 like($@, qr/ya existe/, 'capture: no sobrescribe un fichero');
+
+# --- scalars_of
+is_deeply([ CNMControl::SNMPCapture::scalars_of('.1.3.6.1.4.1.55062.1.12.10.0|.1.3.6.1.4.1.55062.1.12.11.0', '.1.3.6.1.2.1.2.2.1.10', 'QTS-MIB::cpuTemperature.0', '.1.3.6.1.2.1.1.5.0', undef, '.1.3.6.1.4.1.55062.1.12.10.0') ],
+	['.1.3.6.1.4.1.55062.1.12.10.0','.1.3.6.1.4.1.55062.1.12.11.0'], 'scalars_of: los numericos terminados en .0, sin repetir, sin columnas, sin nombres y sin la identidad');
+
+# --- capture con escalares: como el NAS, que da cpuTemperature.0 y systemTemperature.0 a un GET y
+#     no al recorrerlo
+{
+	open(my $m,'>',"$T/scalars") or die; print $m ".1.3.6.1.4.1.55062.1.12.10.0=55\n.1.3.6.1.4.1.55062.1.12.11.0=42\n"; close($m);
+	$ENV{FAKE_SCALARS}="$T/scalars"; unlink("$T/scalars.log");
+	my @sc = map { ".1.3.6.1.4.1.99.$_.0" } (1..25);	# 25 que no existen: dos lotes de 20 y 5, con los dos
+	push @sc, '.1.3.6.1.4.1.55062.1.12.10.0', '.1.3.6.1.4.1.55062.1.12.11.0', '.1.3.6.1.4.1.55062.1.10.2.1.8.1';	# el ultimo ya esta en el recorrido
+	$ENV{FAKE_OUT}=$W;
+	my $rs = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/s.walk", walker=>$FW, scalars=>\@sc);
+	is($rs->{rc}, 0, 'capture con escalares: rc 0');
+	is($rs->{scalar_asked}, 27, 'capture con escalares: pide los 27 que el recorrido no trae (no el que ya esta)');
+	open(my $lg,'<',"$T/scalars.log"); my @lb = map { chomp; $_ } <$lg>; close($lg);
+	is_deeply([ sort { $a <=> $b } @lb ], [7,20], 'capture con escalares: en lotes de 20 (20 y 7)');
+	is_deeply($rs->{scalars}, ['.1.3.6.1.4.1.55062.1.12.10.0','.1.3.6.1.4.1.55062.1.12.11.0'], 'capture con escalares: anade los dos que existen (no los No Such)');
+	open(my $sf,'<',"$T/s.walk"); my $st = do { local $/; <$sf> }; close($sf);
+	like($st, qr/^\.1\.3\.6\.1\.4\.1\.55062\.1\.12\.10\.0 = INTEGER: 55$/m, 'capture con escalares: cpuTemperature.0 en el fichero');
+	unlike($st, qr/\.1\.3\.6\.1\.4\.1\.99\./, 'capture con escalares: los que no existen, no');
+	is(((stat("$T/s.walk"))[2] & 07777), 0600, 'capture con escalares: el fichero sigue en modo 600');
+	is($rs->{summary}{vars}, 6, 'capture con escalares: 3 del recorrido, 1 de identidad y 2 escalares');
+	# v1: de uno en uno
+	unlink("$T/scalars.log");
+	my $r1 = CNMControl::SNMPCapture::capture(dev=>{ %$dev, version=>'1' }, out=>"$T/s1.walk", walker=>$FW, scalars=>['.1.3.6.1.4.1.55062.1.12.10.0','.1.3.6.1.4.1.99.1.0']);
+	open($lg,'<',"$T/scalars.log"); @lb = map { chomp; $_ } <$lg>; close($lg);
+	is_deeply(\@lb, [1,1], 'capture v1 con escalares: un OID por snmpget');
+	# Un lote que falla: se cuenta, y lo demas sigue
+	$ENV{FAKE_SCALAR_RC}=1;
+	my $rf = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/s2.walk", walker=>$FW, scalars=>\@sc);
+	is($rf->{scalar_fail}, 2, 'capture: los lotes que fallan se cuentan');
+	ok($rf->{file} && ! @{$rf->{scalars}}, 'capture: un lote que falla no estropea la captura');
+	delete $ENV{FAKE_SCALAR_RC}; delete $ENV{FAKE_SCALARS};
+}
 
 # The red of the fake: called with the community on the command line, it must refuse
 {
