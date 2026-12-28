@@ -2,7 +2,7 @@
 #------------------------------------------------------------------------------
 use lib "/opt/crawler/bin";
 use strict;
-use Test::More tests => 10;
+use Test::More tests => 3;
 use Crawler::SNMP;
 
 #------------------------------------------------------------------------------
@@ -19,8 +19,10 @@ ok( $snmp->hex2ascii($txt) eq $txt, "hex2ascii($txt)");
 $txt='00: 0C: 29: DC: A5: C1 ';
 ok( $snmp->hex2ascii($txt) eq $txt, "hex2ascii($txt)");
 
+# Una MAC en hexadecimal separada por espacios se devuelve con dos puntos y en minusculas
+# (Crawler/SNMP.pm, hex2ascii)
 $txt='00 0C 29 DC A5 C1 ';
-ok( $snmp->hex2ascii($txt) eq $txt, "hex2ascii($txt)");
+ok( $snmp->hex2ascii($txt) eq '00:0c:29:dc:a5:c1', "hex2ascii($txt)");
 
 #ok( $snmp->hex2ascii('00 0C 29 DC A5 C1 ') eq '0:c:29:dc:a5:c1');
 #ok( $snmp->hex2ascii('iii') eq '0:c:29:dc:a5:c1');

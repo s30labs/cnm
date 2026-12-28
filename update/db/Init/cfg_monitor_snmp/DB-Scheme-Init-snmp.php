@@ -908,7 +908,7 @@
             'descr' => 'TRAFICO POR PUERTO FIBER-CHANNEL',
             'items' => 'Frames Tx (IID)|Frames Rx (IID)',
             'oid' => '.1.3.6.1.4.1.1588.2.1.1.1.6.2.1.13.IID|.1.3.6.1.4.1.1588.2.1.1.1.6.2.1.14.IID',
-            'get_iid' => 'fcPortIndex',
+            'get_iid' => 'SW-MIB::swFCPortIndex',
             'oidn' => 'swFCPortTxFrames.IID|swFCPortRxFrames.IID',
             'oid_info' => 'SW-MIB|swFCPortTxFrames|Counter32|This object counts the number of (Fibre Channel)frames that the port has transmitted.<br>SW-MIB|swFCPortRxFrames|Counter32|This object counts the number of (Fibre Channel) frames that the port has received.',
 
@@ -932,7 +932,7 @@
             'descr' => 'ESTADO DEL PUERTO FIBER-CHANNEL',
             'items' => 'UP (IID)|DOWN (IID)|UNK (IID)',
             'oid' => '.1.3.6.1.4.1.1588.2.1.1.1.6.2.1.5.IID|.1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4.IID',
-            'get_iid' => 'fcPortIndex',
+            'get_iid' => 'SW-MIB::swFCPortIndex',
             'oidn' => 'swFCPortAdmStatus|swFCPortOpStatus',
             'oid_info' => 'SW-MIB|swFCPortAdmStatus|INTEGER { unknown(0); online(1), offline(2), testing(3), faulty(4) }|The desired state of the port.<br>SW-MIB|swFCPortOpStatus|INTEGER { unknown(0), online(1), offline(2), testing(3), faulty(4) }|Identifies the operational status of the port. {online(1), offline(2), testing(3), faulty(4)} ',
 

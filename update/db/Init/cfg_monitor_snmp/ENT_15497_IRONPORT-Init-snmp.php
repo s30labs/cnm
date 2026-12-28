@@ -428,7 +428,7 @@
             'items' => 'driveHealthy(1)|driveRebuild(3)|driveFailure(2)|unk',
             'oid' => '.1.3.6.1.4.1.15497.1.1.1.18.1.2.IID',
             'get_iid' => 'raidID',
-            'oidn' => 'raidStatus.IID',
+            'oidn' => 'ASYNCOS-MAIL-MIB::raidStatus.IID',
             'oid_info' => '',
             'module' => 'mod_snmp_get',
             'mtype' => 'STD_SOLID',

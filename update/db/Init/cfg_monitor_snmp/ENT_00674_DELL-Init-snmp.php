@@ -8,7 +8,7 @@
             'items' => 'Full(8)|Loading(7)|Down(1)|Attempt(2)|Init(3)|2W(4)|ExchSt(5)|Exch(6)',
             'oid' => '.1.3.6.1.4.1.674.10892.1.600.12.1.5.IID',
             'get_iid' => 'powerSupplyLocationName',
-            'oidn' => 'powerSupplyStatus.IID',
+            'oidn' => 'MIB-Dell-10892::powerSupplyStatus.IID',
             'oid_info' => '',
             'module' => 'mod_snmp_get',
             'mtype' => 'STD_SOLID',
