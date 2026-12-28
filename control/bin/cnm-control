@@ -38,7 +38,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.50';
+my $VERSION     = '0.51';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -1049,6 +1049,9 @@ my ($what,@rest)=@_;
 	print "snmp capture: $s->{vars} variables ($s->{first} a $s->{last}) en $r->{secs} s con $r->{walker}"
 		.($s->{end} ? '' : '; AVISO: no termina en el final de la MIB')."\n";
 	print "snmp capture: AVISO $r->{err}\n" if ($r->{err} ne '');
+	if ($r->{get_rc} == -1) { print "snmp capture: AVISO no hay snmpget: la identidad es solo la que trae el recorrido\n"; }
+	elsif (@{$r->{identity}}) { print "snmp capture: identidad que el recorrido no trae, anadida con un GET: ".join(' ', @{$r->{identity}})."\n"; }
+	elsif ($r->{get_rc} != 0) { print "snmp capture: AVISO el GET de la identidad dio rc $r->{get_rc}\n"; }
 	print "snmp capture: $out (modo 600) sha256 $r->{sha256}\n";
 	print "snmp capture: lleva datos del equipo; se copia solo al appliance de pruebas y se borra al terminar\n";
 	return 0;

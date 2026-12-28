@@ -12,7 +12,11 @@
 #
 #	La community no va en la linea de ordenes (se veria en ps) ni en la salida: va en un
 #	snmp.conf (modo 600) de un directorio temporal (700) que se borra al terminar
-#	(SNMPCONFPATH). Con SNMPv3, igual: el usuario y sus claves (las de su perfil de
+#	(SNMPCONFPATH).
+#	La identidad del equipo (sysDescr, sysObjectID, sysContact, sysName, sysLocation) se pide
+#	ademas con un GET y se anade si el recorrido no la trae: el NAS wwmqnapprd01 la da a un GET
+#	pero no al recorrer el arbol (medido en wwcnmprd03 el 28-dic-2026), y el motor la lee con
+#	GET (sysObjectID: de ahi saca el fabricante, Crawler/SNMP.pm:988-1020). Con SNMPv3, igual: el usuario y sus claves (las de su perfil de
 #	profiles_snmpv3, como las usa el motor) van en ese snmp.conf. El recorrido lleva datos del
 #	cliente: se escribe en modo 600.
 # Set Tab=3
@@ -28,6 +32,8 @@ use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
 # en cnm-11-8-test el 28-dic-2026; alli no hay /usr/local/bin/snmpbulkwalk)
 our @WALKERS_BULK = ('/usr/local/bin/snmpbulkwalk', '/opt/snmp/bin/snmpbulkwalk', '/usr/bin/snmpbulkwalk');
 our @WALKERS_V1 = ('/usr/local/bin/snmpwalk', '/opt/snmp/bin/snmpwalk', '/usr/bin/snmpwalk');
+our @GETTERS    = ('/usr/local/bin/snmpget', '/opt/snmp/bin/snmpget', '/usr/bin/snmpget');
+our @IDENTITY   = ('.1.3.6.1.2.1.1.1.0', '.1.3.6.1.2.1.1.2.0', '.1.3.6.1.2.1.1.4.0', '.1.3.6.1.2.1.1.5.0', '.1.3.6.1.2.1.1.6.0');
 my %V3 = ( sec_name=>'defSecurityName', sec_level=>'defSecurityLevel', auth_proto=>'defAuthType',
 			  auth_pass=>'defAuthPassphrase', priv_proto=>'defPrivType', priv_pass=>'defPrivPassphrase' );
 our @V3_FIELDS = qw(sec_name sec_level auth_proto auth_pass priv_proto priv_pass);
@@ -103,6 +109,39 @@ my $t=shift;
 }
 
 #----------------------------------------------------------------------------
+# getter($walker) -> snmpget junto a la orden que recorre, o el primero que existe
+#----------------------------------------------------------------------------
+sub getter {
+my $w=shift;
+	(my $g = $w) =~ s{/[^/]+$}{/snmpget};
+	return $g if (-x $g);
+	foreach my $x (@GETTERS) { return $x if (-x $x); }
+	return undef;
+}
+
+#----------------------------------------------------------------------------
+# merge_identity($walk,$get) -> (texto, [OID anadidos]): anade al recorrido las variables del
+#	GET que no trae (las que no son "No Such"), al principio, con sus lineas de continuacion
+#----------------------------------------------------------------------------
+sub merge_identity {
+my ($walk,$get)=@_;
+	my %have = map { /^(\.\d+(?:\.\d+)*) = / ? ($1=>1) : () } split(/\n/, $walk);
+	my $add = '';
+	my @oids = ();
+	my $keep = 0;
+	foreach my $l (split(/\n/, (defined $get) ? $get : '')) {
+		if ($l =~ /^(\.\d+(?:\.\d+)*) = (.*)$/) {
+			my ($o,$r)=($1,$2);
+			$keep = (! $have{$o}) && ($r !~ /^No Such (Object|Instance)/) && ($r !~ /^No more variables/);
+			if ($keep) { $add .= "$l\n"; push @oids, $o; }
+			next;
+		}
+		$add .= "$l\n" if ($keep);	# continuacion de un Hex-STRING
+	}
+	return ($add.$walk, \@oids);
+}
+
+#----------------------------------------------------------------------------
 # walker($version) -> la orden que recorre (la primera que existe), o undef
 #----------------------------------------------------------------------------
 sub walker {
@@ -160,6 +199,32 @@ my %o=@_;
 	if (open(my $of,'<',$out)) { local $/; $text = <$of>; $text = '' if (! defined $text); close($of); }
 	$r{summary} = summary($text);
 	if (($rc != 0) || (! $r{summary}{vars})) { unlink($out); return \%r; }
+	# La identidad, con un GET (el recorrido puede no traerla)
+	$r{identity} = [];
+	my $g = $o{getter} || getter($w);
+	if ($g && (-x $g)) {
+		my $gp = fork();
+		die "fork: $!\n" if (! defined $gp);
+		if ($gp == 0) {
+			$ENV{SNMPCONFPATH}=$tmp; $ENV{MIBDIRS}="$tmp/mibs"; $ENV{MIBS}='';
+			open(STDOUT,'>',"$tmp/get") or exit 126;
+			open(STDERR,'>',"$tmp/get.err") or exit 126;
+			exec($g,'-On','-Oe','-Ox','-t',(defined $o{timeout} ? $o{timeout} : 5),'-r',(defined $o{retries} ? $o{retries} : 1),$d->{ip},@IDENTITY) or exit 127;
+		}
+		waitpid($gp,0);
+		$r{get_rc} = $? >> 8;
+		my $gt = '';
+		if (open(my $gf,'<',"$tmp/get")) { local $/; $gt = <$gf>; $gt = '' if (! defined $gt); close($gf); }
+		my ($merged,$added) = merge_identity($text,$gt);
+		if (@$added) {
+			open(my $wf,'>',$out) or die "$out: $!\n"; print $wf $merged; close($wf) or die "$out: $!\n";
+			chmod(0600,$out);
+			$text = $merged;
+			$r{identity} = $added;
+			$r{summary} = summary($text);
+		}
+	}
+	else { $r{get_rc} = -1; }
 	$r{file} = $out;
 	$r{sha256} = sha256_hex($text);
 	return \%r;

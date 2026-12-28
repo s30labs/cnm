@@ -89,7 +89,36 @@ if ($ENV{FAKE_RC}) { print STDERR "Timeout: No Response from 192.0.2.7 ($com)\n"
 print $ENV{FAKE_OUT};
 exit 0;
 EOF
+# A fake snmpget, next to the fake walkers (capture uses the snmpget of the walker's directory):
+# it checks the snmp.conf (mode 600) and that no secret is in its arguments, and answers the
+# identity as the NAS wwmqnapprd01 does: sysDescr (Hex-STRING of two lines) and sysObjectID,
+# and No Such Object for the rest. FAKE_GET_RC: it exits with that code and prints nothing.
+@CNMControl::SNMPCapture::GETTERS = ();	# never a real snmpget
+open($f,'>',"$T/snmpget") or die; print $f <<'EOF'; close($f); chmod(0700,"$T/snmpget");
+#!/usr/bin/perl
+use strict;
+my $d = $ENV{SNMPCONFPATH} or exit 9;
+my @st = stat("$d/snmp.conf") or exit 9; exit 9 if (($st[2] & 07777) != 0600);
+foreach my $s (grep { defined $_ && $_ ne '' } @ENV{qw(FAKE_COM FAKE_AP FAKE_XP)}) { exit 9 if (grep { index($_,$s) >= 0 } @ARGV); }
+my @a = @ARGV;
+exit 9 if (join(' ', @a[0..7]) ne "-On -Oe -Ox -t 5 -r 1 192.0.2.7");
+exit 9 if (join(' ', @a[8..12]) ne ".1.3.6.1.2.1.1.1.0 .1.3.6.1.2.1.1.2.0 .1.3.6.1.2.1.1.4.0 .1.3.6.1.2.1.1.5.0 .1.3.6.1.2.1.1.6.0");
+exit 9 if (@a != 13);
+exit $ENV{FAKE_GET_RC} if ($ENV{FAKE_GET_RC});
+print ".1.3.6.1.2.1.1.1.0 = Hex-STRING: 4C 69 6E 75 78 20 54 53 2D 58 37 37 41 58 55 20 \n35 2E 32 \n";
+print ".1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.55062\n";
+print ".1.3.6.1.2.1.1.4.0 = No Such Object available on this agent at this OID\n";
+exit 0;
+EOF
 $ENV{FAKE_COM}=$COM;
+
+# --- merge_identity
+my ($mt,$ma) = CNMControl::SNMPCapture::merge_identity($W, ".1.3.6.1.2.1.1.1.0 = Hex-STRING: 41 \n.1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.9\n.1.3.6.1.2.1.1.5.0 = Hex-STRING: 41 42 \n43 \n.1.3.6.1.2.1.1.6.0 = No Such Instance currently exists at this OID\n");
+is_deeply($ma, ['.1.3.6.1.2.1.1.2.0','.1.3.6.1.2.1.1.5.0'], 'merge_identity: anade lo que el recorrido no trae (no sysDescr, que si trae; no la No Such)');
+is($mt, ".1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.9\n.1.3.6.1.2.1.1.5.0 = Hex-STRING: 41 42 \n43 \n".$W, 'merge_identity: al principio, con la continuacion del Hex-STRING');
+($mt,$ma) = CNMControl::SNMPCapture::merge_identity($W, '');
+is_deeply($ma, [], 'merge_identity: sin GET, nada');
+is($mt, $W, 'merge_identity: sin GET, el recorrido tal cual');
 my $dev = { ip=>'192.0.2.7', version=>'2', community=>$COM };
 
 $ENV{FAKE_OUT}=$W; delete $ENV{FAKE_RC};
@@ -99,11 +128,27 @@ is($r->{rc}, 0, 'capture: rc 0 (el falso comprueba como se le llama)');
 is($r->{file}, $out, 'capture: el fichero');
 ok(-f $out, 'capture: el fichero existe');
 is(((stat($out))[2] & 07777), 0600, 'capture: el fichero en modo 600');
-is($r->{summary}{vars}, 3, 'capture: 3 variables');
+is($r->{get_rc}, 0, 'capture: el GET de la identidad, rc 0 (el falso comprueba como se le llama)');
 open($f,'<',$out); my $got = do { local $/; <$f> }; close($f);
-is($got, $W, 'capture: el recorrido tal cual');
+is($got, ".1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.55062\n".$W, 'capture: el recorrido con el sysObjectID del GET delante (sysDescr ya estaba)');
+is_deeply($r->{identity}, ['.1.3.6.1.2.1.1.2.0'], 'capture: la identidad anadida');
+is($r->{summary}{vars}, 4, 'capture: 4 variables con la anadida');
+is(((stat($out))[2] & 07777), 0600, 'capture: despues de anadirla, sigue en modo 600');
 require Digest::SHA;
-is($r->{sha256}, Digest::SHA::sha256_hex($W), 'capture: su sha256');
+is($r->{sha256}, Digest::SHA::sha256_hex($got), 'capture: su sha256 (el del fichero final)');
+# Un recorrido que ya trae toda la identidad del GET: no se toca
+$ENV{FAKE_OUT}=".1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.1\n".$W;
+$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/a2.walk", walker=>$FW);
+is_deeply($r->{identity}, [], 'capture: si el recorrido trae la identidad, no se anade nada');
+open($f,'<',"$T/a2.walk"); $got = do { local $/; <$f> }; close($f);
+is($got, $ENV{FAKE_OUT}, 'capture: y el recorrido queda tal cual');
+# El GET falla: el recorrido se queda como vino, y se dice
+$ENV{FAKE_OUT}=$W; $ENV{FAKE_GET_RC}=1;
+$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/a3.walk", walker=>$FW);
+is($r->{get_rc}, 1, 'capture: el rc del GET que falla');
+ok($r->{file} && ! @{$r->{identity}}, 'capture: el GET que falla no estropea la captura');
+delete $ENV{FAKE_GET_RC};
+$ENV{FAKE_OUT}=$W;
 
 eval { CNMControl::SNMPCapture::capture(dev=>$dev, out=>$out, walker=>$FW) };
 like($@, qr/ya existe/, 'capture: no sobrescribe un fichero');
@@ -153,7 +198,8 @@ EOF3
 	$ENV{FAKE_AP}=$AP; $ENV{FAKE_XP}=$XP; delete $ENV{FAKE_RC};
 	my $r3 = CNMControl::SNMPCapture::capture(dev=>{ %V3, ip=>'192.0.2.7' }, out=>"$T/v3.walk", walker=>$F3);
 	is($r3->{rc}, 0, 'capture v3: rc 0 (el usuario y las claves en snmp.conf, ninguna en los argumentos)');
-	is($r3->{summary}{vars}, 1, 'capture v3: 1 variable');
+	is($r3->{summary}{vars}, 3, 'capture v3: 1 variable del recorrido y 2 de identidad del GET');
+is($r3->{get_rc}, 0, 'capture v3: el GET, sin claves en los argumentos (rc 0 del falso)');
 	$ENV{FAKE_RC}=1;
 	$r3 = CNMControl::SNMPCapture::capture(dev=>{ %V3, ip=>'192.0.2.7' }, out=>"$T/v3b.walk", walker=>$F3);
 	unlike($r3->{err}, qr/\Q$AP\E|\Q$XP\E/, 'capture v3: la linea de error sin las claves');
