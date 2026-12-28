@@ -94,6 +94,8 @@ EOF
 # identity as the NAS wwmqnapprd01 does: sysDescr (Hex-STRING of two lines) and sysObjectID,
 # and No Such Object for the rest. FAKE_GET_RC: it exits with that code and prints nothing.
 @CNMControl::SNMPCapture::GETTERS = ();	# never a real snmpget
+@CNMControl::SNMPCapture::WALKERS_V1 = ();	# never a real snmpwalk either (the GETNEXT of the fallback)
+@CNMControl::SNMPCapture::WALKERS_BULK = ();
 open($f,'>',"$T/snmpget") or die; print $f <<'EOF'; close($f); chmod(0700,"$T/snmpget");
 #!/usr/bin/perl
 use strict;
@@ -131,7 +133,7 @@ my $dev = { ip=>'192.0.2.7', version=>'2', community=>$COM };
 
 $ENV{FAKE_OUT}=$W; delete $ENV{FAKE_RC};
 my $out = "$T/a.walk";
-my $r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>$out, walker=>$FW);
+my $r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>$out, walker=>$FW, getnext_walker=>$FW);
 is($r->{rc}, 0, 'capture: rc 0 (el falso comprueba como se le llama)');
 is($r->{file}, $out, 'capture: el fichero');
 ok(-f $out, 'capture: el fichero existe');
@@ -146,20 +148,55 @@ require Digest::SHA;
 is($r->{sha256}, Digest::SHA::sha256_hex($got), 'capture: su sha256 (el del fichero final)');
 # Un recorrido que ya trae toda la identidad del GET: no se toca
 $ENV{FAKE_OUT}=".1.3.6.1.2.1.1.2.0 = OID: .1.3.6.1.4.1.1\n".$W;
-$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/a2.walk", walker=>$FW);
+$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/a2.walk", walker=>$FW, getnext_walker=>$FW);
 is_deeply($r->{identity}, [], 'capture: si el recorrido trae la identidad, no se anade nada');
 open($f,'<',"$T/a2.walk"); $got = do { local $/; <$f> }; close($f);
 is($got, $ENV{FAKE_OUT}, 'capture: y el recorrido queda tal cual');
 # El GET falla: el recorrido se queda como vino, y se dice
 $ENV{FAKE_OUT}=$W; $ENV{FAKE_GET_RC}=1;
-$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/a3.walk", walker=>$FW);
+$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/a3.walk", walker=>$FW, getnext_walker=>$FW);
 is($r->{get_rc}, 1, 'capture: el rc del GET que falla');
 ok($r->{file} && ! @{$r->{identity}}, 'capture: el GET que falla no estropea la captura');
 delete $ENV{FAKE_GET_RC};
 $ENV{FAKE_OUT}=$W;
 
-eval { CNMControl::SNMPCapture::capture(dev=>$dev, out=>$out, walker=>$FW) };
+eval { CNMControl::SNMPCapture::capture(dev=>$dev, out=>$out, walker=>$FW, getnext_walker=>$FW) };
 like($@, qr/ya existe/, 'capture: no sobrescribe un fichero');
+
+# --- GETBULK y GETNEXT: un "snmpbulkwalk" falso que falla o no trae nada, y un "snmpwalk" falso
+#     (GETNEXT) que da el recorrido; los dos comprueban como se les llama (el de FW)
+{
+	open(my $b,'>',"$T/bulkmal") or die; print $b "#!/bin/sh\necho \"\$1\$2\" >> $T/bulkmal.log\n[ -n \"\$BULK_EMPTY\" ] && { echo '.1.3 = No Such Object available on this agent at this OID'; exit 0; }\necho 'snmpbulkwalk: Timeout' >&2; exit 1\n"; close($b); chmod(0700,"$T/bulkmal");
+	open(my $n,'>',"$T/nextbien") or die; print $n "#!/bin/sh\necho x >> $T/nextbien.log\nexec $FW \"\$\@\"\n"; close($n); chmod(0700,"$T/nextbien");
+	$ENV{FAKE_OUT}=$W; unlink("$T/bulkmal.log","$T/nextbien.log");
+	my $rb = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/fb.walk", walker=>"$T/bulkmal", getnext_walker=>"$T/nextbien");
+	is($rb->{fallback}, 1, 'GETBULK que falla: otra vez con GETNEXT');
+	is($rb->{bulk_rc}, 1, 'GETBULK que falla: su rc');
+	like($rb->{bulk_err}, qr/Timeout/, 'GETBULK que falla: su error');
+	is($rb->{rc}, 0, 'GETNEXT: rc 0');
+	is($rb->{walker}, "$T/nextbien", 'GETNEXT: la orden que recorrio');
+	is($rb->{summary}{vars}, 4, 'GETNEXT: el recorrido (3) y la identidad del GET (1)');
+	ok(-f "$T/fb.walk" && ((stat("$T/fb.walk"))[2] & 07777) == 0600, 'GETNEXT: el fichero, en modo 600');
+	open(my $fx,'<',"$T/fb.walk"); my $fbt = do { local $/; <$fx> }; close($fx);
+	unlike($fbt, qr/No Such|Timeout/, 'GETNEXT: el fichero solo con su recorrido (lo del GETBULK, fuera)');
+	$ENV{BULK_EMPTY}=1;
+	$rb = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/fb2.walk", walker=>"$T/bulkmal", getnext_walker=>"$T/nextbien");
+	ok($rb->{fallback} && ($rb->{bulk_vars} == 0) && ($rb->{bulk_rc} == 0), 'GETBULK sin ninguna variable (rc 0): otra vez con GETNEXT');
+	delete $ENV{BULK_EMPTY};
+	unlink("$T/bulkmal.log","$T/nextbien.log");
+	$rb = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/fb3.walk", walker=>"$T/bulkmal", getnext_walker=>"$T/nextbien", getnext=>1);
+	ok(! -e "$T/bulkmal.log", '--getnext: no se intenta GETBULK');
+	ok(-e "$T/nextbien.log" && ! $rb->{fallback} && ($rb->{rc} == 0), '--getnext: GETNEXT desde el principio, sin vuelta');
+	$rb = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/fb4.walk", walker=>$FW, getnext_walker=>"$T/nextbien");
+	ok(! $rb->{fallback} && ($rb->{walker} eq $FW), 'GETBULK que va bien: sin vuelta a GETNEXT');
+	unlink("$T/nextbien.log");
+	$rb = CNMControl::SNMPCapture::capture(dev=>{ %$dev, version=>'1' }, out=>"$T/fb5.walk", walker=>"$T/bulkmal", getnext_walker=>"$T/nextbien");
+	ok(-e "$T/nextbien.log" && ! $rb->{fallback}, 'v1: GETNEXT siempre');
+	# Los dos fallan: rc del segundo y sin fichero
+	open(my $n2,'>',"$T/nextmal") or die; print $n2 "#!/bin/sh\necho 'snmpwalk: Timeout' >&2; exit 1\n"; close($n2); chmod(0700,"$T/nextmal");
+	$rb = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/fb6.walk", walker=>"$T/bulkmal", getnext_walker=>"$T/nextmal");
+	ok($rb->{fallback} && ($rb->{rc} == 1) && ! $rb->{file} && ! -e "$T/fb6.walk", 'GETBULK y GETNEXT fallan: rc 1 y sin fichero');
+}
 
 # --- scalars_of
 is_deeply([ CNMControl::SNMPCapture::scalars_of('.1.3.6.1.4.1.55062.1.12.10.0|.1.3.6.1.4.1.55062.1.12.11.0', '.1.3.6.1.2.1.2.2.1.10', 'QTS-MIB::cpuTemperature.0', '.1.3.6.1.2.1.1.5.0', undef, '.1.3.6.1.4.1.55062.1.12.10.0') ],
@@ -173,7 +210,7 @@ is_deeply([ CNMControl::SNMPCapture::scalars_of('.1.3.6.1.4.1.55062.1.12.10.0|.1
 	my @sc = map { ".1.3.6.1.4.1.99.$_.0" } (1..25);	# 25 que no existen: dos lotes de 20 y 5, con los dos
 	push @sc, '.1.3.6.1.4.1.55062.1.12.10.0', '.1.3.6.1.4.1.55062.1.12.11.0', '.1.3.6.1.4.1.55062.1.10.2.1.8.1';	# el ultimo ya esta en el recorrido
 	$ENV{FAKE_OUT}=$W;
-	my $rs = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/s.walk", walker=>$FW, scalars=>\@sc);
+	my $rs = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/s.walk", walker=>$FW, getnext_walker=>$FW, scalars=>\@sc);
 	is($rs->{rc}, 0, 'capture con escalares: rc 0');
 	is($rs->{scalar_asked}, 27, 'capture con escalares: pide los 27 que el recorrido no trae (no el que ya esta)');
 	open(my $lg,'<',"$T/scalars.log"); my @lb = map { chomp; $_ } <$lg>; close($lg);
@@ -186,12 +223,12 @@ is_deeply([ CNMControl::SNMPCapture::scalars_of('.1.3.6.1.4.1.55062.1.12.10.0|.1
 	is($rs->{summary}{vars}, 6, 'capture con escalares: 3 del recorrido, 1 de identidad y 2 escalares');
 	# v1: de uno en uno
 	unlink("$T/scalars.log");
-	my $r1 = CNMControl::SNMPCapture::capture(dev=>{ %$dev, version=>'1' }, out=>"$T/s1.walk", walker=>$FW, scalars=>['.1.3.6.1.4.1.55062.1.12.10.0','.1.3.6.1.4.1.99.1.0']);
+	my $r1 = CNMControl::SNMPCapture::capture(dev=>{ %$dev, version=>'1' }, out=>"$T/s1.walk", walker=>$FW, getnext_walker=>$FW, scalars=>['.1.3.6.1.4.1.55062.1.12.10.0','.1.3.6.1.4.1.99.1.0']);
 	open($lg,'<',"$T/scalars.log"); @lb = map { chomp; $_ } <$lg>; close($lg);
 	is_deeply(\@lb, [1,1], 'capture v1 con escalares: un OID por snmpget');
 	# Un lote que falla: se cuenta, y lo demas sigue
 	$ENV{FAKE_SCALAR_RC}=1;
-	my $rf = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/s2.walk", walker=>$FW, scalars=>\@sc);
+	my $rf = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/s2.walk", walker=>$FW, getnext_walker=>$FW, scalars=>\@sc);
 	is($rf->{scalar_fail}, 2, 'capture: los lotes que fallan se cuentan');
 	ok($rf->{file} && ! @{$rf->{scalars}}, 'capture: un lote que falla no estropea la captura');
 	delete $ENV{FAKE_SCALAR_RC}; delete $ENV{FAKE_SCALARS};
@@ -201,13 +238,13 @@ is_deeply([ CNMControl::SNMPCapture::scalars_of('.1.3.6.1.4.1.55062.1.12.10.0|.1
 {
 	my $bad = "$T/badwalk";
 	open(my $b,'>',$bad); print $b "#!/bin/sh\nexec $FW -c \"\$FAKE_COM\" \"\$@\"\n"; close($b); chmod(0700,$bad);
-	my $rb = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/bad.walk", walker=>$bad);
+	my $rb = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/bad.walk", walker=>$bad, getnext_walker=>$bad);
 	is($rb->{rc}, 9, 'el falso se pone en rojo si la community va en los argumentos');
 	ok(! -e "$T/bad.walk", 'rc distinto de 0: no queda fichero');
 }
 
 $ENV{FAKE_RC}=1;
-$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/b.walk", walker=>$FW);
+$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/b.walk", walker=>$FW, getnext_walker=>$FW);
 is($r->{rc}, 1, 'capture: el rc de la orden');
 ok(! -e "$T/b.walk", 'capture: rc 1 no deja fichero');
 like($r->{err}, qr/^Timeout: No Response/, 'capture: la linea de error');
@@ -216,12 +253,12 @@ like($r->{err}, qr/\*\*\*/, 'capture: la community sale como ***');
 delete $ENV{FAKE_RC};
 
 $ENV{FAKE_OUT}=".1.3 = No Such Object available on this agent at this OID\n";
-$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/c.walk", walker=>$FW);
+$r = CNMControl::SNMPCapture::capture(dev=>$dev, out=>"$T/c.walk", walker=>$FW, getnext_walker=>$FW);
 is($r->{rc}, 0, 'capture vacia: rc 0 de la orden');
 ok(! $r->{file}, 'capture vacia: sin fichero');
 ok(! -e "$T/c.walk", 'capture vacia: no deja fichero');
 
-eval { CNMControl::SNMPCapture::capture(dev=>{ %$dev, version=>'3' }, out=>"$T/d.walk", walker=>$FW) };
+eval { CNMControl::SNMPCapture::capture(dev=>{ %$dev, version=>'3' }, out=>"$T/d.walk", walker=>$FW, getnext_walker=>$FW) };
 like($@, qr/no tiene usuario/, 'capture v3 sin perfil: error');
 ok(! -e "$T/d.walk", 'capture v3 sin perfil: no crea el fichero');
 # v3 con el falso: comprueba el usuario en snmp.conf y que ninguna clave va en los argumentos
@@ -240,12 +277,12 @@ print ".1.3.6.1.2.1.1.5.0 = Hex-STRING: 41 \n";
 exit 0;
 EOF3
 	$ENV{FAKE_AP}=$AP; $ENV{FAKE_XP}=$XP; delete $ENV{FAKE_RC};
-	my $r3 = CNMControl::SNMPCapture::capture(dev=>{ %V3, ip=>'192.0.2.7' }, out=>"$T/v3.walk", walker=>$F3);
+	my $r3 = CNMControl::SNMPCapture::capture(dev=>{ %V3, ip=>'192.0.2.7' }, out=>"$T/v3.walk", walker=>$F3, getnext_walker=>$F3);
 	is($r3->{rc}, 0, 'capture v3: rc 0 (el usuario y las claves en snmp.conf, ninguna en los argumentos)');
 	is($r3->{summary}{vars}, 3, 'capture v3: 1 variable del recorrido y 2 de identidad del GET');
 is($r3->{get_rc}, 0, 'capture v3: el GET, sin claves en los argumentos (rc 0 del falso)');
 	$ENV{FAKE_RC}=1;
-	$r3 = CNMControl::SNMPCapture::capture(dev=>{ %V3, ip=>'192.0.2.7' }, out=>"$T/v3b.walk", walker=>$F3);
+	$r3 = CNMControl::SNMPCapture::capture(dev=>{ %V3, ip=>'192.0.2.7' }, out=>"$T/v3b.walk", walker=>$F3, getnext_walker=>$F3);
 	unlike($r3->{err}, qr/\Q$AP\E|\Q$XP\E/, 'capture v3: la linea de error sin las claves');
 	delete $ENV{FAKE_RC};
 }
@@ -257,6 +294,8 @@ my ($rc,$o) = run_cc('snmp');
 is($rc, 2, 'cnm-control snmp: rc 2'); like($o, qr/^snmp: capture$/m, 'cnm-control snmp: el uso');
 ($rc,$o) = run_cc('snmp','capture');
 is($rc, 2, 'cnm-control snmp capture sin --device: rc 2'); like($o, qr/falta --device/, 'sin --device: el mensaje');
+($rc,$o) = run_cc('list','--getnext');
+is($rc, 2, '--getnext fuera de snmp capture: rc 2'); like($o, qr/--getnext solo vale con snmp capture/, '--getnext fuera de snmp capture: el mensaje');
 ($rc,$o) = run_cc('snmp','capture','--device','x','--output',$out);
 is($rc, 2, 'con --output que ya existe: rc 2'); like($o, qr/ya existe: no se sobrescribe/, '--output que ya existe: el mensaje');
 done_testing();

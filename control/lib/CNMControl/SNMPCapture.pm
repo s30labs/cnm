@@ -13,6 +13,11 @@
 #	La community no va en la linea de ordenes (se veria en ps) ni en la salida: va en un
 #	snmp.conf (modo 600) de un directorio temporal (700) que se borra al terminar
 #	(SNMPCONFPATH).
+#	GETBULK por defecto (snmpbulkwalk); si falla (rc distinto de 0) o no trae ninguna variable,
+#	otra vez con GETNEXT (snmpwalk), que es tambien como lee las tablas el motor
+#	(core_snmp_get_columns, Crawler/SNMP.pm:3540). getnext=>1 lo fuerza desde el principio: hay
+#	agentes con los que GETBULK termina sin error pero se salta ramas (dirección, 28-dic-2026).
+#	Con v1 siempre es GETNEXT.
 #	La identidad del equipo (sysDescr, sysObjectID, sysContact, sysName, sysLocation) se pide
 #	ademas con un GET y se anade si el recorrido no la trae: el NAS wwmqnapprd01 la da a un GET
 #	pero no al recorrer el arbol (medido en wwcnmprd03 el 28-dic-2026), y el motor la lee con
@@ -174,9 +179,39 @@ my $v=shift;
 }
 
 #----------------------------------------------------------------------------
+# _walk($orden,$tmp,$dev,$out,%o) -> (rc, primera linea de error sin secretos, texto): un
+#	recorrido de .1 a $out (que trunca), con el snmp.conf de $tmp
+#----------------------------------------------------------------------------
+sub _walk {
+my ($w,$tmp,$d,$out,%o)=@_;
+	my $pid = fork();
+	die "fork: $!\n" if (! defined $pid);
+	if ($pid == 0) {
+		$ENV{SNMPCONFPATH}=$tmp; $ENV{MIBDIRS}="$tmp/mibs"; $ENV{MIBS}='';
+		open(STDOUT,'>',$out) or exit 126;
+		open(STDERR,'>',"$tmp/err") or exit 126;
+		exec($w,'-On','-Oe','-Ox','-t',(defined $o{timeout} ? $o{timeout} : 5),'-r',(defined $o{retries} ? $o{retries} : 1),$d->{ip},'.1') or exit 127;
+	}
+	waitpid($pid,0);
+	my $rc = $? >> 8;
+	chmod(0600,$out);
+	my $err = '';
+	if (open(my $ef,'<',"$tmp/err")) {
+		my @e = grep { /\S/ } <$ef>; close($ef);
+		if (@e) { ($err=$e[0]) =~ s/\s+$//; $err =~ s/\Q$_\E/***/g foreach (secrets($d)); }
+	}
+	my $text = '';
+	if (open(my $of,'<',$out)) { local $/; $text = <$of>; $text = '' if (! defined $text); close($of); }
+	return ($rc,$err,$text);
+}
+
+#----------------------------------------------------------------------------
 # capture(%o) -> { rc, file, sha256, summary, err, walker, secs }  (muere ante un error de uso)
-#	o: dev => {ip, version, community o los campos v3}, out => fichero (no puede existir), walker => orden
-#	(pruebas), timeout, retries
+#	o: dev => {ip, version, community o los campos v3}, out => fichero (no puede existir),
+#	getnext => 1 (GETNEXT desde el principio), walker y getnext_walker => ordenes (pruebas),
+#	timeout, retries.
+#	Devuelve tambien: bulk_rc y bulk_vars (el GETBULK que fallo) y fallback (1 si se repitio con
+#	GETNEXT)
 #	rc: el de la orden. Si no es 0 o no hay ninguna variable, el fichero se borra.
 #	err: la primera linea de su stderr, sin la community.
 #----------------------------------------------------------------------------
@@ -186,8 +221,9 @@ my %o=@_;
 	my ($conf,$ce) = conf_text($d);
 	die "$ce\n" if ($ce);
 	die "la IP del equipo no es valida: $d->{ip}\n" if ((! defined $d->{ip}) || ($d->{ip} !~ /^[0-9A-Za-z.:_-]+$/));
-	my $w = $o{walker} || walker($d->{version});
-	die "no existe ".(($d->{version} eq '1') ? join(' ni ',@WALKERS_V1) : join(' ni ',@WALKERS_BULK))."\n" if ((! $w) || (! -x $w));
+	my $gw = $o{getnext_walker} || walker('1');	# snmpwalk: GETNEXT (con v2c y v3 tambien)
+	my $w = ($o{getnext} || ($d->{version} eq '1')) ? $gw : ($o{walker} || walker($d->{version}));
+	die "no existe ".((($d->{version} eq '1') || $o{getnext}) ? join(' ni ',@WALKERS_V1) : join(' ni ',@WALKERS_BULK))."\n" if ((! $w) || (! -x $w));
 	my $out = $o{out};
 	die "falta el fichero de salida\n" if ((! defined $out) || ($out eq ''));
 	die "$out ya existe: no se sobrescribe\n" if (-e $out);
@@ -203,24 +239,17 @@ my %o=@_;
 	umask($old);
 	chmod(0600,$out);
 	my $t0 = time();
-	my $pid = fork();
-	die "fork: $!\n" if (! defined $pid);
-	if ($pid == 0) {
-		$ENV{SNMPCONFPATH}=$tmp; $ENV{MIBDIRS}="$tmp/mibs"; $ENV{MIBS}='';
-		open(STDOUT,'>',$out) or exit 126;
-		open(STDERR,'>',"$tmp/err") or exit 126;
-		exec($w,'-On','-Oe','-Ox','-t',(defined $o{timeout} ? $o{timeout} : 5),'-r',(defined $o{retries} ? $o{retries} : 1),$d->{ip},'.1') or exit 127;
-	}
-	waitpid($pid,0);
-	my $rc = $? >> 8;
-	my %r = ( rc=>$rc, walker=>$w, secs=>time()-$t0, err=>'' );
-	if (open(my $ef,'<',"$tmp/err")) {
-		my @e = grep { /\S/ } <$ef>; close($ef);
-		if (@e) { (my $e=$e[0]) =~ s/\s+$//; $e =~ s/\Q$_\E/***/g foreach (secrets($d)); $r{err}=$e; }
-	}
-	my $text = '';
-	if (open(my $of,'<',$out)) { local $/; $text = <$of>; $text = '' if (! defined $text); close($of); }
+	my ($rc,$err,$text) = _walk($w,$tmp,$d,$out,%o);
+	my %r = ( rc=>$rc, walker=>$w, err=>$err, fallback=>0 );
 	$r{summary} = summary($text);
+	# GETBULK que falla o no trae nada: otra vez con GETNEXT
+	if (($w ne $gw) && (($rc != 0) || (! $r{summary}{vars})) && $gw && (-x $gw)) {
+		@r{qw(bulk_rc bulk_vars bulk_err)} = ($rc, $r{summary}{vars}, $err);
+		($rc,$err,$text) = _walk($gw,$tmp,$d,$out,%o);
+		@r{qw(rc walker err fallback)} = ($rc, $gw, $err, 1);
+		$r{summary} = summary($text);
+	}
+	$r{secs} = time()-$t0;
 	if (($rc != 0) || (! $r{summary}{vars})) { unlink($out); return \%r; }
 	# La identidad, con un GET (el recorrido puede no traerla)
 	$r{identity} = [];

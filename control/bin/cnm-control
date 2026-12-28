@@ -38,7 +38,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.52';
+my $VERSION     = '0.53';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -97,11 +97,14 @@ $fpth[$#fpth] mib check [--add FICHERO]... [--remove FICHERO]... [--in DIR] [--d
                                                           y las columnas de las tablas del asistente; con --add, una
                                                           MIB candidata en una copia de los directorios (rc=1 ROJO
                                                           ante cualquier cambio; 2 error). Sin --add, auditoria
-$fpth[$#fpth] snmp capture --device D [--output FICHERO]
+$fpth[$#fpth] snmp capture --device D [--output FICHERO] [--getnext]
                                                           el recorrido SNMP de D (nombre.dominio o IP de un dispositivo),
                                                           solo lectura, para servirlo en un appliance de pruebas
                                                           (cnm-testbed replay load). Modo 600: lleva datos del equipo.
                                                           Sin --output, en /store/data/support/cnm-control/runs/.
+                                                          GETBULK; si falla o no trae nada, otra vez con GETNEXT
+                                                          (--getnext: GETNEXT desde el principio, para los agentes
+                                                          con los que GETBULK se salta ramas sin error).
                                                           SNMP v1, v2c y v3 (rc=1 si el recorrido falla; 2 error)
 $fpth[$#fpth] -h  : Ayuda
 
@@ -269,7 +272,7 @@ my %o=();
 # What cnm-control writes (runs, copies, outputs) is only for its user, whatever the umask of who
 # launches it (actionsd: 000; measured, cnm-11-8-test, 9-dic-2026, the copy of a delete with 0666)
 umask(077);
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','metric=s@','add=s@','remove=s@','in=s','dirs=s','init=s@','no-db','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','metric=s@','add=s@','remove=s@','in=s','dirs=s','init=s@','no-db','getnext','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -296,6 +299,7 @@ usage("--max-delete: un entero de 1 en adelante") if ((defined $o{'max-delete'})
 
 # mib check: its options only with it
 usage("--$_ solo vale con mib check") foreach (grep { (defined $o{$_}) && ($cmd ne 'mib') } qw(add remove in dirs init no-db));
+usage("--getnext solo vale con snmp capture") if ((defined $o{'getnext'}) && ($cmd ne 'snmp'));
 
 # run-job (actionsd): fail and usage leave the result of the job before they end
 my $RUNJOB;
@@ -1043,9 +1047,11 @@ my ($what,@rest)=@_;
 	}
 	local $SIG{INT} = local $SIG{TERM} = local $SIG{HUP} = sub { unlink($out); $err->("interrumpido") };
 	print "snmp capture: $who, SNMP v$d->{version}, en $out\n";
-	my $r = eval { CNMControl::SNMPCapture::capture(dev=>$d, out=>$out, scalars=>\@scalars) };
+	my $r = eval { CNMControl::SNMPCapture::capture(dev=>$d, out=>$out, scalars=>\@scalars, getnext=>$o{'getnext'}) };
 	$err->($@) if (! $r);
 	my $s = $r->{summary};
+	print "snmp capture: AVISO GETBULK dio rc $r->{bulk_rc} y $r->{bulk_vars} variables".(($r->{bulk_err} ne '') ? " ($r->{bulk_err})" : '')
+		.": otra vez con GETNEXT ($r->{walker})\n" if ($r->{fallback});
 	if (! $r->{file}) {
 		print "snmp capture: FALLA $r->{walker} rc=$r->{rc}, $s->{vars} variables en $r->{secs} s".(($r->{err} ne '') ? ": $r->{err}" : '')."; no se guarda nada\n";
 		return 1;
