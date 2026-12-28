@@ -178,7 +178,58 @@ my ($d)=@_;
 		my $k = _s(exists $x->{type} ? $x->{type} : $TDEF{type})."|"._s($x->{subtype})."|".(exists $x->{hiid} ? _s($x->{hiid}) : hiid_of($x));
 		push @e, "$w: repetido (mismo tipo, subtipo y hiid)" if ($trk{$k}++);
 	}
+	# The rules of a new plugin (PROC-CNM-cnm-control-Recetas 3.21, list of checks): errors in a
+	# plugin with "mibs" (a new one); in the converted ENT_*, that have no "mibs", warnings()
+	push @e, @{ rules($d) } if (exists $d->{mibs});
 	return \@e;
+}
+
+#----------------------------------------------------------------------------
+# rules($d) -> \@problems: what a new SNMP plugin must keep (QNAP, patches 0043 to 0052)
+#	- every name with its module (range, oidn, get_iid): a bare name translates to the MIB that
+#	  wins, and that changes when another MIB is added (REF-CNM-Funcionamiento 4.1.quinquies)
+#	- a table (cfg 2) has get_iid: without it the metric generation creates nothing
+#	  (crawler/bin/ProvisionLite/snmp_class2_default.pm:62-65)
+#	- a state metric has one MAP per state of "items", and the wildcard is MAPS(*), unquoted
+#	  (crawler/bin/Crawler/FXM.pm:579, :583; REF 4.7)
+#----------------------------------------------------------------------------
+sub _bare_names {
+my ($v)=@_;
+	my @b=();
+	foreach my $p (split(/\|/, _s($v))) {
+		$p =~ s/^\s+|\s+$//g;
+		next if (($p eq '') || ($p =~ /^\.?\d/));		# numeric OID
+		(my $n = $p) =~ s/\.(IID|\d+(\.\d+)*)$//;
+		push @b, $n if ($n !~ /::/);
+	}
+	return @b;
+}
+sub rules {
+my ($d)=@_;
+	my @p=();
+	my $D = ref($d->{defaults}) eq 'HASH' ? $d->{defaults} : {};
+	my @m = @{ ref($d->{snmp}) eq 'ARRAY' ? $d->{snmp} : [] };
+	foreach my $i (0..$#m) {
+		my $x=$m[$i]; next if (ref($x) ne 'HASH');
+		my $w = "metrica SNMP ".($i+1).(defined($x->{subtype}) ? " ($x->{subtype})" : '');
+		my %v = map { ($_ => _s(exists $x->{$_} ? $x->{$_} : exists $D->{$_} ? $D->{$_} : $SNDEF{$_})) } @SNFIELDS;
+		$v{range} = _s($x->{range});
+		foreach my $f (qw(range oidn get_iid)) { push @p, "$w: \"$f\" con un nombre sin modulo: $_ (un nombre va con su MIB, MIB::nombre)" foreach (_bare_names($v{$f})); }
+		push @p, "$w: es una tabla (cfg 2) sin \"get_iid\": la generacion de metricas no crea ninguna" if (($v{cfg} eq '2') && ($v{get_iid} eq ''));
+		my $nmap = () = $v{esp} =~ /\bMAPS?\(/g;
+		if ($nmap) {
+			my $n = ($v{items} eq '') ? 0 : scalar(split(/\|/, $v{items}, -1));
+			push @p, "$w: \"esp\" tiene $nmap MAP y \"items\" $n estados: un MAP por estado" if ($nmap != $n);
+			push @p, "$w: MAPS(\"*\") no casa nunca: el comodin es MAPS(*), sin comillas" if ($v{esp} =~ /MAPS\(\s*"\*"\s*\)/);
+		}
+	}
+	my @ap = @{ ref($d->{apps}) eq 'ARRAY' ? $d->{apps} : [] };
+	foreach my $i (0..$#ap) {
+		my $x=$ap[$i]; next if (ref($x) ne 'HASH');
+		my $w = "aplicacion ".($i+1).(defined($x->{aname}) ? " ($x->{aname})" : '');
+		push @p, "$w: \"range\" con un nombre sin modulo: $_ (un nombre va con su MIB, MIB::nombre)" foreach (_bare_names($x->{range}));
+	}
+	return \@p;
 }
 
 #----------------------------------------------------------------------------
@@ -188,6 +239,8 @@ sub warnings {
 my ($d,$conf)=@_;
 	my @w=();
 	push @w, 'metrica SNMP '._s($_->{subtype}).': sin "range": el asistente no la propone' foreach (grep { _s($_->{range}) eq '' } @{ $d->{snmp} || [] });
+	# A converted ENT_* (no "mibs"): the rules of a new plugin, as warnings (REG-CNM-Deuda 4.184)
+	push @w, @{ rules($d) } if (! exists $d->{mibs});
 	# The XML of an application (snmptable -f) is in the engine, not in the plugin
 	$conf = '/opt/crawler/bin/libexec/conf' if (! defined $conf);
 	if (-d $conf) {

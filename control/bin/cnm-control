@@ -38,7 +38,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.48';
+my $VERSION     = '0.49';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -91,6 +91,12 @@ $fpth[$#fpth] plugin test DIR --device D [--metric SUBTIPO]... [--set PREFIJO=VA
                                                           como el crawler, sin instalar nada, y comprueba que
                                                           dan lo que declara el descriptor; y su _check
                                                           (rc=1 si hay algun problema)
+$fpth[$#fpth] mib check [--add FICHERO]... [--remove FICHERO]... [--in DIR] [--dirs D1:D2] [--init DIR]... [--no-db]
+                                                          el control de MIB, solo lectura: los nombres que usan las
+                                                          definiciones (base y ficheros Init de /opt/cnm y /opt/cnm-sp)
+                                                          y las columnas de las tablas del asistente; con --add, una
+                                                          MIB candidata en una copia de los directorios (rc=1 ROJO
+                                                          ante cualquier cambio; 2 error). Sin --add, auditoria
 $fpth[$#fpth] -h  : Ayuda
 
   ENTRADA:  -f FICHERO.json                     estado: un objeto {"version": 1, "resources": [...]}
@@ -257,7 +263,7 @@ my %o=();
 # What cnm-control writes (runs, copies, outputs) is only for its user, whatever the umask of who
 # launches it (actionsd: 000; measured, cnm-11-8-test, 9-dic-2026, the copy of a delete with 0666)
 umask(077);
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','metric=s@','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','metric=s@','add=s@','remove=s@','in=s','dirs=s','init=s@','no-db','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -282,6 +288,9 @@ usage("--json con apply --confirm necesita --sync (la cola escribe texto)") if (
 usage("--$_ solo vale con apply --plan") foreach (grep { (defined $o{$_}) && (($cmd ne 'apply') || (! defined $o{plan})) } qw(allow-delete max-delete no-backup));
 usage("--max-delete: un entero de 1 en adelante") if ((defined $o{'max-delete'}) && (($o{'max-delete'} !~ /^\d{1,6}$/) || ($o{'max-delete'} < 1)));
 
+# mib check: its options only with it
+usage("--$_ solo vale con mib check") foreach (grep { (defined $o{$_}) && ($cmd ne 'mib') } qw(add remove in dirs init no-db));
+
 # run-job (actionsd): fail and usage leave the result of the job before they end
 my $RUNJOB;
 my $LAST_MSG = '';
@@ -296,6 +305,7 @@ elsif ($cmd eq 'apply')  { exit cmd_plan(1); }
 elsif ($cmd eq 'status') { exit cmd_status(shift @ARGS); }
 elsif ($cmd eq 'run-job') { exit cmd_run_job(shift @ARGS); }
 elsif ($cmd eq 'plugin') { exit cmd_plugin(@ARGS); }
+elsif ($cmd eq 'mib')    { exit cmd_mib(@ARGS); }
 else  { usage("orden desconocida '$cmd'"); }
 
 #===================================================================================================
@@ -979,6 +989,50 @@ my ($dir,$name,$ds)=@_;
 	}
 	print "plugin mib $name: ".($bad ? "$bad no casan o no se traducen" : 'todos casan con la MIB')."\n";
 	return $bad ? 1 : 0;
+}
+
+#----------------------------------------------------------------------------
+# mib check: the MIB control (CNMControl::MIBCheck). Read only. Exit 0 GREEN, 1 RED, 2 error:
+# an error never gives 1 (it would look like a RED), so this command does not use fail()
+#----------------------------------------------------------------------------
+sub cmd_mib {
+my ($what,@rest)=@_;
+	usage("mib: check") if ((! defined $what) || ($what ne 'check') || @rest);
+	require CNMControl::MIBCheck;
+	my $err = sub { print STDERR "mib check: ERROR: $_[0]"; print STDERR "\n" if ($_[0] !~ /\n$/); exit 2; };
+	local $SIG{INT} = local $SIG{TERM} = local $SIG{HUP} = sub { $err->("interrumpido") };	# exit removes the copy (File::Temp)
+	my $C = CNMControl::MIBCheck->new();
+	if (! $o{'no-db'}) {
+		my $dbh = eval {
+			require ONMConfig; require Crawler::Store;
+			my $rcfg = ONMConfig::conf_base($FILE_CONF);
+			die "no se puede leer $FILE_CONF\n" if (ref($rcfg) ne 'HASH');
+			my $store = Crawler::Store->new(store_path=>$rcfg->{'store_path'}->[0], db_server=>$rcfg->{'db_server'}->[0],
+				db_name=>$rcfg->{'db_name'}->[0], db_user=>$rcfg->{'db_user'}->[0], db_pwd=>$rcfg->{'db_pwd'}->[0], log_level=>'info');
+			my $h = $store->open_db() or die "no se puede conectar con la base de datos\n";
+			$h->{RaiseError}=1; $h->{PrintError}=0; $h; };
+		$err->($@ || "no se puede conectar con la base de datos\n") if (! $dbh);
+		my $rows = eval {
+			my @r = ();
+			foreach my $x (@{ $dbh->selectall_arrayref("SELECT c.subtype, c.oid, c.oidn, c.get_iid, c.myrange, IFNULL(n.cnt,0) FROM cfg_monitor_snmp c ".
+					"LEFT JOIN (SELECT subtype, COUNT(*) AS cnt FROM metrics GROUP BY subtype) n ON n.subtype=c.subtype") }) {
+				my ($st,@v)=@$x; my $m = pop @v;
+				push @r, [ "bd:$st", $_->[0], $_->[1], $m ] foreach ([ 'oid',$v[0] ], [ 'oidn',$v[1] ], [ 'get_iid',$v[2] ], [ 'myrange',$v[3] ]);
+			}
+			push @r, [ "bd:app:$_->[0]", 'myrange', $_->[1], '' ] foreach (@{ $dbh->selectall_arrayref("SELECT aname, myrange FROM cfg_monitor_apps WHERE type='snmp' AND myrange<>''") });
+			push @r, [ "bd:trap:$_->[0]", 'subtype', $_->[1], '' ] foreach (@{ $dbh->selectall_arrayref("SELECT id_remote_alert, subtype FROM cfg_remote_alerts WHERE type='snmp'") });
+			\@r; };
+		$err->("al leer la base: $@") if (! $rows);
+		$dbh->disconnect();
+		foreach my $r (@$rows) { $C->{n}{db}++; $C->add(@$r); }
+	}
+	my @init = $o{init} ? @{$o{init}} : CNMControl::MIBCheck::init_default();
+	$err->("--init $_ no es un directorio") foreach (grep { ! -d $_ } @init);
+	$C->scan_init(\@init);
+	my $tty; open($tty,'>','/dev/tty') or undef $tty;
+	my $rc = eval { CNMControl::MIBCheck::run(names=>$C, dirs=>$o{dirs}, in=>$o{in}, add=>$o{add}, remove=>$o{remove}, tty=>$tty) };
+	$err->($@) if (! defined $rc);
+	return $rc;
 }
 
 # Where the script of a descriptor is: its plugin, or the plugin of technique of a pack (../<usa>)
