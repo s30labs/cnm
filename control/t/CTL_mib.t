@@ -33,6 +33,22 @@ is_deeply([ sort keys %{$C->{ranges}} ], [ 'QTS-MIB::diskTable' ], 'add: el rang
 ok($C->{bare}{raidStatus} && ! $C->{bare}{'QTS-MIB::diskTable'}, 'add: el nombre sin modulo');
 is($C->{n}{skipped}, 1, 'add: el trap en texto libre se cuenta como no mirado');
 
+#=== A3: add_pair and column_names (REG-CNM-Deuda 4.198) =========================
+{ my $c = CNMControl::MIBCheck->new();
+  $c->add_pair('bd:a', '.1.3.6.1.4.1.9.1.5.IID|.1.3.6.1.4.1.9.1.6.IID', 'M::colA.IID|colB.IID');
+  $c->add_pair('bd:b', '.1.3.6.1.4.1.9.1.5.IID', 'colA.IID');
+  $c->add_pair('bd:c', '.1.3.6.1.4.1.9.1.7.0', 'M::scalar.0');
+  $c->add_pair('bd:d', '1.3.6.1.4.1.9.1.8.IID', '.1.3.6.1.4.1.9.1.8.IID');
+  is(join(' ', sort keys %{$c->{pairs}}), '.1.3.6.1.4.1.9.1.5 .1.3.6.1.4.1.9.1.6', 'add_pair: solo las columnas de tabla (.IID) con un nombre que no es numerico');
+  is(join(' ', sort keys %{$c->{pairs}{'.1.3.6.1.4.1.9.1.5'}}), 'M::colA colA', 'add_pair: los dos nombres de la misma columna');
+  my %tr = ('M::colA'=>'.1.3.6.1.4.1.9.1.5', 'colA'=>'.1.3.6.1.4.1.77.1.5', 'colB'=>'1.3.6.1.4.1.9.1.6');
+  my ($w,$s) = CNMControl::MIBCheck::column_names($c->{pairs}, sub { $tr{$_[0]} });
+  is(scalar(@$w), 1, 'column_names: un nombre que es otro OID; uno sin punto inicial que es su columna, no');
+  is(join('|', @{$w->[0]}), '.1.3.6.1.4.1.9.1.5|colA|.1.3.6.1.4.1.77.1.5|bd:b', 'column_names: la columna, el nombre, su OID y quien lo usa');
+  is(scalar(@$s), 1, 'column_names: una columna con dos nombres');
+  my ($w2) = CNMControl::MIBCheck::column_names($c->{pairs}, sub { undef });
+  is(scalar(@$w2), 0, 'column_names: un nombre que no se traduce no sale aqui (sale como NO_TRANSLATE)'); }
+
 #=== A2: column_problems =========================================================
 my @p = CNMControl::MIBCheck::column_problems([ [ 'ifIndex','IF-MIB::ifIndex','.1.3.6.1.2.1.2.2.1.1','.1.3.6.1.2.1.2.2.1.1' ],
 	[ 'connmX','connmX','.1.3.6.1.4.1.311.9','.1.3.6.1.4.1.311.1.1.3.1.1.2.1.1' ], [ 'y','A::y','NO_TRANSLATE','.1.2.3' ] ]);
@@ -104,7 +120,17 @@ SKIP: {
 	like($out, qr/^CONTROL_DIRS\tok$/m, 'auditoria: los directorios reproducen la resolucion');
 	like($out, qr/^CONFLICT\tsharedName\t.*definido en 2: /m, 'auditoria: un nombre sin modulo en dos MIB es CONFLICT');
 	unlike($out, qr/^TABLE_COLUMN/m, 'auditoria: las columnas de testaTable se piden bien (con modulo)');
-	like($out, qr/^SUMMARY_AUDIT\tconflicts 1\tno_translate 0\tmodules_repeated 0\ttable_columns 0\tcache_stale 0$/m, 'auditoria: el resumen');
+	like($out, qr/^SUMMARY_AUDIT\tconflicts 1\tno_translate 0\tmodules_repeated 0\ttable_columns 0\tcache_stale 0\tcolumn_names 0\tcolumns_shared 0$/m, 'auditoria: el resumen');
+	# a column named in two ways: with its module, and with a bare name that is another OID
+	{ my $c = $names->(); $c->add_pair('bd:test_status', '.1.3.6.1.4.1.99991.2.1.2.IID', 'TESTA-MIB::testaStatus.IID');
+	  my $o2=''; open(my $oh,'>',\$o2); CNMControl::MIBCheck::run(names=>$c, dirs=>$dirs, default_mibdirs=>$dirs, in=>$A, cache=>$CD, out=>$oh); close($oh);
+	  unlike($o2, qr/^COLUMN_NAME/m, 'auditoria: una columna con su nombre no es COLUMN_NAME');
+	  like($o2, qr/\tcolumn_names 0\tcolumns_shared 0$/m, 'auditoria: una columna con su nombre, en el resumen');
+	  $c->add('bd:test_otra','oidn','sharedName.IID',1); $c->add_pair('bd:test_otra', '.1.3.6.1.4.1.99991.2.1.2.IID', 'sharedName.IID');
+	  $o2=''; open($oh,'>',\$o2); CNMControl::MIBCheck::run(names=>$c, dirs=>$dirs, default_mibdirs=>$dirs, in=>$A, cache=>$CD, out=>$oh); close($oh);
+	  like($o2, qr/^COLUMN_NAME\t\.1\.3\.6\.1\.4\.1\.99991\.2\.1\.2\tsharedName es \.1\.3\.6\.1\.4\.1\.9999[13]\.\d+\tbd:test_otra$/m, 'auditoria: un nombre que es otro OID es COLUMN_NAME (el rojo)');
+	  like($o2, qr/^COLUMN_SHARED\t\.1\.3\.6\.1\.4\.1\.99991\.2\.1\.2\tTESTA-MIB::testaStatus sharedName$/m, 'auditoria: la columna con dos nombres');
+	  like($o2, qr/\tcolumn_names 1\tcolumns_shared 1$/m, 'auditoria: los dos, en el resumen'); }
 	# a stale cache: the assistant would ask other columns
 	$put->("$CD/TESTA-MIB::testaTable", "testaIndex\ntestaStatus\n");
 	($rc,$out) = $ctl->();

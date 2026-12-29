@@ -10,8 +10,12 @@
 #	     cfg_monitor_snmp, the SNMP applications and the SNMP traps): the bare names that net-snmp
 #	     can resolve to more than one OID (CONFLICT), the names that do not translate
 #	     (NO_TRANSLATE), the modules defined in more than one file (MODULE_REPEATED), the columns
-#	     of a table that the assistant asks with another OID (TABLE_COLUMN) and the column cache
-#	     of the assistant that no longer matches the MIB (CACHE_STALE).
+#	     of a table that the assistant asks with another OID (TABLE_COLUMN), the column cache
+#	     of the assistant that no longer matches the MIB (CACHE_STALE), and the columns of a table
+#	     metric with a name that is another OID (COLUMN_NAME). The crawler takes the names of a
+#	     table metric from one map, column OID -> name, made with every row of cfg_monitor_snmp
+#	     (crawler/bin/Crawler/SNMP.pm:4643-4679): a column named in two ways is read with one of
+#	     them, and if that name is another OID it reads another column (REG-CNM-Deuda 4.198).
 #	  2. Control of the directories: the resolution with the measured directories, set by hand in
 #	     MIBDIRS, has to be the same as the default one. If not, the copy would not represent the
 #	     appliance and the result is not valid (RED).
@@ -78,7 +82,40 @@ sub is_table_range { my $t=shift; return (($t =~ /^[A-Za-z][\w-]*::[A-Za-z][\w-]
 #----------------------------------------------------------------------------
 # new() -> collector of names: add($origin,$field,$value,$metrics); scan_init(\@dirs)
 #----------------------------------------------------------------------------
-sub new { return bless { uses=>{}, metrics=>{}, bare=>{}, raw=>{}, ranges=>{}, n=>{ db=>0, init=>0, skipped=>0 } }, shift; }
+sub new { return bless { uses=>{}, metrics=>{}, bare=>{}, raw=>{}, ranges=>{}, pairs=>{}, n=>{ db=>0, init=>0, skipped=>0 } }, shift; }
+
+# add_pair($origin,$oid,$oidn): the column OID -> name pairs of a table definition, as
+# _get_oid_mapping takes them (crawler/bin/Crawler/SNMP.pm:4660-4679): the parts of oid that end
+# in .IID, with the name in the same place of oidn (a numeric name is not a name)
+sub add_pair {
+my ($self,$origin,$oid,$oidn)=@_;
+	return if ((! defined $oid) || (! defined $oidn) || ($oid !~ /IID/));
+	my @o=split(/\|/,$oid,-1); my @n=split(/\|/,$oidn,-1);
+	foreach my $i (0..$#o) {
+		my $c=$o[$i]; next if ($c !~ s/\.IID$//); next if (! defined $n[$i]);
+		(my $nm=$n[$i]) =~ s/\.IID$//; $nm =~ s/^\s+|\s+$//g; $c =~ s/^\s+|\s+$//g;
+		next if (($nm eq '') || ($nm =~ /^\.?\d/) || ($c !~ /^\.?\d/));
+		$c = ".$c" if ($c !~ /^\./);
+		$self->{pairs}{$c}{$nm}{$origin}=1;
+	}
+}
+
+# column_names($pairs, $translate) -> (\@wrong, \@shared): the names that are another OID than
+# their column ([col, name, oid, origins]) and the columns with more than one name ([col, names])
+sub column_names {
+my ($p,$tr)=@_;
+	my (@w,@s);
+	foreach my $c (sort keys %$p) {
+		my @nm = sort keys %{$p->{$c}};
+		push @s, [ $c, join(' ',@nm) ] if (@nm > 1);
+		foreach my $nm (@nm) {
+			my $o = $tr->($nm); next if ((! defined $o) || ($o eq ''));
+			$o = ".$o" if ($o !~ /^\./);
+			push @w, [ $c, $nm, $o, join(',', sort keys %{$p->{$c}{$nm}}) ] if ($o ne $c);
+		}
+	}
+	return (\@w,\@s);
+}
 
 sub add {
 my ($self,$origin,$field,$value,$m)=@_;
@@ -112,7 +149,8 @@ my ($self,$dirs)=@_;
 			# one row of each array
 			foreach my $row (split(/\barray\s*\(/, $txt)) {
 				my %r=(); while ($row =~ /'(\w+)'\s*=>\s*'([^']*)'/g) { $r{$1}=$2 if (! exists $r{$1}); }
-				if ($b =~ /-Init-snmp\.php$/) { foreach my $c (qw(oid oidn get_iid myrange)) { if (exists $r{$c}) { $self->{n}{init}++; $self->add("init:$b",$c,$r{$c}); } } }
+				if ($b =~ /-Init-snmp\.php$/) { foreach my $c (qw(oid oidn get_iid myrange)) { if (exists $r{$c}) { $self->{n}{init}++; $self->add("init:$b",$c,$r{$c}); } }
+					$self->add_pair("init:$b:".($r{subtype} || ''),$r{oid},$r{oidn}) if ((($r{cfg} || '') eq '2') || (($r{oid} || '') =~ /IID/)); }
 				elsif ($b =~ /-Init-apps\.php$/) { if (exists $r{myrange} && (($r{type} || '') eq 'snmp')) { $self->{n}{init}++; $self->add("init:$b",'myrange',$r{myrange}); } }
 				elsif ((($r{type} || '') eq 'snmp') && (exists $r{subtype})) { $self->{n}{init}++; $self->add("init:$b",'subtype',$r{subtype}); }
 			}
@@ -283,7 +321,11 @@ my (%o)=@_;
 		my $now = join(' ', map { $_->[0] } @{$s1->{R}{$r}});
 		if (join(' ',@cc) ne $now) { $ncache++; print $OUT "CACHE_STALE\t$r\t$cf\tcache: ".scalar(@cc)." columnas, MIB: ".scalar(@{$s1->{R}{$r}})." (se borra el fichero y el asistente lo rehace)\n"; }
 	}
-	printf $OUT "SUMMARY_AUDIT\tconflicts %d\tno_translate %d\tmodules_repeated %d\ttable_columns %d\tcache_stale %d\n", $nconf, $nnot, scalar(@modrep), $ncol, $ncache;
+	# the names of the columns of the table metrics (REG-CNM-Deuda 4.198)
+	my ($cw,$cs) = column_names($C->{pairs}, sub { my ($o) = split(/\t/, ($s1->{T}{$_[0]} // ''), -1); return $o; });
+	print $OUT "COLUMN_NAME\t$_->[0]\t$_->[1] es $_->[2]\t$_->[3]\n" foreach (@$cw);
+	print $OUT "COLUMN_SHARED\t$_->[0]\t$_->[1]\n" foreach (@$cs);
+	printf $OUT "SUMMARY_AUDIT\tconflicts %d\tno_translate %d\tmodules_repeated %d\ttable_columns %d\tcache_stale %d\tcolumn_names %d\tcolumns_shared %d\n", $nconf, $nnot, scalar(@modrep), $ncol, $ncache, scalar(@$cw), scalar(@$cs);
 	# candidate
 	if (@add || @remove) {
 		print $OUT "\n## CANDIDATE\n";

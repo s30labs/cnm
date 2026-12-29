@@ -38,7 +38,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.53';
+my $VERSION     = '0.54';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -1100,13 +1100,14 @@ my ($what,@rest)=@_;
 					"LEFT JOIN (SELECT subtype, COUNT(*) AS cnt FROM metrics GROUP BY subtype) n ON n.subtype=c.subtype") }) {
 				my ($st,@v)=@$x; my $m = pop @v;
 				push @r, [ "bd:$st", $_->[0], $_->[1], $m ] foreach ([ 'oid',$v[0] ], [ 'oidn',$v[1] ], [ 'get_iid',$v[2] ], [ 'myrange',$v[3] ]);
+				push @r, [ 'pair', "bd:$st", $v[0], $v[1] ];
 			}
 			push @r, [ "bd:app:$_->[0]", 'myrange', $_->[1], '' ] foreach (@{ $dbh->selectall_arrayref("SELECT aname, myrange FROM cfg_monitor_apps WHERE type='snmp' AND myrange<>''") });
 			push @r, [ "bd:trap:$_->[0]", 'subtype', $_->[1], '' ] foreach (@{ $dbh->selectall_arrayref("SELECT id_remote_alert, subtype FROM cfg_remote_alerts WHERE type='snmp'") });
 			\@r; };
 		$err->("al leer la base: $@") if (! $rows);
 		$dbh->disconnect();
-		foreach my $r (@$rows) { $C->{n}{db}++; $C->add(@$r); }
+		foreach my $r (@$rows) { if ($r->[0] eq 'pair') { $C->add_pair(@{$r}[1..3]); next; } $C->{n}{db}++; $C->add(@$r); }
 	}
 	my @init = $o{init} ? @{$o{init}} : CNMControl::MIBCheck::init_default();
 	$err->("--init $_ no es un directorio") foreach (grep { ! -d $_ } @init);
