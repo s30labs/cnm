@@ -4206,7 +4206,9 @@ my $oid=$desc->{'oid'};
 	my @vals;
 	my $error_in_response=0;
 
-   foreach my $VARLIST (@o) {
+   # Con modulo y varias columnas, cada columna se recorre por separado: Perl SNMP 5.9.1
+   # devuelve mal la etiqueta de las columnas que siguen a la primera (REG-CNM-Deuda 4.197).
+   foreach my $VARLIST (table_walks(@o)) {
 
 $self->log('debug',"core_snmp_table::[DEBUG ID=$task_id] **FML********(load_modules=$load_modules) VARLIST=$VARLIST");
 
@@ -4533,6 +4535,48 @@ my ($self,$oid)=@_;
 
 
 #----------------------------------------------------------------------------
+# Funcion: oid2column
+# Descripcion:
+#  Devuelve la clave de $map (OID de columna -> nombre) que corresponde al OID
+#  $oid (columna e instancia): la clave mas larga que es el OID entero o con la
+#  que empieza el OID seguida de un punto. Solo claves que empiezan por 1.3.6 o
+#  .1.3.6. undef si no hay ninguna. No depende del orden del hash.
+#----------------------------------------------------------------------------
+sub oid2column {
+my ($oid,$map)=@_;
+
+	my $best;
+	foreach my $k (keys %$map) {
+		if (($k !~ /^\.1\.3\.6/) && ($k !~ /^1\.3\.6/)) { next; }
+		if (($oid ne $k) && (index($oid, $k.'.') != 0)) { next; }
+		if ((! defined $best) || (length($k) > length($best))) { $best=$k; }
+	}
+	return $best;
+}
+
+#----------------------------------------------------------------------------
+# Funcion: table_walks
+# Descripcion:
+#  Recibe las listas de columnas de core_snmp_table (cada una, nombres unidos
+#  por _) y devuelve las que hay que recorrer: igual, salvo una lista de varias
+#  columnas con algun nombre con modulo, que se parte en una por columna.
+#  Perl SNMP 5.9.1 (SNMP.xs:3536-3541 y 3649-3652) devuelve mal la etiqueta de
+#  las columnas que siguen a la primera si se piden con modulo en el mismo
+#  getnext (REG-CNM-Deuda 4.197).
+#----------------------------------------------------------------------------
+sub table_walks {
+my @lists=@_;
+
+	my @walks=();
+	foreach my $l (@lists) {
+		my @c=split(/_/,$l);
+		if ((scalar(@c)>1) && (grep { /::/ } @c)) { push @walks, @c; }
+		else { push @walks, $l; }
+	}
+	return @walks;
+}
+
+#----------------------------------------------------------------------------
 # Funcion: _oid_prepare
 # Convierte oids numericos o en formato full (mib::algo)y separados por "|" a oids
 # textuales separados por "_". 
@@ -4583,18 +4627,11 @@ my ($self,$oidi)=@_;
       if ($oid =~ /^([\w+|_+]+)$/) {  $oid_name=$oid; }
       else {
 
-         my @keys= keys %OID2TXT;
-
-         foreach my $k1 (@keys) {
-#DBG--
-        		#$self->log('debug',"_oid_prepare::[DEBUG ID=$task_id] COMPARO CLAVE $oid con $k1 **");
-#/DBG--
-           # if ($k1 eq $oid) { $oid_name=$OID2TXT{$k1}; last; }
-			  # Valido que la clave es correcta no sea que haya un error en el fichero de mapeos 
-				#if ($oid =~ /^1\./) { $oid ='.'.$oid; } 
-				if (($k1 !~ /^\.1\.3\.6/) && ($k1 !~ /^1\.3\.6/)) { next; }
-				if ($oid =~ /^$k1[\.*|\w*]*/) { $oid_name=$OID2TXT{$k1}; last; }
-         }
+			# La columna es la clave mas larga del mapa con la que empieza el OID seguida de un
+			# punto (o el OID entero). Antes se buscaba por prefijo y en el orden del hash, y la
+			# columna .56 podia leer la .5 (REG-CNM-Deuda 4.199).
+			my $k1 = oid2column($oid, \%OID2TXT);
+			if (defined $k1) { $oid_name=$OID2TXT{$k1}; }
       }
 
 #DBG--
