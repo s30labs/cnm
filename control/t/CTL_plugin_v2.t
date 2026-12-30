@@ -70,6 +70,11 @@ is_deeply([ grep { /parametro de tipo ip/ } @{ CNMControl::Plugin::warnings($DM)
 is_deeply(CNMControl::Plugin::warnings($DM), [ 'metrica xagt_004511: sin ayuda ("tip"): la consola no lista una metrica de agente sin ayuda', 'metrica xagt_004510: sin ayuda ("tip"): la consola no lista una metrica de agente sin ayuda' ], 'aviso: una metrica sin ayuda, uno por metrica');
 { my $d=dc($DM); $_->{tip}='La ayuda' foreach (@{$d->{metrics}}); is_deeply(CNMControl::Plugin::warnings($d), [], 'aviso: con ayuda, ninguno'); }
 { my $d=dc($DM); $d->{metrics}[0]{tip}=' '; is(scalar(@{ CNMControl::Plugin::warnings($d) }), 2, 'aviso: una ayuda en blanco cuenta como sin ayuda'); }
+{ my $d=dc($DM); $_->{tip}='La ayuda' foreach (@{$d->{metrics}}); $d->{metrics}[0]{mode}='COUNTER'; $d->{metrics}[0]{esp}='o1*8';
+  like(join(' | ', @{ CNMControl::Plugin::warnings($d) }), qr/: modo COUNTER con una formula en "esp" \(o1\*8\)/, 'aviso: COUNTER con formula');
+  $d->{metrics}[0]{esp}='o1'; is_deeply(CNMControl::Plugin::warnings($d), [], 'aviso: COUNTER con o1, ninguno');
+  delete $d->{metrics}[0]{esp}; delete $d->{defaults}{esp}; is_deeply(CNMControl::Plugin::warnings($d), [], 'aviso: COUNTER con el esp por defecto (o1), ninguno');
+  $d->{defaults}{esp}='o1/1024'; is(scalar(grep { /COUNTER/ } @{ CNMControl::Plugin::warnings($d) }), 1, 'aviso: la formula en defaults, solo en la metrica COUNTER'); }
 { my $d=dc($DA); $d->{script}{params}[0]{type}='normal';
   like(join(' | ', @{ CNMControl::Plugin::warnings($d) }), qr/el script linux_app_wmi_services.pl no tiene ningun parametro de tipo ip: sus metricas y aplicaciones no se pueden asociar/, 'aviso: sin parametro ip');
   is_deeply(CNMControl::Plugin::validate($d), [], 'y no es un error'); }

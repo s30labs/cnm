@@ -192,6 +192,8 @@ my ($d)=@_;
 #	  (crawler/bin/ProvisionLite/snmp_class2_default.pm:62-65)
 #	- a state metric has one MAP per state of "items", and the wildcard is MAPS(*), unquoted
 #	  (crawler/bin/Crawler/FXM.pm:579, :583; REF 4.7)
+#	- COUNTER without a formula in esp: with one, the engine derives outside the RRD and the
+#	  metric never has values (counter_fx; REG-CNM-Deuda 4.200 and 4.204)
 #----------------------------------------------------------------------------
 sub _bare_names {
 my ($v)=@_;
@@ -204,6 +206,22 @@ my ($v)=@_;
 	}
 	return @b;
 }
+#----------------------------------------------------------------------------
+# is_counter_fx($mode,$esp): a COUNTER metric with an esp that is not only oN. The crawler then
+# derives outside the RRD (Crawler/SNMP.pm:2027-2044, Crawler/Xagent.pm:967) with
+# get_delta_from_file (Crawler/Store.pm:778-809), which never stores the first reading: the metric
+# stays in U (REG-CNM-Deuda 4.204). Same test as CNMControl::PluginTest.
+#----------------------------------------------------------------------------
+sub is_counter_fx {
+my ($mode,$esp)=@_;
+	return 0 if (_s($mode) !~ /counter/i);
+	return (grep { my $x=$_; $x =~ s/^\s+|\s+$//g; ($x ne '') && ($x !~ /^o\d+$/) } split(/\|/, _s($esp))) ? 1 : 0;
+}
+sub counter_fx {
+my ($esp)=@_;
+	return "modo COUNTER con una formula en \"esp\" ($esp): el motor calcula la diferencia fuera del RRD y la metrica se queda sin valores (REG-CNM-Deuda 4.204); el trafico va con \"esp\" vacio y mtype STD_TRAFFIC, que multiplica por 8 en la grafica";
+}
+
 sub rules {
 my ($d)=@_;
 	my @p=();
@@ -222,6 +240,7 @@ my ($d)=@_;
 			push @p, "$w: \"esp\" tiene $nmap MAP y \"items\" $n estados: un MAP por estado" if ($nmap != $n);
 			push @p, "$w: MAPS(\"*\") no casa nunca: el comodin es MAPS(*), sin comillas" if ($v{esp} =~ /MAPS\(\s*"\*"\s*\)/);
 		}
+		push @p, "$w: ".counter_fx($v{esp}) if (is_counter_fx($v{mode},$v{esp}));
 	}
 	my @ap = @{ ref($d->{apps}) eq 'ARRAY' ? $d->{apps} : [] };
 	foreach my $i (0..$#ap) {

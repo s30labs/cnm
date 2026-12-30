@@ -319,6 +319,12 @@ my ($d)=@_;
 	if (_s($d->{version}) ne '3') {
 		push @w, 'metrica '.subtype_of($d,$_).': sin ayuda ("tip"): la consola no lista una metrica de agente sin ayuda' foreach (grep { _s($_->{tip}) !~ /\S/ } @{ $d->{metrics} || [] });
 	}
+	# COUNTER with a formula in esp: the metric never has values (CNMControl::PluginSNMP::is_counter_fx)
+	my $D = ref($d->{defaults}) eq 'HASH' ? $d->{defaults} : {};
+	foreach my $m (@{ $d->{metrics} || [] }) {
+		my %v = map { ($_ => _s(exists $m->{$_} ? $m->{$_} : exists $D->{$_} ? $D->{$_} : $MDEF{$_})) } qw(mode esp);
+		push @w, 'metrica '.subtype_of($d,$m).': '.CNMControl::PluginSNMP::counter_fx($v{esp}) if (CNMControl::PluginSNMP::is_counter_fx($v{mode},$v{esp}));
+	}
 	return \@w;
 }
 

@@ -69,6 +69,11 @@ rule(sub { $_[0]{snmp}[0]{range}='testaTable'; }, qr/"range" con un nombre sin m
 rule(sub { delete $_[0]{snmp}[0]{get_iid}; }, qr/es una tabla \(cfg 2\) sin "get_iid"/, 'rules: una tabla sin get_iid');
 rule(sub { $_[0]{snmp}[0]{esp}='MAP(1)(1,0)|MAP(2)(0,1)'; }, qr/"esp" tiene 2 MAP y "items" 3 estados/, 'rules: un MAP por estado');
 rule(sub { $_[0]{snmp}[0]{esp}='MAPS("ok")(1,0,0)|MAPS("Unk")(0,1,0)|MAPS("*")(0,0,1)'; }, qr/MAPS\("\*"\) no casa nunca/, 'rules: MAPS("*")');
+rule(sub { $_[0]{snmp}[0]{mode}='COUNTER'; $_[0]{snmp}[0]{esp}='o1*8|o2*8'; }, qr/modo COUNTER con una formula en "esp" \(o1\*8\|o2\*8\): el motor calcula la diferencia fuera del RRD/, 'rules: COUNTER con formula');
+rule(sub { $_[0]{defaults}{mode}='COUNTER'; $_[0]{snmp}[0]{esp}='(1/4)*o1'; }, qr/modo COUNTER con una formula/, 'rules: COUNTER en defaults, con formula');
+{ my $d=dc($D); $d->{snmp}[0]{mode}='COUNTER'; $d->{snmp}[0]{esp}='o1|o2'; is(scalar(grep { /COUNTER/ } @{ CNMControl::PluginSNMP::rules($d) }), 0, 'rules: COUNTER con oN sueltos, nada'); }
+{ my $d=dc($D); $d->{snmp}[0]{mode}='COUNTER'; $d->{snmp}[0]{esp}=''; is(scalar(grep { /COUNTER/ } @{ CNMControl::PluginSNMP::rules($d) }), 0, 'rules: COUNTER sin esp, nada'); }
+{ my $d=dc($D); $d->{snmp}[0]{esp}='o1*8'; is(scalar(grep { /COUNTER/ } @{ CNMControl::PluginSNMP::rules($d) }), 0, 'rules: GAUGE con formula, nada'); }
 like(join(' | ', @{ CNMControl::PluginSNMP::validate(do { my $d=dc($D); $d->{snmp}[0]{oidn}='testaStatus.IID'; $d }) }), qr/nombre sin modulo/, 'validate: con "mibs" (un plugin nuevo), las reglas son errores');
 my $Dc = dc($D); delete $Dc->{mibs}; $Dc->{snmp}[0]{oidn}='testaStatus.IID';
 unlike(join(' | ', @{ CNMControl::PluginSNMP::validate($Dc) }), qr/nombre sin modulo/, 'validate: sin "mibs" (un ENT_* convertido), no son errores');
