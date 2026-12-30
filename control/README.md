@@ -496,6 +496,39 @@ nombre, es el mismo si no difiere en nada (aplicar dos veces no duplica) y un er
 No se borra ningún aviso. El motor solo mira el dispositivo, no la instancia
 (`Store.pm:6870-6872`): pendiente de medir (I1).
 
+## Parámetros de la configuración (`setting`)
+
+Un parámetro de una **lista cerrada** (`cnm-control list settings`), donde lo guarda la consola:
+
+- en `cnm_config`: LDAP (`ldap_host`, `ldap_port`, `ldap_ssl`, `ldap_connection_name`,
+  `ldap_connection_passwd`, `ldap_base_dn`, `ldap_search_param`) y la retención
+  (`max_days_event`, `max_number_event`, `max_days_alerts_store`, `max_number_alerts_store`,
+  `max_days_audit`, `max_number_audit`). La fila tiene que existir: la consola solo la cambia;
+- en `/cfg/onm.conf`: el correo (`NOTIF_MX`, `NOTIF_MX_PORT`, `NOTIF_MX_TLS`, `NOTIF_MX_AUTH`,
+  `NOTIF_MX_AUTH_USER`, `NOTIF_MX_AUTH_PWD`, `NOTIF_FROM`, `NOTIF_FROM_NAME`, `NOTIF_SUBJECT`) y
+  `WWW_SERVER_URL`. Se cambian todas las líneas de la clave que no empiezan por `#` (el motor lee
+  la última); una que no está, se añade al final. El fichero se sustituye de una vez, con su
+  dueño, su grupo y su modo. `notificationsd` lo vuelve a leer solo cuando cambia.
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "setting", "name": "NOTIF_MX", "value": "smtp.example.com" },
+  { "kind": "setting", "name": "NOTIF_MX_AUTH_PWD", "value_file": "/root/cnm/smtp.pwd" } ] }
+```
+
+- **Los secretos** (`ldap_connection_passwd`, `NOTIF_MX_AUTH_PWD`) van siempre en `value_file`:
+  un fichero normal del usuario que ejecuta `cnm-control`, en modo 600, de hasta 4096 bytes; su
+  primera línea es el valor. El plan, los planes guardados y el directorio de la ejecución
+  llevan la ruta, nunca el valor: el plan solo dice «cambia». El apply vuelve a leer el fichero
+  y para si no es el mismo del plan.
+- **La clave del LDAP** solo admite letras, números y `. _ , + = @ % ^ ~ : / ! -`, y los demás
+  textos del LDAP no admiten la comilla `'`: la consola los usa en una orden de shell
+  (REG-GUI-Seguridad 4.208).
+- **El valor de antes** se comprueba al aplicar, como en las vistas. `/cfg/onm.conf` se comprueba
+  antes de tocar `cnm_config`: si ha cambiado desde el plan, no se cambia nada.
+- `cnm-control export --settings` saca los que tienen valor, sin los secretos (los dice en un
+  aviso), para partir de ahí.
+
 ## Copiar un dispositivo: `export` y `new profile`
 
 ```

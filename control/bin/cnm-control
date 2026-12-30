@@ -26,6 +26,7 @@ use CNMControl::Kind::Metric;
 use CNMControl::Kind::AlertResponse;
 use CNMControl::Kind::Monitor;
 use CNMControl::Kind::MetricDef;
+use CNMControl::Kind::Setting;
 use CNMControl::Audit qw(audit_row audit_write audit_delete_rows);
 use CNMControl::Export;
 use CNMControl::Plugin;
@@ -38,7 +39,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.55';
+my $VERSION     = '0.56';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -67,9 +68,11 @@ $fpth[$#fpth] list   alert-responses [--search TXT] [--monitor TXT] [--device D]
 $fpth[$#fpth] list   monitors [--search TXT] [--device D]       monitores con su identificador, causa y lo que usan
 $fpth[$#fpth] list   metric-defs [--type latency|xagent] [--search TXT]  metricas propias con su identificador y su uso
 $fpth[$#fpth] list   transports                                  transportes por nombre (nunca su destino)
+$fpth[$#fpth] list   settings                                    parametros de la configuracion (de un secreto, solo si tiene valor)
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
 $fpth[$#fpth] export --device D [-o FICHERO]                    el estado del dispositivo D (nombre.dominio o IP), para -f
 $fpth[$#fpth] export --alert-response ID [-o FICHERO]          el estado de ese aviso, con su id, para -f
+$fpth[$#fpth] export --settings [-o FICHERO]                     los parametros con valor, sin los secretos, para -f
 $fpth[$#fpth] new    profile NOMBRE --from-device D [-o FICHERO] [--force]
                                                           un perfil con la configuracion de D, en
                                                           $DIR_PROFILE/NOMBRE.json
@@ -272,7 +275,7 @@ my %o=();
 # What cnm-control writes (runs, copies, outputs) is only for its user, whatever the umask of who
 # launches it (actionsd: 000; measured, cnm-11-8-test, 9-dic-2026, the copy of a delete with 0666)
 umask(077);
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','metric=s@','add=s@','remove=s@','in=s','dirs=s','init=s@','no-db','getnext','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','settings','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','metric=s@','add=s@','remove=s@','in=s','dirs=s','init=s@','no-db','getnext','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -442,14 +445,27 @@ my ($ref)=@_;
 }
 
 sub cmd_export {
+	return cmd_export_settings() if ($o{settings});
 	return cmd_export_response() if (defined $o{'alert-response'});
-	usage("export: falta --device o --alert-response") if (! defined $o{device});
+	usage("export: falta --device, --alert-response o --settings") if (! defined $o{device});
 	my ($snap,$rules) = _snapshot($o{device});
 	my ($res,$warn) = CNMControl::Export::build($snap, $rules, 0);
 	my (undef,$err) = validate_state({ version=>1, resources=>$res });
 	fail(join("\n", 'el estado exportado no es valido (es un fallo de cnm-control):', @$err)) if (@$err);
 	print STDERR "AVISO  $_\n" foreach (@$warn);
 	# A new hash: validate_state compares the version as text, and JSON would then write "1"
+	return _write_out({ version=>1, resources=>$res }, $o{output}, 'estado escrito');
+}
+
+# export --settings: the settings of the list that have a value, without the secrets
+# (CNMControl::Kind::Setting, S7)
+sub cmd_export_settings {
+	usage("export: --settings va solo") if (defined $o{device} || defined $o{'alert-response'});
+	my $ctx = context();
+	my ($res,$warn) = CNMControl::Kind::Setting->export_all($ctx);
+	my (undef,$err) = validate_state({ version=>1, resources=>$res });
+	fail(join("\n", 'el estado exportado no es valido (es un fallo de cnm-control):', @$err)) if (@$err);
+	print STDERR "AVISO  $_\n" foreach (@$warn);
 	return _write_out({ version=>1, resources=>$res }, $o{output}, 'estado escrito');
 }
 
@@ -1254,9 +1270,9 @@ sub list_profiles {
 
 sub cmd_list {
 my ($what)=@_;
-	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | monitors | metric-defs | transports | limits';
+	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | monitors | metric-defs | transports | settings | limits';
 	usage("list: $ok") if (! defined $what);
-	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|monitors|metric-defs|transports|limits)$/);
+	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|monitors|metric-defs|transports|settings|limits)$/);
 	usage("--monitor y --transport solo valen con list alert-responses")
 		if (($what ne 'alert-responses') && grep { defined $o{$_} } qw(monitor transport));
 	usage("--device solo vale con list alert-responses y list monitors")
@@ -1283,6 +1299,11 @@ my ($what)=@_;
 		fail($e) if ($e);
 		@head=('monitor','causa','subtipo','metricas','dispositivos','avisos','alertas');
 		@rows = map { my $x=$_; [ map { $x->{$_} } @head ] } @$l;
+	}
+	elsif ($what eq 'settings') {
+		# The value of what is not secret; of a secret, only whether it has one (S7)
+		@head=('nombre','origen','tipo','secreto','valor');
+		@rows = map { my $x=$_; [ map { $x->{$_} } @head ] } @{ CNMControl::Kind::Setting->listing($ctx) };
 	}
 	elsif ($what eq 'transports') {
 		# The name and the type; never the value (an address or a number)
