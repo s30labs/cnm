@@ -395,8 +395,13 @@ my (@acc,@err,@warn);
 		push @err, 'falta el tipo de la vista ("fields": {"type": ...} o "like")' if ((! defined $want{type}) || ($want{type} eq ''));
 	}
 	if (defined $want{type} && ($want{type} ne '')) {
-		if (my $t = $cur->{types}{lc $want{type}}) { $want{type}=$t; }
-		else { push @err, "el tipo de vista '$want{type}' no existe (cnm-control list viewtypes)"; }
+		# In the database, or created in this plan (view-type, planned before); not one that this plan
+		# deletes or renames (CNMControl::Kind::Catalog)
+		my $cat = ($ctx->{catalog} || {})->{'view-type'} || {};
+		if ($cat->{gone}{lc $want{type}} && ! $cat->{new}{lc $want{type}}) { push @err, "el tipo de vista '$want{type}' se borra o se renombra en este mismo estado"; }
+		elsif (my $t = $cat->{new}{lc $want{type}}) { $want{type}=$t; }
+		elsif ($t = $cur->{types}{lc $want{type}}) { $want{type}=$t; }
+		else { push @err, "el tipo de vista '$want{type}' no existe (cnm-control list viewtypes; o un view-type en el estado)"; }
 	}
 
 	# Parent and users
@@ -432,8 +437,11 @@ my (@acc,@err,@warn);
 			push @acc, { kind=>'view', op=>'rename', ref=>$name, name=>$name, from=>$ren->{from}{name}, id=>$v->{id}, cid=>$v->{cid}, cid_ip=>$v->{cid_ip},
 							 live=>($v->{live_metric} ? 1 : 0), text=>"\"$ren->{from}{name}\" -> \"$name\"" };
 		}
+		# Its type renamed in this plan to the one it says: the view-type renames it (UPDATE cfg_views)
+		my $vren = ((($ctx->{catalog} || {})->{'view-type'} || {})->{renamed} || {});
 		my %chg = map { $_ => [ (defined $v->{$_} ? "$v->{$_}" : ''), "$want{$_}" ] }
-					 grep { defined $want{$_} && ((! defined $v->{$_}) || ("$v->{$_}" ne "$want{$_}")) } qw(type itil_type global);
+					 grep { defined $want{$_} && ((! defined $v->{$_}) || ("$v->{$_}" ne "$want{$_}")) }
+					 grep { ! (($_ eq 'type') && defined $v->{type} && (($vren->{lc $v->{type}} // "\0") eq "$want{type}")) } qw(type itil_type global);
 		push @acc, { kind=>'view', op=>'update', ref=>$name, name=>$name, id=>$v->{id}, cid=>$v->{cid}, cid_ip=>$v->{cid_ip},
 						 live=>($v->{live_metric} ? 1 : 0), changes=>\%chg,
 						 text=>"\"$name\" ".join(', ', map { "$_ '$chg{$_}[0]' -> '$chg{$_}[1]'" } sort keys %chg) } if (%chg);

@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.57';
+$VERSION='0.58';
 use strict;
 use JSON;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
@@ -35,6 +35,7 @@ use CNMControl::Kind::Monitor;
 use CNMControl::Kind::MetricDef;
 use CNMControl::Kind::AlertResponse;
 use CNMControl::Kind::Setting;
+use CNMControl::Kind::Catalog;
 require Exporter;
 our @ISA = qw(Exporter);
 our @EXPORT_OK = qw(kinds validate_state make_plan apply_plan plan_text summary blocked delete_counts check_deletes backup_deletes sql_rows);
@@ -48,6 +49,9 @@ my %KINDS = (
 	'metric-def' => 'CNMControl::Kind::MetricDef',
 	'alert-response' => 'CNMControl::Kind::AlertResponse',
 	'setting' => 'CNMControl::Kind::Setting',
+	'device-type' => 'CNMControl::Kind::DeviceType',
+	'view-type'   => 'CNMControl::Kind::ViewType',
+	'ticket-type' => 'CNMControl::Kind::TicketType',
 );
 my %STATE_KEYS = map { $_=>1 } qw(version descr cid resources);
 

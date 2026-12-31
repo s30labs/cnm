@@ -24,7 +24,7 @@ $PRODUCT_FILE = dirname(__FILE__).'/../../rules/limits.json';
 $PRODUCT_FILE = (Cwd::abs_path($PRODUCT_FILE) || $PRODUCT_FILE) if (-e $PRODUCT_FILE);		# list limits: /opt/cnm/control/rules/limits.json
 $LOCAL_FILE   = '/cfg/cnm-control/limits.json';
 
-my %KINDS = map { $_=>1 } qw(view device metric-def monitor metric alert-response);
+my %KINDS = map { $_=>1 } qw(view device metric-def monitor metric alert-response device-type view-type ticket-type);
 
 sub _read {
 my $f=shift;

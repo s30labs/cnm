@@ -39,7 +39,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.57';
+my $VERSION     = '0.58';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -68,10 +68,13 @@ $fpth[$#fpth] list   alert-responses [--search TXT] [--monitor TXT] [--device D]
 $fpth[$#fpth] list   monitors [--search TXT] [--device D]       monitores con su identificador, causa y lo que usan
 $fpth[$#fpth] list   metric-defs [--type latency|xagent] [--search TXT]  metricas propias con su identificador y su uso
 $fpth[$#fpth] list   transports                                  transportes por nombre (nunca su destino)
+$fpth[$#fpth] list   ticket-types                                tipos de ticket
+$fpth[$#fpth] list   apps [--search TXT]                         aplicaciones (aname), para las "apps" de un device-type
 $fpth[$#fpth] list   settings                                    parametros de la configuracion (de un secreto, solo si tiene valor)
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
 $fpth[$#fpth] export --device D [-o FICHERO]                    el estado del dispositivo D (nombre.dominio o IP), para -f
 $fpth[$#fpth] export --alert-response ID [-o FICHERO]          el estado de ese aviso, con su id, para -f
+$fpth[$#fpth] export --catalogs [-o FICHERO]                     tipos de equipo, de vista y de ticket, para -f
 $fpth[$#fpth] export --settings [-o FICHERO]                     los parametros con valor, sin los secretos, para -f
 $fpth[$#fpth] new    profile NOMBRE --from-device D [-o FICHERO] [--force]
                                                           un perfil con la configuracion de D, en
@@ -275,7 +278,7 @@ my %o=();
 # What cnm-control writes (runs, copies, outputs) is only for its user, whatever the umask of who
 # launches it (actionsd: 000; measured, cnm-11-8-test, 9-dic-2026, the copy of a delete with 0666)
 umask(077);
-GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','settings','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','metric=s@','add=s@','remove=s@','in=s','dirs=s','init=s@','no-db','getnext','h|help')
+GetOptionsFromArray(\@ARGS, \%o, 'f|file=s@','profile=s@','inventory=s@','set=s@','json','cid=s','confirm','search=s','type=s','verbose','no-assistant','device=s','from-device=s','monitor=s','transport=s','alert-response=s','settings','catalogs','output|o=s','force','save','plan=s','max-age=s','sync','wait','wait-max=s','allow-delete','max-delete=s','no-backup','metric=s@','add=s@','remove=s@','in=s','dirs=s','init=s@','no-db','getnext','h|help')
 	or usage("opciones no validas");
 if ($o{h}) { print $USAGE; exit 0; }
 my $CID = defined $o{cid} ? $o{cid} : 'default';
@@ -445,9 +448,10 @@ my ($ref)=@_;
 }
 
 sub cmd_export {
+	return cmd_export_catalogs() if ($o{catalogs});
 	return cmd_export_settings() if ($o{settings});
 	return cmd_export_response() if (defined $o{'alert-response'});
-	usage("export: falta --device, --alert-response o --settings") if (! defined $o{device});
+	usage("export: falta --device, --alert-response, --settings o --catalogs") if (! defined $o{device});
 	my ($snap,$rules) = _snapshot($o{device});
 	my ($res,$warn) = CNMControl::Export::build($snap, $rules, 0);
 	my (undef,$err) = validate_state({ version=>1, resources=>$res });
@@ -467,6 +471,17 @@ sub cmd_export_settings {
 	fail(join("\n", 'el estado exportado no es valido (es un fallo de cnm-control):', @$err)) if (@$err);
 	print STDERR "AVISO  $_\n" foreach (@$warn);
 	return _write_out({ version=>1, resources=>$res }, $o{output}, 'estado escrito');
+}
+
+# export --catalogs: the device types (with their apps), the view types and the ticket types
+# (CNMControl::Kind::Catalog)
+sub cmd_export_catalogs {
+	usage("export: --catalogs va solo") if (defined $o{device} || defined $o{'alert-response'} || $o{settings});
+	my $ctx = context();
+	my @res = map { @{ $_->export_all($ctx) } } qw(CNMControl::Kind::DeviceType CNMControl::Kind::ViewType CNMControl::Kind::TicketType);
+	my (undef,$err) = validate_state({ version=>1, resources=>\@res });
+	fail(join("\n", 'el estado exportado no es valido:', @$err)) if (@$err);
+	return _write_out({ version=>1, resources=>\@res }, $o{output}, 'estado escrito');
 }
 
 # export --alert-response ID: one response, with its id (CNMControl::Kind::AlertResponse)
@@ -1270,9 +1285,9 @@ sub list_profiles {
 
 sub cmd_list {
 my ($what)=@_;
-	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | monitors | metric-defs | transports | settings | limits';
+	my $ok = 'views | viewtypes | users | subtypes | fields | types | profiles | plans | alert-responses | monitors | metric-defs | transports | settings | ticket-types | apps | limits';
 	usage("list: $ok") if (! defined $what);
-	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|monitors|metric-defs|transports|settings|limits)$/);
+	usage("list: $ok") if ($what !~ /^(views|viewtypes|users|subtypes|fields|types|profiles|plans|alert-responses|monitors|metric-defs|transports|settings|ticket-types|apps|limits)$/);
 	usage("--monitor y --transport solo valen con list alert-responses")
 		if (($what ne 'alert-responses') && grep { defined $o{$_} } qw(monitor transport));
 	usage("--device solo vale con list alert-responses y list monitors")
@@ -1327,7 +1342,18 @@ my ($what)=@_;
 	elsif ($what eq 'viewtypes') { @head=('tipo de vista'); @rows=@{ $dbh->selectall_arrayref("SELECT name FROM cfg_views_types ORDER BY name") }; }
 	elsif ($what eq 'users')     { @head=('usuario','descripcion'); @rows=@{ $dbh->selectall_arrayref("SELECT login_name,descr FROM cfg_users ORDER BY login_name") }; }
 	elsif ($what eq 'fields') { @head=('campo de usuario'); @rows=@{ $dbh->selectall_arrayref("SELECT descr FROM devices_custom_types ORDER BY descr") }; }
-	else                      { @head=('tipo de dispositivo'); @rows=@{ $dbh->selectall_arrayref("SELECT descr FROM cfg_host_types ORDER BY descr") }; }
+	elsif ($what eq 'apps') {
+		# Only the name and the type: never its parameters (CNMControl::Kind::Catalog, "apps")
+		@head=('aname','nombre','tipo');
+		@rows=@{ $dbh->selectall_arrayref("SELECT aname,name,type FROM cfg_monitor_apps ORDER BY aname") };
+		if (defined $o{search}) { my $q = lc $o{search}; @rows = grep { index(lc("$_->[0] ".($_->[1] // '')), $q) >= 0 } @rows; }
+	}
+	elsif ($what eq 'ticket-types') { @head=('tipo de ticket'); @rows=@{ $dbh->selectall_arrayref("SELECT name FROM note_types ORDER BY name") }; }
+	else {
+		# With its apps (devices_types2app, type=1: CNMControl::Kind::Catalog)
+		@head=('tipo de dispositivo','aplicaciones');
+		@rows=@{ $dbh->selectall_arrayref("SELECT t.descr, IFNULL(GROUP_CONCAT(a.aname ORDER BY a.aname SEPARATOR ','),'') FROM cfg_host_types t LEFT JOIN devices_types2app a ON a.id_host_type=t.id_host_type AND a.type=1 GROUP BY t.id_host_type, t.descr ORDER BY t.descr") };
+	}
 	if ($o{json}) { print JSON->new->canonical(1)->pretty->encode([ map { my $f=$_; +{ map { $head[$_] => $f->[$_] } 0..$#head } } @rows ]); }
 	else { print join("\t",@head),"\n"; print join("\t", map { defined $_ ? $_ : '' } @$_),"\n" foreach (@rows); }
 	return 0;

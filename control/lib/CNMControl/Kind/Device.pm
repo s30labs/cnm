@@ -387,8 +387,15 @@ my (@acc,@err,@warn);
 	$cur ||= {};
 	return _diff_absent($r,$cur,$ctx) if ($r->{absent});
 	my $fqdn = "$r->{name}.$r->{domain}";
-	push @err, "el tipo '$r->{type}' no existe (crear tipos llega en el MVP)"
-		if (defined $r->{type} && ! $ctx->{cache}{types}{$r->{type}});
+	# The type: in the database, or created in this plan (device-type, planned before); not one that
+	# this plan deletes or renames (CNMControl::Kind::Catalog)
+	if (defined $r->{type} && ($r->{type} ne '')) {
+		my $cat = ($ctx->{catalog} || {})->{'device-type'} || {};
+		if ($cat->{gone}{lc $r->{type}} && ! $cat->{new}{lc $r->{type}}) { push @err, "el tipo '$r->{type}' se borra o se renombra en este mismo estado"; }
+		elsif (! $ctx->{cache}{types}{$r->{type}} && ! (defined $cat->{new}{lc $r->{type}} && ($cat->{new}{lc $r->{type}} eq $r->{type}))) {
+			push @err, "el tipo '$r->{type}' no existe (cnm-control list types; o un device-type en el estado)";
+		}
+	}
 	foreach my $k (sort keys %{$r->{fields} || {}}) {
 		push @err, "el campo de usuario '$k' no existe (cnm-control list fields)" if (! $ctx->{cache}{fields}{uc $k});
 	}
@@ -527,6 +534,8 @@ my ($r,$d,$fqdn,$id,$op,$ctx,$acc,$err,$new)=@_;
 	foreach my $a (qw(type critic geodata status)) {
 		next if (! defined $r->{$a});
 		my $now = defined $d->{$a} ? "$d->{$a}" : '';
+		# Its type renamed in this plan to the one it says: the device-type renames it (UPDATE devices)
+		next if (($a eq 'type') && ((((($ctx->{catalog} || {})->{'device-type'} || {})->{renamed} || {})->{lc $now} // "\0") eq "$r->{$a}"));
 		$chg{$a} = [ $now, "$r->{$a}" ] if ($now ne "$r->{$a}");
 	}
 	my $v3show;

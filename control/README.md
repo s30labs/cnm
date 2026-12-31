@@ -539,6 +539,39 @@ Un parámetro de una **lista cerrada** (`cnm-control list settings`), donde lo g
   - Varios valores, separados por un espacio: hasta 4 servidores NTP, 3 DNS (glibc usa 3) y 6
     dominios.
 
+## Catálogos: tipos de equipo, de vista y de ticket (desde 0.58)
+
+Los nombres que usan los equipos (`type`), las vistas (`fields.type`) y los tickets de las
+alertas, como en la consola (`mod_conf_misc_device_type.php`, `_view_type.php`,
+`_ticket_type.php`). Se identifican por el nombre, sin mayúsculas; van antes que las vistas y los
+equipos, así que un equipo o una vista del mismo estado puede usar un tipo que se crea en él.
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "device-type", "name": "Servidores Linux", "apps": ["app_linux_reboot"] },
+  { "kind": "device-type", "name": "Routers", "from": "Router" },
+  { "kind": "view-type",   "name": "Sedes" },
+  { "kind": "ticket-type", "name": "Consulta", "state": "absent" } ] }
+```
+
+- **Renombrar** (`"from"`: el nombre que tiene ahora): cambia también el tipo de sus equipos o de
+  sus vistas; las alertas guardan el id del tipo de ticket y no cambian. Si ya existe `name` y no
+  `from`, ya está hecho; si existen los dos, es un error. Un equipo o una vista del mismo estado
+  con el nombre nuevo no tiene cambio propio; con el viejo, es un error.
+- **`apps`** (solo `device-type`): las aplicaciones de la barra de sus equipos
+  (`devices_types2app`, `type=1`); la lista entera, y tienen que existir (`cnm-control list apps`,
+  solo su `aname`, su nombre y su tipo). Sin `apps`, no se tocan. La consola, al guardarlas, borra
+  también las filas de `type=0`; `cnm-control` las deja.
+- **Borrar** (`"state": "absent"`, solo con `-f`): solo si nada lo usa (la consola dejaría el
+  tipo vacío en sus equipos o vistas); si no, el error dice cuántos. Un tipo de equipo se borra con
+  todas sus filas de `devices_types2app`. Copia en el directorio de la ejecución y tope
+  `max_delete` de 2 por catálogo.
+- Los nombres no admiten comillas, `\`, `` ` ``, `;`, `<` ni `>`; hasta 255 caracteres (100 los de
+  vista: `cfg_views.type` es `varchar(100)`). Un nombre en dos recursos del mismo catálogo
+  (renombrar uno y crear otro con el nombre viejo) son dos pasos.
+- `cnm-control list types` (con sus apps), `list viewtypes`, `list ticket-types`; y
+  `cnm-control export --catalogs` saca los tres catálogos como estado.
+
 ## Copiar un dispositivo: `export` y `new profile`
 
 ```
