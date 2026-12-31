@@ -528,6 +528,16 @@ Un parámetro de una **lista cerrada** (`cnm-control list settings`), donde lo g
   antes de tocar `cnm_config`: si ha cambiado desde el plan, no se cambia nada.
 - `cnm-control export --settings` saca los que tienen valor, sin los secretos (los dice en un
   aviso), para partir de ahí.
+- **El sistema** (desde 0.57), escrito directamente, sin los roles de la instalación:
+  - `ntpserver`: en `/cfg/cnm_vars.yml`, de donde lo toma el rol `ntp` si se vuelve a ejecutar el
+    playbook, y en lo aplicado. En Debian 11, el servidor de la línea `/usr/sbin/ntpdate …` de
+    `/etc/cron.hourly/ntpdate`; en Debian 13, `/etc/systemd/timesyncd.conf.d/cnm.conf`
+    (`[Time]`, `NTP=…`) y un reinicio de `systemd-timesyncd`. Si lo aplicado no es lo de
+    `cnm_vars.yml` (un cambio desde la consola), el plan lo dice y lo vuelve a escribir.
+  - `dns_servers` y `dns_search`: en `/etc/resolv.conf`. Solo cambian las líneas `nameserver`, y
+    `search` o `domain` (se escribe `search`); `options` y los comentarios se quedan.
+  - Varios valores, separados por un espacio: hasta 4 servidores NTP, 3 DNS (glibc usa 3) y 6
+    dominios.
 
 ## Copiar un dispositivo: `export` y `new profile`
 

@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.56';
+$VERSION='0.57';
 use strict;
 use JSON;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);

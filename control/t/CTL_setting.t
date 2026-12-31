@@ -128,7 +128,11 @@ like($se // '', qr/mas de 4096 bytes/, 'secreto: rechaza un fichero grande');
 #--- plan and apply ------------------------------------------------------------------
 wfile($conf, $CONF0, 0640);
 my $dbh = FakeDBH->new(ldap_host=>'', ldap_port=>'389', ldap_connection_passwd=>'ldap-vieja', max_days_event=>'90');
-my $ctx = { dbh=>$dbh, cid=>'default', onm_conf=>$conf };
+my %SYSF = map { $_ => "$dir/sys-$_" } qw(vars resolv cron dropin);
+wfile($SYSF{vars}, "---\n# CNM Global Vars\n\nkey: gpl\nntpserver: pool.ntp.org\nmtu: 1450\n", 0600);
+wfile($SYSF{resolv}, "nameserver 10.0.0.1\n", 0644);
+wfile($SYSF{cron}, "#!/bin/bash\n\n/usr/sbin/ntpdate pool.ntp.org  > /tmp/ntpdate.out 2>&1\nCODE=\$?\n", 0755);
+my $ctx = { dbh=>$dbh, cid=>'default', onm_conf=>$conf, sys=>{ %SYSF }, debian=>11 };
 wfile("$dir/ldap.pwd", "ldap.Nueva-1\n", 0600);
 my @want = ({ name=>'ldap_host', value=>'ldap.example.com' }, { name=>'ldap_port', value=>'389' },
 				{ name=>'ldap_connection_passwd', value_file=>"$dir/ldap.pwd" }, { name=>'max_days_event', value=>'30' },
@@ -228,5 +232,100 @@ SKIP: {
 	is(rfile($conf), "NOTIF_MX = a.b\n", '... y el fichero, igual');
 }
 chmod 0700, $dir;
+
+#--- the system (stage 2, S10 to S16) ---------------------------------------------------
+foreach my $x ([ 'ntpserver', 'ntp1.example.com ntp2.example.com', '' ], [ 'ntpserver', 'a.b  c.d', qr/un solo espacio/ ],
+					[ 'ntpserver', 'a b c d e', qr/como mucho 4/ ], [ 'ntpserver', 'a.b c;d', qr/'c;d' no es un nombre/ ],
+					[ 'dns_servers', '10.0.0.1 fe80::1', '' ], [ 'dns_servers', '10.0.0.256', qr/'10\.0\.0\.256' no es una IP/ ],
+					[ 'dns_servers', '1.1.1.1 2.2.2.2 3.3.3.3 4.4.4.4', qr/como mucho 3 servidores DNS/ ], [ 'dns_servers', 'ns.local', qr/no es una IP/ ],
+					[ 'dns_search', 'example.com b.org', '' ], [ 'dns_search', 'a_b.com', qr/no es un dominio/ ],
+					[ 'dns_search', 'a b c d e f g', qr/como mucho 6/ ], [ 'dns_search', '-a.com', qr/no es un dominio/ ]) {
+	my (undef,$e) = $S->validate({ kind=>'setting', name=>$x->[0], value=>$x->[1] });
+	if (ref $x->[2]) { like($e // '', $x->[2], "validate $x->[0] '$x->[1]': rechaza"); } else { is($e, undef, "validate $x->[0] '$x->[1]': acepta"); }
+}
+
+sub sysctx { my (%o)=@_; return { dbh=>FakeDBH->new(), onm_conf=>$conf, sys=>{ %SYSF, %{$o{sys}||{}} }, debian=>$o{debian}, restart=>$o{restart} }; }
+my $CRON0 = "#!/bin/bash\n\n/usr/sbin/ntpdate pool.ntp.org  > /tmp/ntpdate.out 2>&1\nCODE=\$?\n";
+my $VARS0 = "---\n# CNM Global Vars\n\nkey: gpl\nntpserver: pool.ntp.org\nmtu: 1450\n";
+
+# Debian 11: cnm_vars.yml and the line of the cron
+wfile($SYSF{vars}, $VARS0, 0600); wfile($SYSF{cron}, $CRON0, 0755);
+my $c11 = sysctx(debian=>11);
+($p) = plan_of($c11, { name=>'ntpserver', value=>'ntp1.local ntp2.local' });
+is($p->{actions}[0]{text}, "ntpserver ($SYSF{vars} y $SYSF{cron}): 'pool.ntp.org' -> 'ntp1.local ntp2.local'", 'D11 plan: cnm_vars.yml y el cron');
+$e = apply_plan($c11, $p);
+is_deeply($e, [], 'D11 apply: sin errores');
+is(rfile($SYSF{vars}), $VARS0 =~ s/ntpserver: pool\.ntp\.org/ntpserver: ntp1.local ntp2.local/r, 'D11 apply: cnm_vars.yml, solo la linea ntpserver');
+is((stat($SYSF{vars}))[2] & 07777, 0600, '... conserva su modo (600)');
+is(rfile($SYSF{cron}), $CRON0 =~ s/pool\.ntp\.org/ntp1.local ntp2.local/r, 'D11 apply: el cron, solo el servidor de su linea');
+is((stat($SYSF{cron}))[2] & 07777, 0755, '... conserva su modo (755)');
+($p) = plan_of($c11, { name=>'ntpserver', value=>'ntp1.local ntp2.local' });
+is(scalar(@{$p->{actions}}), 0, 'D11 plan otra vez: nada');
+wfile($SYSF{cron}, $CRON0 =~ s/pool\.ntp\.org/otro.local/r, 0755);
+($p) = plan_of($c11, { name=>'ntpserver', value=>'ntp1.local ntp2.local' });
+like($p->{actions}[0]{text} // '', qr/'ntp1\.local ntp2\.local' -> 'ntp1\.local ntp2\.local' \(aplicado: 'otro\.local'\)$/, 'D11: lo aplicado distinto de cnm_vars.yml (la consola): se vuelve a escribir');
+like(join(' ', @{$p->{warnings}}), qr/lo aplicado .*'otro\.local'.* no es lo de/, '... con un aviso');
+my %ls = map { $_->{nombre} => $_ } @{ $S->listing($c11) };
+is($ls{ntpserver}{valor}, "ntp1.local ntp2.local (aplicado: 'otro.local')", 'list: el NTP, con lo aplicado si es distinto');
+apply_plan($c11, $p);
+like(rfile($SYSF{cron}), qr/ntpdate ntp1\.local ntp2\.local  >/, '... y queda igual que cnm_vars.yml');
+($p) = plan_of(sysctx(debian=>11, sys=>{ cron=>"$dir/no-cron" }), { name=>'ntpserver', value=>'a.b' });
+like(join(' ', @{$p->{errors}}), qr/el rol ntp no esta instalado/, 'D11 sin el cron: error');
+wfile("$dir/cron-raro", "#!/bin/bash\nntpdate x\n", 0755);
+($p) = plan_of(sysctx(debian=>11, sys=>{ cron=>"$dir/cron-raro" }), { name=>'ntpserver', value=>'a.b' });
+like(join(' ', @{$p->{errors}}), qr/no tiene la linea "\/usr\/sbin\/ntpdate SERVIDOR/, 'D11 con un cron que no es el del rol: error');
+($p) = plan_of(sysctx(debian=>12), { name=>'ntpserver', value=>'a.b' });
+like(join(' ', @{$p->{errors}}), qr/Debian 12: cnm-control solo sabe el NTP de Debian 11 y 13/, 'otro Debian: error');
+
+# Debian 13: the drop-in of timesyncd and its restart
+my @restarts=();
+wfile($SYSF{vars}, $VARS0, 0600); wfile($SYSF{dropin}, "[Time]\nNTP=pool.ntp.org\n", 0644);
+my $c13 = sysctx(debian=>13, restart=>sub { push @restarts, shift; return undef; });
+($p) = plan_of($c13, { name=>'ntpserver', value=>'ntp.local' });
+is($p->{actions}[0]{text}, "ntpserver ($SYSF{vars} y $SYSF{dropin}): 'pool.ntp.org' -> 'ntp.local'", 'D13 plan: cnm_vars.yml y el drop-in');
+$e = apply_plan($c13, $p);
+is_deeply($e, [], 'D13 apply: sin errores');
+is(rfile($SYSF{dropin}), "[Time]\nNTP=ntp.local\n", 'D13 apply: el drop-in, como lo escribe el rol');
+is_deeply(\@restarts, ['systemd-timesyncd'], '... y un reinicio de systemd-timesyncd');
+like(rfile($SYSF{vars}), qr/^ntpserver: ntp\.local$/m, '... y cnm_vars.yml');
+my $c13f = sysctx(debian=>13, restart=>sub { return 'rc=1'; });
+($p) = plan_of($c13f, { name=>'ntpserver', value=>'ntp2.local' });
+$e = apply_plan($c13f, $p);
+like(join(' ', @$e), qr/rc=1; .*valor nuevo, pero falta reiniciar systemd-timesyncd/, 'D13: si falla el reinicio, lo dice');
+like(rfile($SYSF{vars}), qr/^ntpserver: ntp2\.local$/m, '... y cnm_vars.yml se queda como lo escrito, igual que el drop-in');
+wfile($SYSF{vars}, $VARS0, 0600);
+my $c13n = sysctx(debian=>13, sys=>{ dropin=>"$dir/no/existe/cnm.conf" }, restart=>sub { undef });
+($p) = plan_of($c13n, { name=>'ntpserver', value=>'ntp3.local' });
+like($p->{actions}[0]{text} // '', qr/\(aplicado: ''\)$/, 'D13 sin drop-in: lo aplicado esta vacio');
+$e = apply_plan($c13n, $p);
+like(join(' ', @$e), qr/no\/existe: .*vuelve a estar como antes/, 'D13: si no se puede escribir el drop-in, error');
+is(rfile($SYSF{vars}), $VARS0, '... y cnm_vars.yml vuelve a estar como antes');
+unlink $SYSF{dropin};
+my $c13c = sysctx(debian=>13, restart=>sub { undef });
+($p) = plan_of($c13c, { name=>'ntpserver', value=>'ntp4.local' });
+apply_plan($c13c, $p);
+is(rfile($SYSF{dropin}), "[Time]\nNTP=ntp4.local\n", 'D13 sin drop-in: se crea');
+is((stat($SYSF{dropin}))[2] & 07777, 0644, '... con modo 644');
+
+# resolv.conf
+wfile($SYSF{resolv}, "nameserver 10.0.0.1\nnameserver 10.0.0.2\nnameserver 10.0.0.3\nnameserver 10.0.0.4\noptions use-vc\n", 0644);
+my $cr = sysctx(debian=>11);
+($p) = plan_of($cr, { name=>'dns_servers', value=>'10.9.9.1 10.9.9.2' }, { name=>'dns_search', value=>'example.com' });
+like(join(' ', @{$p->{warnings}}), qr/4 nameserver en .*glibc solo usa los 3 primeros/, 'resolv: aviso si hay mas de 3 nameserver');
+is($p->{actions}[0]{text}, "dns_servers ($SYSF{resolv}): '10.0.0.1 10.0.0.2 10.0.0.3 10.0.0.4' -> '10.9.9.1 10.9.9.2'", 'resolv plan: los DNS');
+is($p->{actions}[1]{op}, 'add', 'resolv plan: sin search ni domain, se anade');
+$e = apply_plan($cr, $p);
+is_deeply($e, [], 'resolv apply: sin errores');
+is(rfile($SYSF{resolv}), "search example.com\nnameserver 10.9.9.1\nnameserver 10.9.9.2\noptions use-vc\n", 'resolv apply: los nameserver en su sitio, search arriba, options se queda');
+wfile($SYSF{resolv}, "# generado\ndomain example.com\nnameserver 10.1.1.1\n", 0644);
+($p) = plan_of($cr, { name=>'dns_search', value=>'b.org c.net' });
+is($p->{actions}[0]{text}, "dns_search ($SYSF{resolv}): 'example.com' -> 'b.org c.net'", 'resolv: domain se lee como search');
+apply_plan($cr, $p);
+is(rfile($SYSF{resolv}), "# generado\nsearch b.org c.net\nnameserver 10.1.1.1\n", 'resolv: domain se cambia por search; lo demas, igual');
+($p) = plan_of($cr, { name=>'dns_servers', value=>'10.2.2.2' });
+wfile($SYSF{resolv}, "nameserver 10.7.7.7\n", 0644);
+$e = apply_plan($cr, $p);
+like(join(' ', @$e), qr/dns_servers: vale '10\.7\.7\.7' y el plan esperaba '10\.1\.1\.1'.*no se ha cambiado nada/, 'resolv: cambiado desde el plan, nada');
+is(rfile($SYSF{resolv}), "nameserver 10.7.7.7\n", '... sigue igual');
 
 done_testing();

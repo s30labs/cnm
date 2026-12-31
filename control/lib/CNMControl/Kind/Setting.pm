@@ -30,6 +30,22 @@
 #	:129; REG-GUI-Seguridad 4.208); the other LDAP texts, without the quote ', because the same
 #	command puts them between quotes.
 #
+#	  sys   the system, written directly and not with the installation roles (D2b of 30-dic-2026;
+#	        stage 2, S10 to S16):
+#	        ntpserver: /cfg/cnm_vars.yml (where the role ntp takes it, so that a new run of the
+#	          playbook keeps it) and what is applied: Debian 11, the host in the line
+#	          "/usr/sbin/ntpdate HOST  > ..." of /etc/cron.hourly/ntpdate (os/debian11/roles/ntp/
+#	          templates/ntpdate.j2); Debian 13, /etc/systemd/timesyncd.conf.d/cnm.conf with the
+#	          content of os/debian13/roles/ntp/tasks/main.yml ("[Time]", "NTP=HOST") and a restart
+#	          of systemd-timesyncd. If what is applied fails, cnm_vars.yml goes back as it was.
+#	        dns_servers, dns_search: /etc/resolv.conf (nobody manages it on the appliances: fixed
+#	          addresses, no resolver services; measured 30-dic). Only the lines nameserver, and
+#	          search and domain, change; the rest (options, comments) stays. The console writes
+#	          "search" and does not read "domain" (custom_pro onm/inc/Store.php:561-626); glibc
+#	          takes the last of the two: both are read, and "search" is written.
+#	        Values separated by one space: up to 4 NTP servers, 3 DNS servers (glibc uses 3) and
+#	        6 search domains.
+#
 #	Identity: the name, without case; it is written as the list says (S3).
 #	listing(): cnm-control list settings. export_all(): cnm-control export --settings, without
 #	the secrets (S7).
@@ -37,7 +53,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Setting;
-$VERSION='0.1';
+$VERSION='0.2';
 use strict;
 use File::Basename qw(dirname);
 use File::Temp qw(tempfile);
@@ -71,7 +87,14 @@ my %CAT = (
 	NOTIF_FROM_NAME         => [ 'file', 'text' ],
 	NOTIF_SUBJECT           => [ 'file', 'text' ],
 	WWW_SERVER_URL          => [ 'file', 'urls' ],
+	ntpserver               => [ 'sys', 'hostlist' ],
+	dns_servers             => [ 'sys', 'iplist' ],
+	dns_search              => [ 'sys', 'domlist' ],
 );
+
+# The files of the system (S11); a test puts others in $ctx->{sys}
+our %SYS = ( vars=>'/cfg/cnm_vars.yml', resolv=>'/etc/resolv.conf', cron=>'/etc/cron.hourly/ntpdate',
+				 dropin=>'/etc/systemd/timesyncd.conf.d/cnm.conf', debian=>'/etc/debian_version' );
 my %BYLC = map { lc($_) => $_ } keys %CAT;
 
 sub order { return 5; }		# nothing depends on them; first, so that a failure stops the rest
@@ -107,6 +130,25 @@ my ($t,$v)=@_;
 	if ($t eq 'ldappwd')  {
 		return ($v =~ m{^[A-Za-z0-9._,+=@%^~:/!\-]+$}) ? ''
 			: 'solo letras, numeros y . _ , + = @ % ^ ~ : / ! - (la consola la pone sin comillas en una orden: REG-GUI-Seguridad 4.208)';
+	}
+	if ($t =~ /^(hostlist|iplist|domlist)$/) {
+		return 'los valores van separados por un solo espacio' if ($v =~ /\s\s|\t/);
+		my @l = split(/ /, $v);
+		my ($max,$what) = ($t eq 'hostlist') ? (4,'servidores NTP') : ($t eq 'iplist') ? (3,'servidores DNS (glibc usa 3)') : (6,'dominios de busqueda');
+		return 'falta al menos un valor' if (! @l);
+		return "como mucho $max $what" if (@l > $max);
+		foreach my $x (@l) {
+			if ($t eq 'hostlist') { my $e = value_error('host', $x); return "'$x' $e" if ($e); }
+			elsif ($t eq 'iplist') {
+				next if (($x =~ /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/) && ! grep { $_ > 255 } ($1,$2,$3,$4));
+				next if (($x =~ /^[0-9A-Fa-f:]+$/) && ($x =~ /:.*:/));
+				return "'$x' no es una IP";
+			}
+			else {
+				return "'$x' no es un dominio" if (($x !~ /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/) || (length($x) > 253));
+			}
+		}
+		return '';
 	}
 	if (($t eq 'text') || ($t eq 'secret')) { return ''; }
 	return "tipo '$t' desconocido";
@@ -194,6 +236,7 @@ my ($c,$ctx,$rs)=@_;
 			"SELECT cnm_key,cnm_value FROM cnm_config WHERE cnm_key IN (".join(',', ('?') x @db).")", undef, map { $_->{name} } @db) };
 		foreach my $r (@db) { $cur{lc $r->{name}} = exists $rows{$r->{name}} ? { exists=>1, value=>(defined $rows{$r->{name}} ? $rows{$r->{name}} : '') } : { exists=>0 }; }
 	}
+	foreach my $r (grep { where($_->{name}) eq 'sys' } @$rs) { $cur{lc $r->{name}} = read_sys($ctx, $r->{name}); }
 	my @fi = grep { where($_->{name}) eq 'file' } @$rs;
 	if (@fi) {
 		my ($l,$e) = _read_lines(conf_path($ctx));
@@ -203,6 +246,75 @@ my ($c,$ctx,$rs)=@_;
 		}
 	}
 	return \%cur;
+}
+
+#----------------------------------------------------------------------------
+# The system (S10 to S16)
+#----------------------------------------------------------------------------
+sub sys_path { my ($ctx,$k)=@_; return ($ctx->{sys} && $ctx->{sys}{$k}) ? $ctx->{sys}{$k} : $SYS{$k}; }
+
+# debian($ctx) -> the major version (11, 13), or undef
+sub debian {
+my ($ctx)=@_;
+	return $ctx->{debian} if ($ctx->{debian});
+	my ($l) = _read_lines(sys_path($ctx,'debian'));
+	return ($l && @$l && ($l->[0] =~ /^(\d+)/)) ? $1 : undef;
+}
+
+# ntp_applied($ctx) -> ({ file, value }, $error): what the system uses now
+sub ntp_applied {
+my ($ctx)=@_;
+	my $d = debian($ctx);
+	return (undef, 'no se sabe la version de Debian ('.sys_path($ctx,'debian').')') if (! $d);
+	if ($d == 11) {
+		my $f = sys_path($ctx,'cron');
+		my ($l,$e) = _read_lines($f); return (undef, "$e: el rol ntp no esta instalado") if ($e);
+		my @m = map { /^\s*\/usr\/sbin\/ntpdate\s+(.*?)\s+>/ ? $1 : () } @$l;
+		return (undef, "$f no tiene la linea \"/usr/sbin/ntpdate SERVIDOR  > ...\" del rol ntp") if (@m != 1);
+		return ({ file=>$f, value=>$m[0] }, undef);
+	}
+	if ($d == 13) {
+		my $f = sys_path($ctx,'dropin');
+		return ({ file=>$f, value=>'', missing=>1 }, undef) if (! -e $f);
+		my ($l,$e) = _read_lines($f); return (undef, $e) if ($e);
+		my @m = map { /^NTP=(.*?)\s*$/ ? $1 : () } @$l;
+		return ({ file=>$f, value=>(@m ? $m[-1] : '') }, undef);
+	}
+	return (undef, "Debian $d: cnm-control solo sabe el NTP de Debian 11 y 13");
+}
+
+# vars_ntp(\@lines) -> value of the last line "ntpserver: X" (without quotes), or undef
+sub vars_ntp {
+my ($l)=@_;
+	my $v;
+	foreach (@$l) { if (/^ntpserver:\s*(.*?)\s*$/) { $v=$1; $v =~ s/^(['"])(.*)\1$/$2/; } }
+	return $v;
+}
+
+# resolv(\@lines) -> { dns_servers=>'a b', dns_search=>'x y', n_ns=>N } (glibc: the last of search and domain)
+sub resolv {
+my ($l)=@_;
+	my (@ns,$se);
+	foreach (@$l) {
+		next if (/^\s*[#;]/);
+		push @ns, $1 if (/^\s*nameserver\s+(\S+)/);
+		$se = join(' ', split(/\s+/, $1)) if (/^\s*(?:search|domain)\s+(.*?)\s*$/);
+	}
+	return { dns_servers=>join(' ',@ns), dns_search=>(defined $se ? $se : ''), n_ns=>scalar(@ns), has_search=>(defined $se ? 1 : 0) };
+}
+
+sub read_sys {
+my ($ctx,$n)=@_;
+	if ($n eq 'ntpserver') {
+		my ($l,$e) = _read_lines(sys_path($ctx,'vars')); return { error=>$e } if ($e);
+		my $v = vars_ntp($l);
+		my ($a,$ae) = ntp_applied($ctx);
+		return { exists=>(defined $v ? 1 : 0), value=>(defined $v ? $v : ''), applied=>$a, applied_error=>$ae };
+	}
+	my ($l,$e) = _read_lines(sys_path($ctx,'resolv')); return { error=>$e } if ($e);
+	my $r = resolv($l);
+	my $exists = ($n eq 'dns_servers') ? ($r->{n_ns} ? 1 : 0) : $r->{has_search};
+	return { exists=>$exists, value=>$r->{$n}, n_ns=>$r->{n_ns} };
 }
 
 #----------------------------------------------------------------------------
@@ -216,6 +328,25 @@ my ($c,$r,$cur,$ctx)=@_;
 		if (($w eq 'db') && ! $cur->{exists});
 	my @warn = ();
 	push @warn, "esta $cur->{n} veces en ".conf_path($ctx).": se cambian todas" if (($w eq 'file') && $cur->{exists} && ($cur->{n} > 1));
+	if ($w eq 'sys') {
+		my $v = $r->{value};
+		if ($n eq 'ntpserver') {
+			return ([], [ $cur->{applied_error} ], \@warn) if ($cur->{applied_error});
+			my $ap = $cur->{applied};
+			push @warn, "lo aplicado ($ap->{file}: '$ap->{value}') no es lo de ".sys_path($ctx,'vars')." ('$cur->{value}'): se vuelve a escribir"
+				if ($cur->{exists} && ($ap->{value} ne $cur->{value}));
+			return ([], [], \@warn) if ($cur->{exists} && ($cur->{value} eq $v) && ($ap->{value} eq $v));
+			return ([ { kind=>'setting', op=>($cur->{exists} ? 'update' : 'add'), ref=>$n, name=>$n, where=>'sys',
+							before=>($cur->{exists} ? $cur->{value} : undef), applied=>$ap->{value}, value=>$v,
+							text=>"$n (".sys_path($ctx,'vars')." y $ap->{file}): ".($cur->{exists} ? "'$cur->{value}'" : '(no esta)')." -> '$v'".
+									(($ap->{value} ne $cur->{value}) ? " (aplicado: '$ap->{value}')" : '') } ], [], \@warn);
+		}
+		push @warn, "$cur->{n_ns} nameserver en ".sys_path($ctx,'resolv').": glibc solo usa los 3 primeros" if (($n eq 'dns_servers') && ($cur->{n_ns} > 3));
+		return ([], [], \@warn) if ($cur->{exists} && ($cur->{value} eq $v));
+		return ([ { kind=>'setting', op=>($cur->{exists} ? 'update' : 'add'), ref=>$n, name=>$n, where=>'sys',
+						before=>($cur->{exists} ? $cur->{value} : undef), value=>$v,
+						text=>"$n (".sys_path($ctx,'resolv')."): ".($cur->{exists} ? "'$cur->{value}'" : '(no esta)')." -> '$v'" } ], [], \@warn);
+	}
 	my $where = ($w eq 'db') ? 'cnm_config' : conf_path($ctx);
 	if (is_secret($n)) {
 		my ($s,$e) = read_secret($r->{value_file});
@@ -258,9 +389,12 @@ sub apply {
 my ($c,$ctx,$acc)=@_;
 	my @db = grep { $_->{where} eq 'db' } @$acc;
 	my @fi = grep { $_->{where} eq 'file' } @$acc;
+	my @sy = grep { $_->{where} eq 'sys' } @$acc;
 	my @err = ();
-	# /cfg/onm.conf is checked before touching cnm_config: a plan that cannot write it changes nothing
+	# /cfg/onm.conf and the system are checked before touching cnm_config: a plan that cannot
+	# write them changes nothing
 	if (@fi) { my (undef,$e) = _file_content($ctx, \@fi); return [ conf_path($ctx).": $e (no se ha cambiado nada)" ] if ($e); }
+	if (@sy) { my $e = _sys_check($ctx, \@sy); return [ "$e (no se ha cambiado nada)" ] if ($e); }
 	if (@db) {
 		my $dbh = $ctx->{dbh};
 		eval {
@@ -280,9 +414,112 @@ my ($c,$ctx,$acc)=@_;
 	}
 	if (@fi) {
 		my $e = _apply_file($ctx, \@fi);
-		push @err, conf_path($ctx).": $e".(@db ? ' (cnm_config ya se ha cambiado)' : '') if ($e);
+		if ($e) { push @err, conf_path($ctx).": $e".(@db ? ' (cnm_config ya se ha cambiado)' : ''); return \@err; }
+	}
+	if (@sy) {
+		my $e = _apply_sys($ctx, \@sy);
+		push @err, $e.((@db || @fi) ? ' (lo demas del plan ya se ha cambiado)' : '') if ($e);
 	}
 	return \@err;
+}
+
+# _sys_check($ctx, \@actions) -> error or undef: the value before of the plan, now (S6)
+sub _sys_check {
+my ($ctx,$acc)=@_;
+	foreach my $x (@$acc) {
+		my $cur = read_sys($ctx, $x->{name});
+		return "$x->{name}: $cur->{error}" if ($cur->{error});
+		return "$x->{name}: $cur->{applied_error}" if ($cur->{applied_error});
+		my $b = _check_before($x, $cur->{exists}, $cur->{value}); return $b if ($b);
+		return "$x->{name}: lo aplicado vale '$cur->{applied}{value}' y el plan esperaba '$x->{applied}'; ha cambiado desde el plan"
+			if (($x->{name} eq 'ntpserver') && ($cur->{applied}{value} ne $x->{applied}));
+	}
+	return undef;
+}
+
+# _write_atomic($file, \@lines, \@stat or undef) -> error or undef. With @stat, its owner, group and
+# mode; without it (a new file), root, 0644.
+sub _write_atomic {
+my ($f,$out,$st)=@_;
+	my ($th,$tmp) = eval { tempfile('.cnmcontrol.XXXXXX', DIR=>dirname($f)) };
+	return "no se puede crear el temporal en ".dirname($f).": ".($@ || $!) if (! $th);
+	my $ok = eval {
+		print $th @$out or die "$!\n";
+		$th->flush or die "$!\n"; close($th) or die "$!\n";
+		chown(($st ? ($st->[4], $st->[5]) : (0, 0)), $tmp) or die "chown: $!\n";
+		chmod(($st ? ($st->[2] & 07777) : 0644), $tmp) or die "chmod: $!\n";
+		rename($tmp, $f) or die "rename: $!\n";
+		1;
+	};
+	if (! $ok) { my $m=$@; chomp $m; unlink $tmp; return "$f: no se ha podido escribir ($m); no ha cambiado"; }
+	return undef;
+}
+
+sub _restart_timesyncd {
+my ($ctx)=@_;
+	return $ctx->{restart}->('systemd-timesyncd') if ($ctx->{restart});
+	my $rc = system('/bin/systemctl', 'restart', 'systemd-timesyncd');
+	return ($rc == 0) ? undef : 'systemctl restart systemd-timesyncd: rc='.($rc >> 8);
+}
+
+sub _apply_sys {
+my ($ctx,$acc)=@_;
+	my %x = map { $_->{name} => $_ } @$acc;
+	if ($x{ntpserver}) {
+		my $v = $x{ntpserver}{value};
+		# 1. /cfg/cnm_vars.yml, keeping what it had to put it back if what is applied fails
+		my $vf = sys_path($ctx,'vars'); my @vst = stat($vf);
+		my ($vl,$e) = _read_lines($vf); return "$vf: $e" if ($e);
+		my $done=0;
+		my @vo = map { (/^ntpserver:/) ? do { $done=1; "ntpserver: $v\n" } : $_ } @$vl;
+		if (! $done) { $vo[-1] .= "\n" if (@vo && ($vo[-1] !~ /\n$/)); push @vo, "ntpserver: $v\n"; }
+		$e = _write_atomic($vf, \@vo, \@vst); return $e if ($e);
+		# 2. What is applied, as the role ntp of each Debian writes it
+		my ($ae,$written) = _apply_ntp($ctx, $v);
+		if ($ae && $written) { return "ntpserver: $ae; $vf y lo aplicado tienen el valor nuevo, pero falta reiniciar systemd-timesyncd"; }
+		if ($ae) {
+			my $re = _write_atomic($vf, $vl, \@vst);
+			return "ntpserver: $ae; ".($re ? "y $vf NO se ha podido devolver: $re" : "$vf vuelve a estar como antes");
+		}
+	}
+	if ($x{dns_servers} || $x{dns_search}) {
+		my $rf = sys_path($ctx,'resolv'); my @rst = stat($rf);
+		my ($rl,$e) = _read_lines($rf); return "$rf: $e" if ($e);
+		my @out=(); my %put=();
+		foreach my $l (@$rl) {
+			my $t = ($l =~ /^\s*nameserver\s/) ? 'ns' : ($l =~ /^\s*(?:search|domain)(?:\s|$)/) ? 'se' : '';
+			if (($t eq 'ns') && $x{dns_servers}) { push @out, map { "nameserver $_\n" } split(/ /, $x{dns_servers}{value}) if (! $put{ns}++); next; }
+			if (($t eq 'se') && $x{dns_search})  { push @out, "search $x{dns_search}{value}\n" if (! $put{se}++); next; }
+			push @out, $l;
+		}
+		$out[-1] .= "\n" if (@out && ($out[-1] !~ /\n$/));
+		unshift @out, map { "nameserver $_\n" } split(/ /, $x{dns_servers}{value}) if ($x{dns_servers} && ! $put{ns});
+		unshift @out, "search $x{dns_search}{value}\n" if ($x{dns_search} && ! $put{se});
+		$e = _write_atomic($rf, \@out, \@rst); return $e if ($e);
+	}
+	return undef;
+}
+
+# _apply_ntp($ctx, $value) -> ($error or undef, $written): $written, when the file is written and
+# what failed is the restart
+sub _apply_ntp {
+my ($ctx,$v)=@_;
+	my $d = debian($ctx);
+	if ($d == 11) {
+		my $f = sys_path($ctx,'cron'); my @st = stat($f);
+		my ($l,$e) = _read_lines($f); return ("$f: $e", 0) if ($e);
+		my @o = map { my $x=$_; $x =~ s/^(\s*\/usr\/sbin\/ntpdate\s+).*?(\s+>)/$1$v$2/; $x } @$l;
+		return (_write_atomic($f, \@o, \@st), 0);
+	}
+	if ($d == 13) {
+		my $f = sys_path($ctx,'dropin'); my $dir = dirname($f);
+		if (! -d $dir) { mkdir($dir, 0755) or return ("$dir: $!", 0); }
+		my @st = stat($f);
+		my $e = _write_atomic($f, [ "[Time]\n", "NTP=$v\n" ], (@st ? \@st : undef)); return ($e, 0) if ($e);
+		$e = _restart_timesyncd($ctx);
+		return ($e, ($e ? 1 : 0));
+	}
+	return ("Debian $d: cnm-control solo sabe el NTP de Debian 11 y 13", 0);
 }
 
 # _file_content($ctx, \@actions) -> ({ out=>\@lines, st=>\@stat }, $error): the file as it will be,
@@ -347,7 +584,10 @@ my ($c,$ctx)=@_;
 		my $n=$_; my $x = $cur->{lc $n} || {};
 		my $v = $x->{error} ? "(error: $x->{error})" : (! $x->{exists}) ? '(no esta)' :
 				  is_secret($n) ? (($x->{value} ne '') ? '(definido)' : '(vacio)') : $x->{value};
-		+{ nombre=>$n, origen=>(where($n) eq 'db' ? 'cnm_config' : conf_path($ctx)), tipo=>$CAT{$n}[1], secreto=>(is_secret($n) ? 'si' : 'no'), valor=>$v };
+		my $o = (where($n) eq 'db') ? 'cnm_config' : (where($n) eq 'file') ? conf_path($ctx) : ($n eq 'ntpserver') ? sys_path($ctx,'vars') : sys_path($ctx,'resolv');
+		$v .= " (aplicado: '$x->{applied}{value}')" if (($n eq 'ntpserver') && $x->{applied} && ($x->{applied}{value} ne $x->{value}));
+		$v = "(error: $x->{applied_error})" if (($n eq 'ntpserver') && $x->{applied_error});
+		+{ nombre=>$n, origen=>$o, tipo=>$CAT{$n}[1], secreto=>(is_secret($n) ? 'si' : 'no'), valor=>$v };
 	} names() ];
 }
 
@@ -365,6 +605,8 @@ my ($c,$ctx)=@_;
 		next if ((! $x->{exists}) || ($x->{value} eq ''));
 		if (is_secret($n)) { push @warn, "$n: es un secreto y no se exporta; para cambiarlo, \"value_file\" con la ruta de un fichero en modo 600"; next; }
 		if (my $e = value_error($CAT{$n}[1], $x->{value})) { push @warn, "$n: su valor actual no se exporta: $e"; next; }
+		push @warn, "$n: lo aplicado ('$x->{applied}{value}') no es lo de cnm_vars.yml ('$x->{value}'); se exporta lo de cnm_vars.yml"
+			if (($n eq 'ntpserver') && $x->{applied} && ($x->{applied}{value} ne $x->{value}));
 		push @res, { kind=>'setting', name=>$n, value=>$x->{value} };
 	}
 	return (\@res, \@warn);
