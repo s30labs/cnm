@@ -20,6 +20,20 @@
   when: cnm_tz_system.stdout != cnm_timezone
   tags: base
 
+# umask 022 para root, como en Debian 11. En Debian 13 /etc/login.defs no trae
+# UMASK y pam_umask (common-session y common-session-noninteractive) deja 0002
+# con USERGROUPS_ENAB yes: lo que crea root (git, cron, ansible) sale con
+# escritura para el grupo. Con UMASK 022, su -l da 0022 (medido en cnm13test,
+# 1-ene-2027). No cambia los servicios de systemd ni el motor, que fijan el
+# suyo. Se aplica solo: --tags umask. Referencia: cnm-docs REG-CNM-Deuda 4.209.
+- name: UMASK 022 en /etc/login.defs (pam_umask)
+  lineinfile:
+    path: /etc/login.defs
+    regexp: '^\s*UMASK\s'
+    line: 'UMASK 022'
+    backup: yes
+  tags: [ base, umask ]
+
 # Add specified repository into sources list.
 #- name: Se asigna repositorio
 #  apt_repository: repo="{{ cnm_apt_repo }}" state=present
