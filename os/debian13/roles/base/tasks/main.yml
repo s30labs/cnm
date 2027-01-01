@@ -22,10 +22,12 @@
 
 # umask 022 para root, como en Debian 11. En Debian 13 /etc/login.defs no trae
 # UMASK y pam_umask (common-session y common-session-noninteractive) deja 0002
-# con USERGROUPS_ENAB yes: lo que crea root (git, cron, ansible) sale con
-# escritura para el grupo. Con UMASK 022, su -l da 0022 (medido en cnm13test,
-# 1-ene-2027). No cambia los servicios de systemd ni el motor, que fijan el
-# suyo. Se aplica solo: --tags umask. Referencia: cnm-docs REG-CNM-Deuda 4.209.
+# con USERGROUPS_ENAB yes en las sesiones de root (su, su -l, runuser, ssh): lo
+# que crea root desde ellas (git, ansible, a mano) sale con escritura para el
+# grupo. Con UMASK 022, su -l da 0022 (medido en cnm13test y wwcnmprd03,
+# 1-ene-2027). Los trabajos de cron ya tenian 0022 (medido en wwcnmprd03), y no
+# cambian los servicios de systemd ni el motor, que fijan el suyo. Se aplica
+# solo: --tags umask. Referencia: cnm-docs REG-CNM-Deuda 4.209.
 - name: UMASK 022 en /etc/login.defs (pam_umask)
   lineinfile:
     path: /etc/login.defs
