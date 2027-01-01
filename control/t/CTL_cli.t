@@ -22,4 +22,10 @@ foreach my $u (sort keys %used) { ok($first{$u}, "\$o{$u}: es el primer nombre d
 # umask(077) before anything is written (runs, copies of deletes): measured 0666 under actionsd
 my ($pre) = $src =~ /^(.*?)GetOptionsFromArray\(/s;
 like($pre, qr/^umask\(077\);$/m, 'umask(077) antes de leer las opciones y de escribir nada');
+# plan --json: the standard output is only the JSON (REG-CNM-Deuda 4.210, 0069): the lines of a
+# delete (BORRADO, AVISO of the limits) go to the handle chosen by --json, never with a bare print
+my @del = ($src =~ /^(.*(?:"BORRADO: para aplicarlo|"AVISO  \$_\\n" foreach \(\$le)[^\n]*)$/mg);
+is(scalar(@del), 3, 'plan: las tres lineas de un borrado (BORRADO x2, AVISO)');
+is(scalar(grep { ! /print \$fh / } @del), 0, '... todas con print $fh');
+like($src, qr/my \$fh = \$o\{json\} \? \\\*STDERR : \\\*STDOUT;/, '... y $fh es la salida de error con --json');
 done_testing();

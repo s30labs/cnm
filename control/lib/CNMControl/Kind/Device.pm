@@ -11,7 +11,8 @@
 #	  "geodata": "40.4168,-3.7038",            devices.geodata (varchar(30)); "" or "-" empties it,
 #	                                            as the console ('', mod_dispositivo_detalle.php:42)
 #	  "status": 0,                              0 active, 1 inactive, 2 maintenance (0 when created)
-#	  "fields": { "CNM-METRICS": "icmp-basic.json" },     user fields
+#	  "fields": { "CNM-METRICS": "icmp-basic.json" },     user fields (a list field: a list of
+#	                                                       texts, CNMControl::Kind::Field; 0069)
 #	  "org_profiles": ["Tiendas"] }             organizational profiles, added (never removed)
 #	org_profiles (decision of 28-nov-2026): additive, as the parents and users of the views.
 #	A new device is created in Global and in these (the engine reads them from the CSV, column
@@ -123,12 +124,13 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Device;
-$VERSION='0.86';
+$VERSION='0.87';
 use strict;
 use CNMControl::Engine;
 use CNMControl::MetricDelete ();
 use CNMControl::Export ();
 use CNMControl::Instances ();
+use CNMControl::Kind::Field ();
 
 my %KEYS    = map { $_=>1 } qw(kind name domain ip from type critic geodata status snmp fields org_profiles _domain_default state);
 our $TMP_WEB = '/var/www/html/onm/tmp';	# 'our': the tests change it
@@ -270,9 +272,20 @@ my ($c,$r)=@_;
 	if (defined $r->{fields}) {
 		return (undef,'"fields" tiene que ser un objeto') if (ref($r->{fields}) ne 'HASH');
 		foreach my $k (keys %{$r->{fields}}) {
-			return (undef,"fields: nombre o valor no admitido en '$k'") if (! _is_clean($k) || ! _is_clean($r->{fields}{$k}));
+			my $v = $r->{fields}{$k};
+			# A list field: a list of texts (or a text with '|' between them); which fields are lists
+			# is known in diff (CNMControl::Kind::Field)
+			if (ref($v) eq 'ARRAY') {
+				return (undef,"fields: nombre no admitido en '$k'") if (! _is_clean($k));
+				foreach my $e (@$v) {
+					return (undef,"fields: '$k': un valor de la lista no es un texto, o esta vacio, o tiene '|' o caracteres no admitidos")
+						if ((! defined $e) || ref($e) || ($e eq '') || (index($e,'|') >= 0) || ! _is_clean($e));
+				}
+				next;
+			}
+			return (undef,"fields: nombre o valor no admitido en '$k'") if (! _is_clean($k) || ref($v) || ! _is_clean($v));
 		}
-		$n{fields} = { %{$r->{fields}} } if (%{$r->{fields}});
+		$n{fields} = { map { ($_ => (ref($r->{fields}{$_}) ? [ @{$r->{fields}{$_}} ] : $r->{fields}{$_})) } keys %{$r->{fields}} } if (%{$r->{fields}});
 	}
 	# A list, or a text with '|' between names (an inventory column or --set)
 	if (defined $r->{org_profiles}) {
@@ -333,9 +346,10 @@ my ($c,$ctx,$rs)=@_;
 	if (! $ctx->{cache}{fields}) {
 		# Field name -> column of devices_custom_data: columnaN, N = devices_custom_types.id
 		# (crawler/bin/ProvisionLite.pm:540-547)
-		foreach my $t (@{ $dbh->selectall_arrayref("SELECT id,descr FROM devices_custom_types") }) {
+		foreach my $t (@{ $dbh->selectall_arrayref("SELECT id,descr,tipo FROM devices_custom_types") }) {
 			$ctx->{cache}{fields}{uc $t->[1]} = $t->[1];
 			$ctx->{cache}{field_cols}{uc $t->[1]} = 'columna'.$t->[0];
+			$ctx->{cache}{field_tipo}{uc $t->[1]} = defined $t->[2] ? $t->[2] : 0;
 		}
 		$ctx->{cache}{fields} ||= {};
 	}
@@ -397,7 +411,10 @@ my (@acc,@err,@warn);
 		}
 	}
 	foreach my $k (sort keys %{$r->{fields} || {}}) {
-		push @err, "el campo de usuario '$k' no existe (cnm-control list fields)" if (! $ctx->{cache}{fields}{uc $k});
+		my ($f,$e) = _field($ctx,$k);
+		if ($e) { push @err, $e; next; }
+		(undef,$e) = _fvalue($f,$r->{fields}{$k});
+		push @err, $e if ($e);
 	}
 	foreach my $p (@{$r->{org_profiles} || []}) {
 		push @err, "el perfil organizativo '$p' no existe" if (! ($ctx->{cache}{orgp} || {})->{lc $p});
@@ -425,7 +442,7 @@ my (@acc,@err,@warn);
 				$ctx->{pending_snmp}{lc $fqdn} = $ctx->{pending_snmp}{$r->{ip}} = ($r->{snmp} ? $r->{snmp}{version} : 0);
 				push @acc, { kind=>'device', op=>'create', ref=>$r->{ip}, resource=>$r,
 								 text=>"$fqdn $r->{ip}".(defined $r->{type} ? " type=$r->{type}" : '')." snmp=v".($r->{snmp} ? $r->{snmp}{version} : 0).(($r->{snmp} && $r->{snmp}{version} == 3) ? " perfil '$r->{snmp}{profile}'" : '').(defined $r->{critic} ? " critic=$r->{critic}" : '').(defined $r->{status} ? " status=$r->{status}" : '')
-									.(%{$r->{fields}||{}} ? ' custom: '.join(', ', map { "$_=$r->{fields}{$_}" } sort keys %{$r->{fields}}) : '')
+									.(%{$r->{fields}||{}} ? ' custom: '.join(', ', map { "$_=".((_fvalue((_field($ctx,$_))[0], $r->{fields}{$_}))[0] // '') } sort keys %{$r->{fields}}) : '')
 									.($r->{org_profiles} ? ' perfiles: Global, '.join(', ', map { $ctx->{cache}{orgp}{lc $_}[1] } @{$r->{org_profiles}}) : '')
 									.($ctx->{no_assistant} ? ' (sin asistente)' : ' (+ asistente)') };
 			}
@@ -559,9 +576,15 @@ my ($r,$d,$fqdn,$id,$op,$ctx,$acc,$err,$new)=@_;
 		elsif (($now eq '3') && $chg{version}) { $v3show = "perfil SNMPv3 "._v3_name($ctx,$c)." -> (sin SNMP)"; }
 	}
 	foreach my $k (sort keys %{$r->{fields} || {}}) {
-		my $col = $ctx->{cache}{field_cols}{uc $k} or next;
-		my $now = (defined $d->{custom} && defined $d->{custom}{$col} && $d->{custom}{$col} ne '') ? $d->{custom}{$col} : '-';
-		$fchg{$col} = [ $now, $r->{fields}{$k}, $ctx->{cache}{fields}{uc $k} ] if ($now ne $r->{fields}{$k});
+		my ($f) = _field($ctx,$k); next if (! $f);
+		my ($v) = _fvalue($f,$r->{fields}{$k}); next if (! defined $v);
+		# A field created in this plan has no column yet: '=name', and apply finds it ('-' before)
+		my $col = defined $f->{col} ? $f->{col} : "=$f->{name}";
+		my $now = (defined $f->{col} && defined $d->{custom} && defined $d->{custom}{$col} && $d->{custom}{$col} ne '') ? $d->{custom}{$col} : '-';
+		next if ($now eq $v);
+		# A list: the same values, written another way (or '-' and []), is no change
+		if ($f->{tipo} == 3) { my $l = CNMControl::Kind::Field::list_decode($now); next if ($l && (CNMControl::Kind::Field::list_encode($l) eq $v)); }
+		$fchg{$col} = [ $now, $v, $f->{name} ];
 	}
 	# Organizational profiles that the device does not have yet (additive)
 	my @org = grep { ! ($d->{orgp} || {})->{$_->[0]} } grep { defined } map { ($ctx->{cache}{orgp} || {})->{lc $_} } @{$r->{org_profiles} || []};
@@ -894,17 +917,53 @@ my ($c,$ctx,$acc)=@_;
 }
 
 #----------------------------------------------------------------------------
+# The user fields: _field($ctx,$name) -> ({ name, col, tipo }, error). In the database, or
+# created or renamed in this plan (a field, planned before: CNMControl::Kind::Field); not one that
+# this plan deletes or renames away. col: undef for one created in this plan
+#----------------------------------------------------------------------------
+sub _field {
+my ($ctx,$k)=@_;
+	my $cat = ($ctx->{catalog} || {})->{field} || {};
+	my $lk = lc $k;
+	return (undef, "el campo de usuario '$k' se borra o se renombra en este mismo estado") if ($cat->{gone}{$lk} && ! $cat->{new}{$lk});
+	if (my $n = $cat->{new}{$lk}) { return ({ name=>$n->{name}, col=>$n->{col}, tipo=>$n->{tipo} }, undef); }
+	my $c = $ctx->{cache} || {};
+	return (undef, "el campo de usuario '$k' no existe (cnm-control list fields; o un field en el estado)") if (! ($c->{fields} || {})->{uc $k});
+	return ({ name=>$c->{fields}{uc $k}, col=>$c->{field_cols}{uc $k}, tipo=>(($c->{field_tipo} || {})->{uc $k} || 0) }, undef);
+}
+
+# _fvalue($field,$value) -> (the text to write, error). A list field: a list of texts, or a text
+# with '|' between them (an inventory column or --set), written as json_encode of PHP
+sub _fvalue {
+my ($f,$v)=@_;
+	return (undef, 'sin campo') if (! $f);
+	if ($f->{tipo} == 3) {
+		my @l = ref($v) ? @$v : grep { $_ ne '' } split(/\|/, $v, -1);
+		my $t = CNMControl::Kind::Field::list_encode(\@l);
+		return (undef, "el campo de usuario '$f->{name}' es de lista: sus valores no caben en su columna (".length($t)." caracteres; 65535 como mucho)") if (length($t) > 65535);
+		return ($t, undef);
+	}
+	return (undef, "el campo de usuario '$f->{name}' no es de lista: su valor es un texto") if (ref($v));
+	return ($v, undef);
+}
+
+# _field_col($dbh,$name) -> columnaN of the field, or undef
+sub _field_col { my ($dbh,$n)=@_; my ($id) = $dbh->selectrow_array("SELECT id FROM devices_custom_types WHERE descr=?", undef, $n); return defined $id ? "columna$id" : undef; }
+
+#----------------------------------------------------------------------------
 # _apply_create: one CSV file for all the creations and one call to the engine
 #----------------------------------------------------------------------------
 sub _apply_create {
 my ($ctx,$acc)=@_;
 my @err=();
 	my @rs = map { $_->{resource} } @$acc;
-	my %fields=(); foreach my $r (@rs) { $fields{$ctx->{cache}{fields}{uc $_}}=1 foreach (keys %{$r->{fields}||{}}); }
+	# The fields by their name (also the ones created in this plan: the engine reads
+	# devices_custom_types when it reads the file), the lists already as JSON
+	my %fields=(); foreach my $r (@rs) { $fields{(_field($ctx,$_))[0]{name}}=1 foreach (keys %{$r->{fields}||{}}); }
 	my @fc = sort keys %fields;
 	my @lines = ( join($SEP, @HEADER, @fc) );
 	foreach my $r (@rs) {
-		my %rc = map { uc($_) => $r->{fields}{$_} } keys %{$r->{fields}||{}};
+		my %rc = map { uc((_field($ctx,$_))[0]{name}) => (_fvalue((_field($ctx,$_))[0], $r->{fields}{$_}))[0] } keys %{$r->{fields}||{}};
 		push @lines, join($SEP, $r->{name}, $r->{domain}, $r->{ip}, '', '', '', '', (defined $r->{critic} ? $r->{critic} : 50),
 			(defined $r->{type} ? $r->{type} : ''), (defined $r->{status} ? $r->{status} : 0), ($r->{snmp} ? (($r->{snmp}{version} == 3) ? $r->{_v3id} : ($r->{snmp}{community}||'')) : ''), ($r->{snmp} ? $r->{snmp}{version} : 0),
 			join(',', map { $ctx->{cache}{orgp}{lc $_}[1] } @{$r->{org_profiles} || []}), 1, (defined $r->{geodata} ? $r->{geodata} : ''),
@@ -949,6 +1008,12 @@ my ($ctx,$acc)=@_;
 				next if ($now eq $x->{changes}{$a}[0]);
 				die "id_dev=$id ($x->{ip}): community ha cambiado desde el plan\n" if ($a eq 'community');
 				die "id_dev=$id ($x->{ip}): $a vale '$now' y el plan esperaba '$x->{changes}{$a}[0]'; ha cambiado desde el plan\n";
+			}
+			# The fields created in this plan ('=name'): their column, now that they exist
+			foreach my $k (grep { /^=/ } keys %{$x->{fchanges}}) {
+				my $col = _field_col($dbh, substr($k,1));
+				die "id_dev=$id ($x->{ip}): el campo $x->{fchanges}{$k}[2] no existe; tenia que crearlo este plan\n" if (! $col);
+				$x->{fchanges}{$col} = delete $x->{fchanges}{$k};
 			}
 			if (%{$x->{fchanges}}) {
 				my $cd = $dbh->selectrow_hashref("SELECT * FROM devices_custom_data WHERE id_dev=? FOR UPDATE", undef, $id) || {};

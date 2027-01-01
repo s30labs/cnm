@@ -570,7 +570,34 @@ equipos, así que un equipo o una vista del mismo estado puede usar un tipo que 
   vista: `cfg_views.type` es `varchar(100)`). Un nombre en dos recursos del mismo catálogo
   (renombrar uno y crear otro con el nombre viejo) son dos pasos.
 - `cnm-control list types` (con sus apps), `list viewtypes`, `list ticket-types`; y
-  `cnm-control export --catalogs` saca los tres catálogos como estado.
+  `cnm-control export --catalogs` saca los tres catálogos como estado (y, desde 0.59, los campos).
+
+## Campos de usuario (desde 0.59)
+
+```json
+{ "version": 1, "resources": [
+  { "kind": "field", "name": "Proveedor", "type": "url" },
+  { "kind": "field", "name": "Contactos", "type": "list" },
+  { "kind": "field", "name": "Sede principal", "from": "Sede" },
+  { "kind": "device", "name": "srv-01", "domain": "local", "ip": "10.0.0.5",
+    "fields": { "Contactos": ["ana", "luis"], "Sede principal": "Madrid" } } ] }
+```
+
+- `type`: `short`, `long`, `url` o `list`. Obligatorio al crear; sin él, no se cambia. Entre
+  `short`, `long` y `url` se cambia (comparten columna); a `list` o desde `list`, no.
+- **Crear** es como en la consola: la fila de `devices_custom_types` y la columna
+  `columna<id>` de `devices_custom_data` (`varchar(255)`, o `text` la de lista). El `ALTER
+  TABLE` no va en una transacción; si falla, se borra la fila.
+- **Renombrar** (`"from"`) cambia solo el nombre: la columna y los valores se quedan.
+- **Borrar** (`"state": "absent"`, solo con `-f`, y solo borrados de campos en ese estado)
+  quita la columna con los valores de todos los equipos: el plan dice cuántos tienen valor, y la
+  copia de la ejecución los guarda (`db.sql` devuelve la columna, el campo con su id y los
+  valores). Tope `max_delete` de 1.
+- **Los equipos** del mismo estado pueden usar un campo que se crea o se renombra en él. Un
+  campo de lista lleva una lista de textos (`["ana","luis"]`; en un inventario o con `--set`,
+  un texto con `|` entre ellos), y se guarda como la consola, en JSON. Un campo que no es de
+  lista lleva un texto.
+- `cnm-control list fields` da su tipo y su columna.
 
 ## Copiar un dispositivo: `export` y `new profile`
 

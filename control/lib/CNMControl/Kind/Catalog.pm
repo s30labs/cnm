@@ -40,7 +40,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::Catalog;
-$VERSION='0.1';
+$VERSION='0.2';
 use strict;
 
 my %SPEC = (
@@ -55,9 +55,11 @@ my %SPEC = (
 									  [ 'alertas guardadas', 'SELECT COUNT(*) FROM alerts_store WHERE id_note_type=?', 'id' ],
 									  [ 'alertas remotas', 'SELECT COUNT(*) FROM alerts_remote WHERE id_note_type=?', 'id' ] ],
 							 rename=>[] },
+	# Only its name rules: CNMControl::Kind::Field (0069) has its own read, diff and apply
+	'field'       => { table=>'devices_custom_types', id=>'id', col=>'descr', max=>255, what=>'campo de usuario' },
 );
 
-sub kind  { my $c=shift; my $k = ref($c) || $c; $k =~ s/^CNMControl::Kind:://; return { DeviceType=>'device-type', ViewType=>'view-type', TicketType=>'ticket-type' }->{$k}; }
+sub kind  { my $c=shift; my $k = ref($c) || $c; $k =~ s/^CNMControl::Kind:://; return { DeviceType=>'device-type', ViewType=>'view-type', TicketType=>'ticket-type', Field=>'field' }->{$k}; }
 sub spec  { my $c=shift; return $SPEC{ $c->kind() }; }
 # After the settings (5), before the views (10) and the devices (20) that name them; one each, so
 # that the order is always the same

@@ -9,7 +9,8 @@
     "view": 5,
     "device-type": 2,
     "view-type": 2,
-    "ticket-type": 2
+    "ticket-type": 2,
+    "field": 1
   },
   "backup": {
     "max_mb": 2048,

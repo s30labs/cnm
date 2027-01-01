@@ -112,7 +112,7 @@ sub nm { my ($t,$tb,$i,$c)=@_; return join(',', map { "$_->{$i}=$_->{$c}" } sort
 sub apps { my ($t)=@_; return join(',', map { "$_->{id_host_type}:$_->{aname}:$_->{type}" } sort { $a->{id_host_type} <=> $b->{id_host_type} || $a->{aname} cmp $b->{aname} } @{$t->{devices_types2app}}); }
 
 #--- order --------------------------------------------------------------------------
-is_deeply([kinds()], ['setting','device-type','view-type','ticket-type','view','device','metric-def','monitor','metric','alert-response'],
+is_deeply([kinds()], ['setting','device-type','view-type','ticket-type','field','view','device','metric-def','monitor','metric','alert-response'],
 	'orden: setting, los catalogos (antes que las vistas y los equipos que los nombran), view, device...');
 
 #--- validate ----------------------------------------------------------------------

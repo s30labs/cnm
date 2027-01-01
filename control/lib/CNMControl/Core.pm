@@ -24,7 +24,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Core;
-$VERSION='0.58';
+$VERSION='0.59';
 use strict;
 use JSON;
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
@@ -36,6 +36,7 @@ use CNMControl::Kind::MetricDef;
 use CNMControl::Kind::AlertResponse;
 use CNMControl::Kind::Setting;
 use CNMControl::Kind::Catalog;
+use CNMControl::Kind::Field;
 require Exporter;
 our @ISA = qw(Exporter);
 our @EXPORT_OK = qw(kinds validate_state make_plan apply_plan plan_text summary blocked delete_counts check_deletes backup_deletes sql_rows);
@@ -52,6 +53,7 @@ my %KINDS = (
 	'device-type' => 'CNMControl::Kind::DeviceType',
 	'view-type'   => 'CNMControl::Kind::ViewType',
 	'ticket-type' => 'CNMControl::Kind::TicketType',
+	'field'       => 'CNMControl::Kind::Field',
 );
 my %STATE_KEYS = map { $_=>1 } qw(version descr cid resources);
 
@@ -134,6 +136,15 @@ my @err=();
 		my $n = 0; $n += scalar(@{$by_kind{$_}}) foreach (keys %by_kind);
 		push @err, 'un estado que borra un equipo ("state": "absent") solo lleva ese borrado: los otros '.($n - @dabs).' recursos, en otro apply'
 			if ($n > @dabs);
+	}
+	# A state that deletes a field has only deletes of fields (S21, 0069): its db.sql has an
+	# ALTER TABLE, which is not in the transaction, and a device of the same state would write
+	# its column
+	my @fabs = grep { $_->{absent} } @{$by_kind{field} || []};
+	if (@fabs) {
+		my $n = 0; $n += scalar(@{$by_kind{$_}}) foreach (keys %by_kind);
+		push @err, 'un estado que borra un campo de usuario ("state": "absent") solo lleva borrados de campos: los otros '.($n - @fabs).' recursos, en otro apply'
+			if ($n > @fabs);
 	}
 	return (\%by_kind, \@err, \@der);
 }

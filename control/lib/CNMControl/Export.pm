@@ -29,10 +29,11 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Export;
-$VERSION='0.22';
+$VERSION='0.23';
 use strict;
 use CNMControl::Instances;
 use CNMControl::Kind::Metric;
+use CNMControl::Kind::Field ();
 use JSON;
 
 #----------------------------------------------------------------------------
@@ -51,13 +52,21 @@ my ($ctx,$ref)=@_;
 		if (defined $d->{version} && ($d->{version} eq '3'));
 	# User fields: columnaN of devices_custom_data, N = devices_custom_types.id
 	my %col = map { ('columna'.$_->[0]) => $_->[1] } @{ $dbh->selectall_arrayref("SELECT id,descr FROM devices_custom_types") };
+	my %list = map { ('columna'.$_->[0]) => 1 } @{ $dbh->selectall_arrayref("SELECT id FROM devices_custom_types WHERE tipo=3") };
 	my $cd = $dbh->selectrow_hashref("SELECT * FROM devices_custom_data WHERE id_dev=?", undef, $id) || {};
 	my %f = map { $col{$_} => $cd->{$_} } grep { exists $col{$_} && defined $cd->{$_} && ($cd->{$_} ne '') && ($cd->{$_} ne '-') } keys %$cd;
+	# A list field: its list of texts (CNMControl::Kind::Field); one that is not a list stays as text
+	my @fw=();
+	foreach my $c (grep { $list{$_} && exists $f{$col{$_}} } keys %col) {
+		my $l = CNMControl::Kind::Field::list_decode($f{$col{$c}});
+		if ($l) { $f{$col{$c}} = $l; } else { push @fw, "el campo de lista '$col{$c}' no tiene una lista JSON de textos: se exporta como texto"; }
+		delete $f{$col{$c}} if ($l && ! @$l);
+	}
 	my $org = $dbh->selectcol_arrayref("SELECT o.descr FROM cfg_devices2organizational_profile d JOIN cfg_organizational_profile o ON o.id_cfg_op=d.id_cfg_op WHERE d.id_dev=?", undef, $id) || [];
 	my $rows = $dbh->selectall_arrayref("SELECT t.type,t.subtype,i.iid,i.label,i.status,i.watch,i.mname FROM prov_template_metrics t JOIN prov_template_metrics2iid i ON i.id_template_metric=t.id_template_metric WHERE t.id_dev=?",
 					{ Slice=>{} }, $id);
 	my %cl = map { $_->[0] => $_->[1] } @{ $dbh->selectall_arrayref("SELECT name,c_label FROM metrics WHERE id_dev=? AND c_label IS NOT NULL AND c_label<>''", undef, $id) };
-	return ({ dev=>$d, fields=>\%f, org=>[ sort grep { lc($_) ne 'global' } @$org ], rows=>$rows, c_label=>\%cl,
+	return ({ dev=>$d, fields=>\%f, fields_warn=>\@fw, org=>[ sort grep { lc($_) ne 'global' } @$org ], rows=>$rows, c_label=>\%cl,
 				 cat=>CNMControl::Kind::Metric->catalog($ctx) }, undef);
 }
 
@@ -87,6 +96,7 @@ sub build {
 my ($s,$rules,$profile)=@_;
 my (@res,@warn);
 	my $d = $s->{dev};
+	push @warn, @{$s->{fields_warn} || []};
 	my $dref = $profile ? '{name}.{domain}' : "$d->{name}.$d->{domain}";
 	my %dev = $profile ? (kind=>'device', name=>'{name}', domain=>'{domain}', ip=>'{ip}') : (kind=>'device', name=>$d->{name}, domain=>$d->{domain}, ip=>$d->{ip});
 	$dev{type} = $d->{type} if (defined $d->{type} && ($d->{type} ne ''));

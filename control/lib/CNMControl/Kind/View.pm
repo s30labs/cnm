@@ -71,7 +71,7 @@
 # Set Tab=3
 #####################################################################################################
 package CNMControl::Kind::View;
-$VERSION='0.43';
+$VERSION='0.44';
 use strict;
 use JSON;
 
@@ -441,7 +441,7 @@ my (@acc,@err,@warn);
 		my $vren = ((($ctx->{catalog} || {})->{'view-type'} || {})->{renamed} || {});
 		my %chg = map { $_ => [ (defined $v->{$_} ? "$v->{$_}" : ''), "$want{$_}" ] }
 					 grep { defined $want{$_} && ((! defined $v->{$_}) || ("$v->{$_}" ne "$want{$_}")) }
-					 grep { ! (($_ eq 'type') && defined $v->{type} && (($vren->{lc $v->{type}} // "\0") eq "$want{type}")) } qw(type itil_type global);
+					 grep { ! (($_ eq 'type') && defined $v->{type} && defined $want{type} && (($vren->{lc $v->{type}} // "\0") eq "$want{type}")) } qw(type itil_type global);
 		push @acc, { kind=>'view', op=>'update', ref=>$name, name=>$name, id=>$v->{id}, cid=>$v->{cid}, cid_ip=>$v->{cid_ip},
 						 live=>($v->{live_metric} ? 1 : 0), changes=>\%chg,
 						 text=>"\"$name\" ".join(', ', map { "$_ '$chg{$_}[0]' -> '$chg{$_}[1]'" } sort keys %chg) } if (%chg);

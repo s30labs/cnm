@@ -72,7 +72,8 @@ my ($s,$q,$attr,@b)=@_; my $t=$s->{t}; push @{$s->{log}}, $q;
 	elsif ($q =~ /^SELECT id_cfg_op,descr FROM cfg_organizational_profile$/) { my $i=0; @r = map { [ ++$i, $_ ] } @{$t->{orgp} || ['Global']}; }
 	elsif ($q =~ /^SELECT id_dev,id_cfg_op FROM cfg_devices2organizational_profile WHERE id_dev IN/) { my %i=map{$_=>1}@b;
 		@r = map { [ @$_[0,1] ] } grep { $i{$_->[0]} } @{$t->{d2op} || []}; }
-	elsif ($q =~ /SELECT id,descr FROM devices_custom_types/)  { my $i=0; @r = map { [++$i, $_] } @{$t->{fields}}; }
+	elsif ($q =~ /SELECT id FROM devices_custom_types WHERE tipo=3/)  { @r = (); }	# 0069: no list fields
+	elsif ($q =~ /SELECT id,descr(,tipo)? FROM devices_custom_types/)  { my $i=0; @r = map { [++$i, $_, 0] } @{$t->{fields}}; }	# 0069: with its tipo (short)
 	elsif ($q =~ /FROM devices_custom_data WHERE id_dev IN/)   { my %i=map{$_=>1}@b; my $n=0; my %col=map { uc($_) => 'columna'.++$n } @{$t->{fields}};
 		foreach my $d (grep { $i{$_->{id_dev}} } @{$t->{devices}}) {
 			my $c=$t->{custom}{$d->{ip}} or next;

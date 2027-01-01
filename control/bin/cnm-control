@@ -39,7 +39,7 @@ use CNMControl::Queue qw(queue_dir save_job load_job remove_job write_result rea
 use Sys::Hostname qw(hostname);
 use POSIX qw(strftime);
 
-my $VERSION     = '0.58';
+my $VERSION     = '0.59';
 my $TOOL        = 'cnm-control';
 my $FILE_CONF   = '/cfg/onm.conf';
 # Profiles: the ones of the installation, then the ones of the product (decision of
@@ -74,7 +74,7 @@ $fpth[$#fpth] list   settings                                    parametros de l
 $fpth[$#fpth] check  views                                       vistas con mas de un padre (rc=1 si hay alguna)
 $fpth[$#fpth] export --device D [-o FICHERO]                    el estado del dispositivo D (nombre.dominio o IP), para -f
 $fpth[$#fpth] export --alert-response ID [-o FICHERO]          el estado de ese aviso, con su id, para -f
-$fpth[$#fpth] export --catalogs [-o FICHERO]                     tipos de equipo, de vista y de ticket, para -f
+$fpth[$#fpth] export --catalogs [-o FICHERO]                     tipos de equipo, de vista y de ticket, y campos, para -f
 $fpth[$#fpth] export --settings [-o FICHERO]                     los parametros con valor, sin los secretos, para -f
 $fpth[$#fpth] new    profile NOMBRE --from-device D [-o FICHERO] [--force]
                                                           un perfil con la configuracion de D, en
@@ -473,12 +473,12 @@ sub cmd_export_settings {
 	return _write_out({ version=>1, resources=>$res }, $o{output}, 'estado escrito');
 }
 
-# export --catalogs: the device types (with their apps), the view types and the ticket types
-# (CNMControl::Kind::Catalog)
+# export --catalogs: the device types (with their apps), the view types, the ticket types
+# (CNMControl::Kind::Catalog) and the user fields (CNMControl::Kind::Field)
 sub cmd_export_catalogs {
 	usage("export: --catalogs va solo") if (defined $o{device} || defined $o{'alert-response'} || $o{settings});
 	my $ctx = context();
-	my @res = map { @{ $_->export_all($ctx) } } qw(CNMControl::Kind::DeviceType CNMControl::Kind::ViewType CNMControl::Kind::TicketType);
+	my @res = map { @{ $_->export_all($ctx) } } qw(CNMControl::Kind::DeviceType CNMControl::Kind::ViewType CNMControl::Kind::TicketType CNMControl::Kind::Field);
 	my (undef,$err) = validate_state({ version=>1, resources=>\@res });
 	fail(join("\n", 'el estado exportado no es valido:', @$err)) if (@$err);
 	return _write_out({ version=>1, resources=>\@res }, $o{output}, 'estado escrito');
@@ -599,9 +599,12 @@ my ($do_apply,$job)=@_;
 	if (%$ndel && ! $do_apply) {
 		my ($lim,undef,$le) = load_limits();
 		my $in = join(' ', (map { "-f $_" } @{$o{f}||[]}), (defined $o{cid} ? ("--cid $o{cid}") : ()));
-		if ($extra && $extra->{saved_plan}) { print "BORRADO: para aplicarlo, cnm-control apply $in --plan $extra->{saved_plan}{id} --allow-delete --confirm\n"; }
-		else { print "BORRADO: para aplicarlo, cnm-control plan $in --save y despues cnm-control apply $in --plan ID --allow-delete --confirm\n"; }
-		print "AVISO  $_\n" foreach ($le ? ("topes: $le") : @{check_deletes($plan,$lim,undef)});
+		# With --json, the standard output is only the JSON (REG-CNM-Deuda 4.210): these lines, to
+		# the standard error
+		my $fh = $o{json} ? \*STDERR : \*STDOUT;
+		if ($extra && $extra->{saved_plan}) { print $fh "BORRADO: para aplicarlo, cnm-control apply $in --plan $extra->{saved_plan}{id} --allow-delete --confirm\n"; }
+		else { print $fh "BORRADO: para aplicarlo, cnm-control plan $in --save y despues cnm-control apply $in --plan ID --allow-delete --confirm\n"; }
+		print $fh "AVISO  $_\n" foreach ($le ? ("topes: $le") : @{check_deletes($plan,$lim,undef)});
 	}
 	if (! $do_apply || ! @{$plan->{actions}}) { $LAST_MSG='OK: sin cambios'; return 0; }
 	usage("apply: falta --confirm; no se ha aplicado nada") if (! $o{confirm});
@@ -1341,7 +1344,12 @@ my ($what)=@_;
 	}
 	elsif ($what eq 'viewtypes') { @head=('tipo de vista'); @rows=@{ $dbh->selectall_arrayref("SELECT name FROM cfg_views_types ORDER BY name") }; }
 	elsif ($what eq 'users')     { @head=('usuario','descripcion'); @rows=@{ $dbh->selectall_arrayref("SELECT login_name,descr FROM cfg_users ORDER BY login_name") }; }
-	elsif ($what eq 'fields') { @head=('campo de usuario'); @rows=@{ $dbh->selectall_arrayref("SELECT descr FROM devices_custom_types ORDER BY descr") }; }
+	elsif ($what eq 'fields') {
+		# With its type and its column (CNMControl::Kind::Field)
+		@head=('campo de usuario','tipo','columna');
+		my %t = (0=>'short', 1=>'long', 2=>'url', 3=>'list');
+		@rows = map { [ $_->[1], (defined $t{$_->[2] // 0} ? $t{$_->[2] // 0} : $_->[2]), "columna$_->[0]" ] } @{ $dbh->selectall_arrayref("SELECT id,descr,tipo FROM devices_custom_types ORDER BY descr") };
+	}
 	elsif ($what eq 'apps') {
 		# Only the name and the type: never its parameters (CNMControl::Kind::Catalog, "apps")
 		@head=('aname','nombre','tipo');
