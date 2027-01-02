@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_cnm_dev_baja',
 		'tip_type' => 'app',

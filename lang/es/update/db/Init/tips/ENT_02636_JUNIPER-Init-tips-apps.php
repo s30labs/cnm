@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_jun_chassis_info',
 		'tip_type' => 'app',

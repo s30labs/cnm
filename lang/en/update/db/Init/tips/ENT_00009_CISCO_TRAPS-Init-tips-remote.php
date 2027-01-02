@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'CISCO-SYSLOG-MIB::clogMessageGenerated',
 		'tip_type' => 'remote',

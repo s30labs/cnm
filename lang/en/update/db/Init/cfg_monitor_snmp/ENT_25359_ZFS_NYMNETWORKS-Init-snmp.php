@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'zfs_cache_size',
 		'descr' => 'ZFS - CACHE SPACE',

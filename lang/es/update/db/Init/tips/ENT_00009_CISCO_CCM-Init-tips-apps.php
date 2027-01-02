@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_ccm_cluster_info',
 		'tip_type' => 'app',

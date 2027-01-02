@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'vmware_cpu_util',
 		'descr' => 'USO DE CPU EN VM',

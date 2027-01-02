@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_poe_psu_usage',
 		'tip_type' => 'app',

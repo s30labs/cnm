@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'poe_pse_status',
 		'tip_type' => 'cfg',

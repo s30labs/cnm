@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'hwg_ste_status',
 		'tip_type' => 'cfg',

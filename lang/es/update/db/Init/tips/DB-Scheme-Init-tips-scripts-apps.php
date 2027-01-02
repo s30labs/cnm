@@ -1,39 +1,4 @@
-<?
-	$TIPS[]=array(
-		'id_ref' => 'ws_set_device',
-		'tip_type' => 'script',
-		'name' => 'Descripcion',
-		'descr' => '<strong>Modifica campos de dispositivo</strong><br>',
-	);
-
-	$TIPS[]=array(
-		'id_ref' => 'ws_get_csv_devices',
-		'tip_type' => 'script',
-		'name' => 'Descripcion',
-		'descr' => '<strong>Obtiene el inventario de dispositivos del sistema</strong><br>',
-	);
-
-	$TIPS[]=array(
-		'id_ref' => 'ws_get_csv_metrics',
-		'tip_type' => 'script',
-		'name' => 'Descripcion',
-		'descr' => '<strong>Obtiene el inventario de metricas del sistema</strong><br>',
-	);
-
-	$TIPS[]=array(
-		'id_ref' => 'ws_get_csv_views',
-		'tip_type' => 'script',
-		'name' => 'Descripcion',
-		'descr' => '<strong>Obtiene el inventario de vistas del sistema</strong><br>',
-	);
-
-	$TIPS[]=array(
-		'id_ref' => 'ws_get_csv_view_metrics',
-		'tip_type' => 'script',
-		'name' => 'Descripcion',
-		'descr' => '<strong>Obtiene el inventario de metricas asociadas a una vista definida en el sistema</strong><br>',
-	);
-
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'audit',
 		'tip_type' => 'script',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'winnt_memory_avail_bytes',
 		'tip_type' => 'cfg',

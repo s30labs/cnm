@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_ent_phys_table',
 		'tip_type' => 'app',

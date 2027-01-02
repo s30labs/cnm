@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'f5big_tcp_active',
 		'descr' => 'TCP OPEN CONNECTIONS',

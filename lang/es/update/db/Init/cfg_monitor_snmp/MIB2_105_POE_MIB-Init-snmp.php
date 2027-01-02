@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'poe_pse_status',
 		'descr' => 'ESTADO DE LA FUENTE',

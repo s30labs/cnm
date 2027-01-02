@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_socups_input_table',
 		'name' => 'SOCOMEC INPUT VOLTAGE/CURRENT TABLE',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_mib2_ospf_areas_table',
 		'name' => 'OSPF - TABLA DE AREAS',

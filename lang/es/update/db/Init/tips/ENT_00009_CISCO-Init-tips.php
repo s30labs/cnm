@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'cisco_fan_state',
 		'tip_type' => 'cfg',

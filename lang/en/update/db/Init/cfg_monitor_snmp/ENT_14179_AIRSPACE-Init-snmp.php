@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'airspace_nclients',
 		'descr' => 'AP CLIENTS',

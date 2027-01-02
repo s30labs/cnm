@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_win32_processesrunning',
 		'tip_type' => 'app',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'dell_powersup_stat',
 		'tip_type' => 'cfg',

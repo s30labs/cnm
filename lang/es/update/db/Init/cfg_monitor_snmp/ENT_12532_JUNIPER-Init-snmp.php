@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'juniper_log_file',
 		'descr' => 'OCUPACION DEL LOG',

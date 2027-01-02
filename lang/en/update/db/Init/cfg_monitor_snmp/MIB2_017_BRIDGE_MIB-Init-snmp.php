@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'mib2_stp_top_change',
 		'descr' => 'SPANNING TREE TOPOLOGY CHANGES',

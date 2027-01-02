@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_icmp_ping10',
 		'tip_type' => 'app',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'airspace_nclients',
 		'tip_type' => 'cfg',

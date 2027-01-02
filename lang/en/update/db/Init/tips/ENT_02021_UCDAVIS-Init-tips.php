@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'ucd_mem_swap',
 		'tip_type' => 'cfg',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'dell_powersup_stat',
 		'descr' => 'DELL POWER SUPPLY STATUS',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'ironport_cpu_usage',
 		'descr' => 'CPU USAGE (%)',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_airspace_apifinfo_table',
 		'tip_type' => 'app',

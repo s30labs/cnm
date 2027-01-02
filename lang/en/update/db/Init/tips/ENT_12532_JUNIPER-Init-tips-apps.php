@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_juniper_get_info',
 		'tip_type' => 'app',

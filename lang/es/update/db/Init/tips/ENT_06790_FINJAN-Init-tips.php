@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'finjan_scan_reqs',
 		'tip_type' => 'cfg',

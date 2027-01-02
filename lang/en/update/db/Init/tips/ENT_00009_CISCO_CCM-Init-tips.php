@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'ciscocm_reg_phones',
 		'tip_type' => 'cfg',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'tip_pkts_block',
 		'descr' => 'PACKETS LOST',

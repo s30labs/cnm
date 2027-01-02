@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_cisco_ccm_cluster_info',
 		'name' => 'CISCO CM CLUSTER INFORMATION',

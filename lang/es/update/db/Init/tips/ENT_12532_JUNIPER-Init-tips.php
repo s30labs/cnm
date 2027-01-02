@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'juniper_log_file',
 		'tip_type' => 'cfg',

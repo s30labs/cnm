@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'fortigate_cpu_usage',
 		'descr' => 'USO DE CPU (%)',

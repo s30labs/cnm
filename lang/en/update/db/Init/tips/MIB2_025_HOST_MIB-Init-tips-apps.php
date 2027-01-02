@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_mib2_diskuse',
 		'tip_type' => 'app',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'PRAVAIL-MIB::subHostDown',
 		'tip_type' => 'remote',

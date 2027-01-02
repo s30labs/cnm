@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'ironport_cpu_usage',
 		'tip_type' => 'cfg',

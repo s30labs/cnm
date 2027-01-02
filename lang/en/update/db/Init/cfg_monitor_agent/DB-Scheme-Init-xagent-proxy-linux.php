@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_AGENT[]=array(
 		'subtype' => 'xagt_004000',
 		'description' => 'SSL CERTIFICATE EXPIRATION (sgs)',

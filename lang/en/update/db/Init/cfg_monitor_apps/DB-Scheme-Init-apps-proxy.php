@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_gconf_telnet_comtrend',
 		'name' => 'GET COMTREND ROUTER CONFIGURATION BY TELNET',

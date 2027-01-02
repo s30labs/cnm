@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_infoblox_get_info',
 		'tip_type' => 'app',

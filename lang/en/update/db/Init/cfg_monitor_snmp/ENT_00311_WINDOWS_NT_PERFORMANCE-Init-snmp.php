@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'winnt_memory_avail_bytes',
 		'descr' => 'AVAILABLE MEMORY',

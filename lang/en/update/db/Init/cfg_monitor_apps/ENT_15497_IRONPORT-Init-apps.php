@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_ironport_keys',
 		'name' => 'IRONPORT KEY EXPIRATION',

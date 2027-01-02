@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'SNMPv2-MIB::coldStart',
 		'tip_type' => 'remote' , 'url' => '',

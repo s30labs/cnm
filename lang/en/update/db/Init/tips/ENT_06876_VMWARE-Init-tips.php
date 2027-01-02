@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'vmware_cpu_util',
 		'tip_type' => 'cfg',

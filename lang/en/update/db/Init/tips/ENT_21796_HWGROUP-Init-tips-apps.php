@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_hwg_ste_table',
 		'tip_type' => 'app',

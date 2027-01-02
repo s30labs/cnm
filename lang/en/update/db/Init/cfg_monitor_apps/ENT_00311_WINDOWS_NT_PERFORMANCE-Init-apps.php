@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_winnt_cpu_usage',
 		'name' => 'CPU USAGE TABLE',

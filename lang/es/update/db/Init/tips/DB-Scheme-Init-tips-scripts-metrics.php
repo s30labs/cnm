@@ -1,11 +1,4 @@
-<?
-	$TIPS[]=array(
-		'id_ref' => 'linux_metric_certificate_expiration_time.pl',
-		'tip_type' => 'script',
-		'name' => 'Descripcion',
-		'descr' => '<strong>CADUCIDAD DE CERTIFICADO SSL</strong><br>Obtiene el tiempo que falta para que expire un certificado SSL en segundos y en horas.<br><strong>cnm:/home#linux_metric_certificate_expiration_time.pl 1.1.1.1 443</strong><br><001> Seconds for expiration = 23625802<br><002> Days for expiration = 273',
-	);
-
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'linux_metric_mysql_var.pl',
 		'tip_type' => 'script',

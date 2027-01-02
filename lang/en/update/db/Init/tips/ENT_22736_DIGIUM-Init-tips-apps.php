@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_asterisk_chan_type',
 		'tip_type' => 'app',

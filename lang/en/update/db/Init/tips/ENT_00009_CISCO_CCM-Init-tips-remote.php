@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'CISCO-CCM-MIB::ccmCallManagerFailed',
 		'tip_type' => 'remote',

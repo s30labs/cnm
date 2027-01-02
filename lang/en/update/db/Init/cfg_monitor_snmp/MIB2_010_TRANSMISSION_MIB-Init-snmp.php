@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'dial_peer_ctime',
 		'descr' => 'DIAL PEER CONNECT TIME',

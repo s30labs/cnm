@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'disk_mibhost',
 		'tip_type' => 'cfg' ,	'url' => '',
@@ -438,18 +438,6 @@ UNK (naranja) : Resto',
 		'tip_type' => 'cfg' , 'url' => '',
 		'name' => 'Descripcion',
 		'descr' => 'Mide el <strong>uso de memoria por la cache de un proxy SQUID</strong> a partir de los siguientes atributos de la MIB SQUID-MIB:<br><br><strong>SQUID-MIB::cacheMemUsage (Integer32)</strong> Amount of system memory allocated by the cache.',
-	);
-
-	$TIPS[]=array(
-		'id_ref' => '',   'tip_type' =>'cfg' , 'url' => '',
-		'tip_type' => 'cfg' , 'url' => '',
-		'name' => 'Descripcion',
-		'descr' => 'Mide el: <strong></strong> a partir de los siguientes atributos de la MIB :<br>
-<br><strong></strong>
-<br><strong></strong>
-<br><strong></strong>
-<br><strong></strong>
-',
 	);
 
 ?>

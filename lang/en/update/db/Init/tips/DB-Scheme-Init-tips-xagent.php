@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'xagt_000000',
 		'tip_type' => 'agent',

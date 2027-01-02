@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'f5big_tcp_active',
 		'tip_type' => 'cfg',

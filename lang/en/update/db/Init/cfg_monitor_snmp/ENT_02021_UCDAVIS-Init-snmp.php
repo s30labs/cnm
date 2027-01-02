@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'ucd_mem_swap',
 		'descr' => 'MEMORY USAGE (SWAP)',

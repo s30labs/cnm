@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'ns_cpu_usage_perc',
 		'tip_type' => 'cfg',

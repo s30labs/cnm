@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_icmp_ping10',
 		'name' => 'CHECK BY PING-10',

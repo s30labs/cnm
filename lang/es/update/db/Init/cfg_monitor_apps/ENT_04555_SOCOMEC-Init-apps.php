@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_socups_input_table',
 		'name' => 'TABLA DE V/I EN ENTRADA',

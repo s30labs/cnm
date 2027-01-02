@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'cpq_fan_status',
 		'descr' => 'ESTADO DEL VENTILADOR',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'cpq_fan_status',
 		'tip_type' => 'cfg',

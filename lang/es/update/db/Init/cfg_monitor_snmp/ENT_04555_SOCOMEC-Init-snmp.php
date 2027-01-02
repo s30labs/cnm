@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'socups_battery_status',
 		'descr' => 'ESTADO DE LA BATERIA',

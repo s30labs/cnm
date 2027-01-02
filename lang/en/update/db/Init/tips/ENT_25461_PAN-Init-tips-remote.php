@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'PAN-TRAPS::panThreatTrap',
 		'tip_type' => 'remote',

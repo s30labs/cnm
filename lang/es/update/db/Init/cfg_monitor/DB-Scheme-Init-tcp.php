@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR[]=array(
 		'monitor' => 'disp_icmp',
 		'description' => 'DISPONIBILIDAD ICMP (ping)',

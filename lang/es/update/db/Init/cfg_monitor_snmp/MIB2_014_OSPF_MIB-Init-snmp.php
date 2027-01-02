@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'mib2_ospfExternLsaCksumSum',
 		'descr' => 'OSPF CHECKSUM LSA EXTERNO',

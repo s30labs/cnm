@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'pan_ses_usage',
 		'descr' => 'SESSION UTILIZATION',

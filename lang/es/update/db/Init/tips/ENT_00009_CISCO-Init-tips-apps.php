@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_chasisinfo',
 		'tip_type' => 'app',

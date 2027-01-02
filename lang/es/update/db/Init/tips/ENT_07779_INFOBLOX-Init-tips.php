@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'ib_dns_nonaa_lat',
 		'tip_type' => 'cfg',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'CPQCLUSTER-MIB::cpqClusterNodeDegraded',
 		'tip_type' => 'remote',

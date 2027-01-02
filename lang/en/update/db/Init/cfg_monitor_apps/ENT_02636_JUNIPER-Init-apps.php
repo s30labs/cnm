@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_jun_chassis_info',
 		'name' => 'JUNIPER CHASSIS INFORMATION',

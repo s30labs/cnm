@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'ciscocm_reg_phones',
 		'descr' => 'TELEFONOS REGISTRADOS',

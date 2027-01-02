@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'jun_fwdd_cpu',
 		'tip_type' => 'cfg',

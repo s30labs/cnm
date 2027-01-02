@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'socups_battery_status',
 		'tip_type' => 'cfg',

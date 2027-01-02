@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'dial_peer_ctime',
 		'tip_type' => 'cfg',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_winnt_cpu_usage',
 		'tip_type' => 'app',

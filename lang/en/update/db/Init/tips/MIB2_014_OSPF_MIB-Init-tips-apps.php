@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_mib2_ospf_areas_table',
 		'tip_type' => 'app',

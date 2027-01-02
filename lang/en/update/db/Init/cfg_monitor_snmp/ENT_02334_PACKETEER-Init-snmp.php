@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'pkteer_link_bytes',
 		'descr' => 'LINK ACTIVITY IN BYTES',

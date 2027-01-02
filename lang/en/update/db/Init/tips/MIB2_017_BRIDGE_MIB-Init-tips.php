@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'mib2_stp_top_change',
 		'tip_type' => 'cfg',

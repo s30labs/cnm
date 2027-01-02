@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'pkteer_link_bytes',
 		'tip_type' => 'cfg',

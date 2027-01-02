@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_REMOTE_ALERTS[]=array(
 		'type' => 'cnm',
 		'subtype' => 'mon_snmp',

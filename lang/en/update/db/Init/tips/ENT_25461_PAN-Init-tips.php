@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'pan_ses_usage',
 		'tip_type' => 'cfg',

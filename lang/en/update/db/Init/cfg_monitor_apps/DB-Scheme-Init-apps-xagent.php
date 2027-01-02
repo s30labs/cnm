@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_win32_processesrunning',
 		'name' => 'PROCESS LIST',

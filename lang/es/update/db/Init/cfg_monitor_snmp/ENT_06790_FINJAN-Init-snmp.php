@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'finjan_scan_reqs',
 		'descr' => 'TASA DE ESCANEO',

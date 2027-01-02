@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_compaq_power_supply_table',
 		'tip_type' => 'app',

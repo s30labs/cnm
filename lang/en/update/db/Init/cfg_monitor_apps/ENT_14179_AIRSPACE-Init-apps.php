@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_airspace_apifinfo_table',
 		'name' => 'AIRSPACE AP INTERFACES CONNECTED INFO',

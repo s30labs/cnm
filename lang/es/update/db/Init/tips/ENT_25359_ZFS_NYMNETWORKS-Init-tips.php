@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'zfs_cache_size',
 		'tip_type' => 'cfg',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_APPS[]=array(
 		'aname' => 'app_cnm_dev_baja',
 		'name' => 'DEACTIVATE DEVICE',

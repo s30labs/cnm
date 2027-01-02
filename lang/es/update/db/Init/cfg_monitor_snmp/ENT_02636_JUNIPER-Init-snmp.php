@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'jun_fwdd_cpu',
 		'descr' => 'USO DE CPU DEL FWDD',

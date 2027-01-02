@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_vmware_vminfo_table',
 		'tip_type' => 'app',

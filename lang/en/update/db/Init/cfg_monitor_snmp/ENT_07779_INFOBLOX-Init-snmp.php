@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'ib_dns_nonaa_lat',
 		'descr' => 'DNS LATENCY (Non-AA)',

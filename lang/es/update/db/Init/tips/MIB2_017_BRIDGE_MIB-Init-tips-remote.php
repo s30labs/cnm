@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'BRIDGE-MIB::newRoot',
 		'tip_type' => 'remote',

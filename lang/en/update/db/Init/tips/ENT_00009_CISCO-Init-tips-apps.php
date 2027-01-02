@@ -1,8 +1,8 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_chasisinfo',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion sobre el chasis del dispositivo</strong><br>Utiliza la tabla SNMP OLD-CISCO-CHASSIS-MIB::cardTable (Enterprise=00009)<br><br><strong>OLD-CISCO-CHASSIS-MIB::cardIndex (GAUGE):</strong><br>"Index into cardTable (not physical chassis
                             slot number)."
 <strong>OLD-CISCO-CHASSIS-MIB::cardType (GAUGE):</strong><br>"Functional type of this card."
@@ -38,7 +38,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_cpuuse',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion en detalle sobre el uso de CPU del dispositivo</strong><br>Utiliza la tabla SNMP CISCO-PROCESS-MIB::cpmCPUTotalTable (Enterprise=00009)<br><br><strong>CISCO-PROCESS-MIB::cpmCPUTotalPhysicalIndex (GAUGE):</strong><br>"The entPhysicalIndex of the physical entity for which
  		 the CPU statistics in this entry are maintained.
  		 The physical entity can be a CPU chip, a group of CPUs,
@@ -69,7 +69,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_cryptotunnels',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion sobre los tuneles IPSEC configurados en el dispositivo</strong><br>Utiliza la tabla SNMP CISCO-IPSEC-MIB::cipsStaticCryptomapTable (Enterprise=00009)<br><br><strong>CISCO-IPSEC-MIB::cipsStaticCryptomapType (GAUGE):</strong><br>"The type of the cryptomap entry. This can be an ISAKMP
        cryptomap, CET or manual. Dynamic cryptomaps are not
        counted in this table."
@@ -109,7 +109,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_fan',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion sobre el estado de los ventiladores del dispositivo</strong><br>Utiliza la tabla SNMP CISCO-ENVMON-MIB::ciscoEnvMonFanStatusTable (Enterprise=00009)<br><br><strong>CISCO-ENVMON-MIB::ciscoEnvMonFanStatusDescr (GAUGE):</strong><br>"Textual description of the fan being instrumented.
                  This description is a short textual label, suitable as a
                  human-sensible identification for the rest of the
@@ -121,7 +121,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_fw_con_status',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra informacion sobre los valores de estado de las conexiones del firewall interno</strong><br>Utiliza la tabla SNMP CISCO-FIREWALL-MIB::cfwConnectionStatTable (Enterprise=00009)<br><br><strong>CISCO-FIREWALL-MIB::cfwConnectionStatService (GAUGE):</strong><br>"The identification of the type of connection providing
              statistics."
 <strong>CISCO-FIREWALL-MIB::cfwConnectionStatType (GAUGE):</strong><br>"The state of the connections that this row contains
@@ -141,7 +141,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_fw_hw_status',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra informacion sobre los valores de estado del firewall interno</strong><br>Utiliza la tabla SNMP CISCO-FIREWALL-MIB::cfwHardwareStatusTable (Enterprise=00009)<br><br><strong>CISCO-FIREWALL-MIB::cfwHardwareType (GAUGE):</strong><br>"The hardware type for which this row provides 
              status information."
 <strong>CISCO-FIREWALL-MIB::cfwHardwareInformation (GAUGE):</strong><br>"A detailed textual description of the resource
@@ -156,7 +156,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_flashuse',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion sobre el uso de la memoria Flash del dispositivo</strong><br>Utiliza la tabla SNMP OLD-CISCO-FLASH-MIB::lflashFileDirTable (Enterprise=00009)<br><br><strong>OLD-CISCO-FLASH-MIB::flashDirName (GAUGE):</strong><br>"Name associated with the flash entry"
 <strong>OLD-CISCO-FLASH-MIB::flashDirSize (GAUGE):</strong><br>"Size in Octets of a flash entry"
 <strong>OLD-CISCO-FLASH-MIB::flashDirStatus (GAUGE):</strong><br>"Indicates the status of the entry"
@@ -166,7 +166,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_ipsectunnels',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion sobre los tuneles IPSEC establecidos del dispositivo</strong><br>Utiliza la tabla SNMP CISCO-IPSEC-FLOW-MONITOR-MIB::cikeTunnelTable (Enterprise=00009)<br><br><strong>CISCO-IPSEC-FLOW-MONITOR-MIB::cikeTunLocalType (GAUGE):</strong><br>"The type of local peer identity.  The local 
           peer may be identified by:
            1. an IP address, or
@@ -210,7 +210,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_memoryused',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion en detalle sobre el uso de memoria del dispositivo</strong><br>Utiliza la tabla SNMP CISCO-MEMORY-POOL-MIB::ciscoMemoryPoolTable (Enterprise=00009)<br><br><strong>CISCO-MEMORY-POOL-MIB::ciscoMemoryPoolName (GAUGE):</strong><br>"A textual name assigned to the memory pool.  This
          object is suitable for output to a human operator,
          and may also be used to distinguish among the various
@@ -230,7 +230,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_nat_ext_status',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra informacion sobre las estadisticas de NAT del dispositivo</strong><br>Utiliza la tabla SNMP CISCO-NAT-EXT-MIB::cneAddrTranslationStatsTable (Enterprise=00009)<br><br><strong>CISCO-NAT-EXT-MIB::cneAddrTranslationNumActive (GAUGE):</strong><br>"The total number of address translation entries that
                   are currently available in the NAT device. This indicates
                   the aggregate of the translation entries created from 
@@ -269,14 +269,14 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_powersupply',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion sobre el estado de las fuentes de alimentacion del dispositivo</strong><br>Utiliza la tabla SNMP CISCO (Enterprise=00009)<br><br><strong>::::ciscoEnvMonSupplyStatusDescr (GAUGE):</strong><br><strong>::::ciscoEnvMonSupplyState (GAUGE):</strong><br><strong>::::ciscoEnvMonSupplySource (GAUGE):</strong><br>',
 	);
 
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_processestable',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion en detalle sobre los procesos en curso del dispositivo</strong><br>Utiliza la tabla SNMP CISCO-PROCESS-MIB::cpmProcessTable (Enterprise=00009)<br><br><strong>CISCO-PROCESS-MIB::cpmProcessPID (GAUGE):</strong><br>"This object contains the process ID. cpmTimeCreated
  		should be checked against the last time it was polled,
  		and if it has changed the PID has been reused and the
@@ -382,14 +382,14 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_temperature',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion sobre el estado de las temperaturas del dispositivo</strong><br>Utiliza la tabla SNMP CISCO (Enterprise=00009)<br><br><strong>::::ciscoEnvMonTemperatureStatusDescr (GAUGE):</strong><br><strong>::::ciscoEnvMonTemperatureStatusValue (GAUGE):</strong><br><strong>::::ciscoEnvMonTemperatureThreshold (GAUGE):</strong><br><strong>::::ciscoEnvMonTemperatureLastShutdown (GAUGE):</strong><br><strong>::::ciscoEnvMonTemperatureState (GAUGE):</strong><br>',
 	);
 
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_vlans',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion sobre las VLANs definidas en el equipo</strong><br>Utiliza la tabla SNMP CISCO-VTP-MIB::vtpVlanTable (Enterprise=00009)<br><br><strong>CISCO-VTP-MIB::vtpVlanName (GAUGE):</strong><br>"The name of this VLAN.  This name is used as the ELAN-name
              for an ATM LAN-Emulation segment of this VLAN."
 <strong>CISCO-VTP-MIB::vtpVlanType (GAUGE):</strong><br>"The type of this VLAN."
@@ -411,7 +411,7 @@
 	$TIPS[]=array(
 		'id_ref' => 'app_cisco_voltage',
 		'tip_type' => 'app',
-		'name' => 'Description',
+		'name' => 'Descripcion',
 		'descr' => '<strong>Muestra Informacion sobre el estado de los voltajes del dispositivo</strong><br>Utiliza la tabla SNMP CISCO-ENVMON-MIB::ciscoEnvMonVoltageStatusTable (Enterprise=00009)<br><br><strong>CISCO-ENVMON-MIB::ciscoEnvMonVoltageStatusDescr (GAUGE):</strong><br>"Textual description of the testpoint being instrumented.
                  This description is a short textual label, suitable as a
                  human-sensible identification for the rest of the

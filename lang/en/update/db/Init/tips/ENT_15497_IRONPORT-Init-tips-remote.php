@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'ASYNCOS-MAIL-MIB::resourceConservationMode',
 		'tip_type' => 'remote',

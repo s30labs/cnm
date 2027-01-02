@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'disp_icmp',
 		'tip_type' => 'latency',

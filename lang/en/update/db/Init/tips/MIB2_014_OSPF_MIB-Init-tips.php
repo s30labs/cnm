@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'mib2_ospfExternLsaCksumSum',
 		'tip_type' => 'cfg',

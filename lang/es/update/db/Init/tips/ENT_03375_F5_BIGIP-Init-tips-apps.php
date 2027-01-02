@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_f5bigip_pool_info',
 		'tip_type' => 'app',

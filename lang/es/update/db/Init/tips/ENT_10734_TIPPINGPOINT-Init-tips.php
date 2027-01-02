@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'tip_pkts_block',
 		'tip_type' => 'cfg',

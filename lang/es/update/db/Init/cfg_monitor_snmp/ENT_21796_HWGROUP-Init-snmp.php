@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'hwg_ste_status',
 		'descr' => 'ESTADO DEL SENSOR',

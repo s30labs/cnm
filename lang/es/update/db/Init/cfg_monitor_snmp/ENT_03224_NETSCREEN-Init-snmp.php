@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'ns_cpu_usage_perc',
 		'descr' => 'USO DE CPU (%)',

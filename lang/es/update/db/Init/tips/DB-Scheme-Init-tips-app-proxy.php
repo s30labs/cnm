@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'app_gconf_telnet_comtrend',
 		'tip_type' => 'app',

@@ -1,4 +1,4 @@
-<?
+<?php
 	$TIPS[]=array(
 		'id_ref' => 'mib2_ipInAddrErrors',
 		'tip_type' => 'cfg',

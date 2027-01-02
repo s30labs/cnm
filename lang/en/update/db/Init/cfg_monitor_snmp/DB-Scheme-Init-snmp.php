@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'mon_snmp',
 		'descr' => 'NO SNMP RESPONSE',
@@ -48,12 +48,6 @@
 	);
 
 	$CFG_MONITOR_SNMP[]=array(
-		'subtype' => 'traffic_mibii_if_perc',
-		'descr' => 'BANDWIDTH USAGE',
-		'items' => 'Use Porcentage',
-	);
-
-	$CFG_MONITOR_SNMP[]=array(
 		'subtype' => 'traffic_mibii_if_hc',
 		'descr' => 'TRAFFIC IN INTERFACE (HC)',
 		'items' => 'RX Bits|TX Bits',
@@ -99,12 +93,6 @@
 		'subtype' => 'udp_pkts',
 		'descr' => 'UDP PACKETS',
 		'items' => 'UDP In datagrams|UDP Out datagrams',
-	);
-
-	$CFG_MONITOR_SNMP[]=array(
-		'subtype' => 'arp_mibii_cnt',
-		'descr' => 'LAN NEIGHBORS - ARP',
-		'items' => 'ARP entries',
 	);
 
 	$CFG_MONITOR_SNMP[]=array(
@@ -267,18 +255,6 @@
 		'subtype' => 'checkpoint_peakconex',
 		'descr' => 'MAXIMUM PEAK OF CONNECTIONS',
 		'items' => 'fwPeakNumConn',
-	);
-
-	$CFG_MONITOR_SNMP[]=array(
-		'subtype' => 'ucdavis_interrupts',
-		'descr' => 'INTERRUPT USAGE',
-		'items' => 'Interrupts|Context switches',
-	);
-
-	$CFG_MONITOR_SNMP[]=array(
-		'subtype' => 'ucdavis_cpu',
-		'descr' => 'CPU USAGE',
-		'items' => 'User|System|Idle',
 	);
 
 	$CFG_MONITOR_SNMP[]=array(

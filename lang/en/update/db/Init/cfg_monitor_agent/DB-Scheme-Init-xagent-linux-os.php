@@ -1,4 +1,4 @@
-<?
+<?php
 	$CFG_MONITOR_AGENT[]=array(
 		'subtype' => 'mon_xagent',
 		'description' => 'NO REMOTE AGENT RESPONSE',
